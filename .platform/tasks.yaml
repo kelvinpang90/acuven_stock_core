@@ -3995,7 +3995,7 @@ tasks:
       写接口经 CORE-TASK-099 的依赖与 run_admin：角色 catalog_admin，上下文的入口与池为空（目录是租户级的），目录变更记录的作者（ChangeAuthor）从上下文组（同 CORE-TASK-076 的 /v1 写法），所以变更记录上的 credential_id 是管理员的主体、actor_ref 是账号 ID。读接口只要求登录，按管理员的租户读。按 ID 找到的商品、SKU、导入属于别的租户时，经 CORE-TASK-099 的 admin_not_found 记 cross_tenant 并回与不存在相同的 404（写接口里由服务判出的跨租户照 /v1 现有写法）。
       接口放新模块 app/api/admin_catalog.py，在 app/main.py 只在后台开关为真时挂上。命令体、请求模型与表示函数复用 /v1 的接口模块与服务，不复制判定：为此可以把 app/api/catalog.py、catalog_imports.py、catalog_changes.py 里组命令与表示的部分提成这些模块里的公共函数，/v1 的行为一点不变。
       明确不做：SKU 合并；平台商品（CORE-TASK-102）；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-099
       - CORE-TASK-094
