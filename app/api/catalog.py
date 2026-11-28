@@ -7,6 +7,8 @@
 查库与写库在 app/services/catalog.py。
 product_representation、sku_representation 与 format_timestamp
 供之后的目录写命令、批量导入与变更流共用。
+请求模型、*_lookup、sku_list_query 与各 *_command 命令体供后台目录接口
+（app/api/admin_catalog.py）共用。
 """
 
 import logging
@@ -181,16 +183,36 @@ def _not_found(
 # --- 按 ID 查询 ---
 
 
-@router.get("/v1/products/{product_id}", dependencies=_READ)
-def get_product(request: Request, product_id: str) -> JSONResponse:
-    tenant_id = _tenant_id(request)
+def product_lookup(
+    tenant_id: str, product_id: str
+) -> Callable[[Connection], tuple[ProductRecord | None, str | None]]:
+    """本租户的商品；找不到时另查它所属的租户（不存在为 None）。后台的按 ID 查询共用。"""
 
     def lookup(connection: Connection) -> tuple[ProductRecord | None, str | None]:
         product = catalog.read_product(connection, tenant_id, product_id)
         owner = None if product is not None else catalog.product_owner(connection, product_id)
         return product, owner
 
-    product, owner = _read(request, lookup)
+    return lookup
+
+
+def sku_lookup(
+    tenant_id: str, sku_id: str
+) -> Callable[[Connection], tuple[SkuRecord | None, str | None]]:
+    """同 product_lookup，查 SKU（已合并的照常读到）。"""
+
+    def lookup(connection: Connection) -> tuple[SkuRecord | None, str | None]:
+        sku = catalog.read_sku(connection, tenant_id, sku_id)
+        owner = None if sku is not None else catalog.sku_owner(connection, sku_id)
+        return sku, owner
+
+    return lookup
+
+
+@router.get("/v1/products/{product_id}", dependencies=_READ)
+def get_product(request: Request, product_id: str) -> JSONResponse:
+    tenant_id = _tenant_id(request)
+    product, owner = _read(request, product_lookup(tenant_id, product_id))
     if product is None:
         raise _not_found(
             request, object_type=PRODUCT, object_id=product_id, code=PRODUCT_NOT_FOUND, owner=owner
@@ -202,13 +224,7 @@ def get_product(request: Request, product_id: str) -> JSONResponse:
 def get_sku(request: Request, sku_id: str) -> JSONResponse:
     """已合并的 SKU 照常返回，带 merged_into_sku_id（§2.4）。"""
     tenant_id = _tenant_id(request)
-
-    def lookup(connection: Connection) -> tuple[SkuRecord | None, str | None]:
-        sku = catalog.read_sku(connection, tenant_id, sku_id)
-        owner = None if sku is not None else catalog.sku_owner(connection, sku_id)
-        return sku, owner
-
-    sku, owner = _read(request, lookup)
+    sku, owner = _read(request, sku_lookup(tenant_id, sku_id))
     if sku is None:
         raise _not_found(
             request, object_type=SKU, object_id=sku_id, code=SKU_NOT_FOUND, owner=owner
@@ -264,6 +280,29 @@ def _ids_parameter(value: str) -> list[str]:
     return ids
 
 
+def sku_list_query(request: Request, tenant_id: str) -> Callable[[Connection], list[SkuRecord]]:
+    """按查询参数组出列表查询；参数不合格在这里 422（查库之前）。后台的列表查询共用。
+
+    结果按 sku_id 升序、不分页；查询本身限定在本租户。
+    """
+    name, value = _list_parameter(request)
+    if name == IDS:
+        ids = _ids_parameter(value)
+        return lambda connection: catalog.read_skus(connection, tenant_id, ids)
+    code = _code_parameter(name, value)
+    find = catalog.find_sku_by_code if name == SKU_CODE else catalog.find_sku_by_barcode
+
+    def query(connection: Connection) -> list[SkuRecord]:
+        found = find(connection, tenant_id, code)
+        return [] if found is None else [found]
+
+    return query
+
+
+def sku_list_representation(skus: list[SkuRecord]) -> dict:
+    return {"skus": [sku_representation(sku) for sku in skus]}
+
+
 @router.get("/v1/skus", dependencies=_READ)
 def list_skus(request: Request) -> JSONResponse:
     """结果按 sku_id 升序、不分页。
@@ -271,16 +310,8 @@ def list_skus(request: Request) -> JSONResponse:
     查询本身限定在本租户：查不到的、属于别的租户的都不出现，不报错、不记 cross_tenant。
     """
     tenant_id = _tenant_id(request)
-    name, value = _list_parameter(request)
-    if name == IDS:
-        ids = _ids_parameter(value)
-        skus = _read(request, lambda connection: catalog.read_skus(connection, tenant_id, ids))
-    else:
-        code = _code_parameter(name, value)
-        find = catalog.find_sku_by_code if name == SKU_CODE else catalog.find_sku_by_barcode
-        found = _read(request, lambda connection: find(connection, tenant_id, code))
-        skus = [] if found is None else [found]
-    return ok(request, {"skus": [sku_representation(sku) for sku in skus]})
+    skus = _read(request, sku_list_query(request, tenant_id))
+    return ok(request, sku_list_representation(skus))
 
 
 # --- 新建的请求体（§2.6 第 1–3 条） ---
@@ -457,6 +488,7 @@ CatalogAdmin = Annotated[Actor, Depends(require_role(CATALOG_ADMIN))]
 
 
 # --- 新建的命令（在幂等执行器的事务里运行） ---
+# 各 *_command 是命令体，后台接口经后台执行器共用（actor 传命令上下文里的操作者）。
 
 
 def _sku_fields(sku: NewSku) -> SkuFields:
@@ -489,7 +521,7 @@ def _conflict(error: CatalogConflict) -> ApiError:
     return ApiError(409, conflict_code(conflicts), message, details=details)
 
 
-def _create_product(execution: Execution, actor: Actor, body: NewProduct) -> CommandResult:
+def create_product_command(execution: Execution, actor: Actor, body: NewProduct) -> CommandResult:
     connection = execution.connection
     tenant_id = execution.context.tenant_id
     skus = [_sku_fields(sku) for sku in body.skus]
@@ -512,7 +544,9 @@ def _missing(
     return ApiError(404, code, f"{object_type} not found")
 
 
-def _add_sku(execution: Execution, actor: Actor, product_id: str, body: AddedSku) -> CommandResult:
+def add_sku_command(
+    execution: Execution, actor: Actor, product_id: str, body: AddedSku
+) -> CommandResult:
     """商品不存在与属于别的租户同一个 404，后者另登记 cross_tenant。
 
     inactive 的商品照样能加。
@@ -547,7 +581,7 @@ def create_product(
         request,
         operation=PRODUCTS_CREATE,
         body=body,
-        command=lambda execution: _create_product(execution, actor, body.model),
+        command=lambda execution: create_product_command(execution, actor, body.model),
         catalog_lock=True,
     )
 
@@ -563,7 +597,7 @@ def create_sku(
         request,
         operation=SKUS_CREATE,
         body=body,
-        command=lambda execution: _add_sku(execution, actor, product_id, body.model),
+        command=lambda execution: add_sku_command(execution, actor, product_id, body.model),
         catalog_lock=True,
     )
 
@@ -629,7 +663,7 @@ def _sku_result(execution: Execution, sku_id: str) -> CommandResult:
     return CommandResult(sku_representation(sku))
 
 
-def _update_product(
+def update_product_command(
     execution: Execution, actor: Actor, product_id: str, body: ProductUpdate, requested: dict
 ) -> CommandResult:
     """判定顺序：404 → 版本不符 409 → 与当前值全都相同时原样返回 → 写入。
@@ -648,12 +682,12 @@ def _update_product(
     return _product_result(execution, product_id)
 
 
-def _update_sku(
+def update_sku_command(
     execution: Execution, actor: Actor, sku_id: str, body: SkuUpdate, requested: dict
 ) -> CommandResult:
     """已合并的 SKU 只能清空条码，否则 409 SKU_MERGED（在 404 之后、版本之前判定）。
 
-    其余同 _update_product，写入之前另查编码与条码冲突（409，见 catalog.update_sku）。
+    其余同 update_product_command，写入之前另查编码与条码冲突（409，见 catalog.update_sku）。
     inactive 的 SKU 也可以改；改了 sku_code 时登记归属并写编码历史。
     """
     sku = _locked_sku(execution, sku_id)
@@ -671,7 +705,7 @@ def _update_sku(
     return _sku_result(execution, sku_id)
 
 
-def _set_product_status(
+def set_product_status_command(
     execution: Execution, actor: Actor, product_id: str, target: str, event_type: str
 ) -> CommandResult:
     """已是目标状态时原样返回；不改它的 SKU 的状态，不检查库存与未结订单。
@@ -699,7 +733,7 @@ def _set_product_status(
     return _product_result(execution, product_id)
 
 
-def _set_sku_status(
+def set_sku_status_command(
     execution: Execution, actor: Actor, sku_id: str, target: str, event_type: str
 ) -> CommandResult:
     """重新启用已合并的 SKU 409 SKU_MERGED；已是目标状态时原样返回（停用已合并的 SKU 也是）。
@@ -735,7 +769,7 @@ def update_product(
         request,
         operation=PRODUCTS_UPDATE,
         body=body,
-        command=lambda execution: _update_product(
+        command=lambda execution: update_product_command(
             execution, actor, product_id, body.model, requested
         ),
         catalog_lock=True,
@@ -754,7 +788,9 @@ def update_sku(
         request,
         operation=SKUS_UPDATE,
         body=body,
-        command=lambda execution: _update_sku(execution, actor, sku_id, body.model, requested),
+        command=lambda execution: update_sku_command(
+            execution, actor, sku_id, body.model, requested
+        ),
         catalog_lock=True,
     )
 
@@ -769,7 +805,7 @@ def deactivate_product(request: Request, product_id: str, actor: CatalogAdmin) -
         request,
         operation=PRODUCTS_DEACTIVATE,
         body=None,
-        command=lambda execution: _set_product_status(
+        command=lambda execution: set_product_status_command(
             execution, actor, product_id, INACTIVE, PRODUCT_DEACTIVATED
         ),
         catalog_lock=True,
@@ -782,7 +818,7 @@ def reactivate_product(request: Request, product_id: str, actor: CatalogAdmin) -
         request,
         operation=PRODUCTS_REACTIVATE,
         body=None,
-        command=lambda execution: _set_product_status(
+        command=lambda execution: set_product_status_command(
             execution, actor, product_id, ACTIVE, PRODUCT_REACTIVATED
         ),
         catalog_lock=True,
@@ -795,7 +831,7 @@ def deactivate_sku(request: Request, sku_id: str, actor: CatalogAdmin) -> Respon
         request,
         operation=SKUS_DEACTIVATE,
         body=None,
-        command=lambda execution: _set_sku_status(
+        command=lambda execution: set_sku_status_command(
             execution, actor, sku_id, INACTIVE, SKU_DEACTIVATED
         ),
         catalog_lock=True,
@@ -808,7 +844,7 @@ def reactivate_sku(request: Request, sku_id: str, actor: CatalogAdmin) -> Respon
         request,
         operation=SKUS_REACTIVATE,
         body=None,
-        command=lambda execution: _set_sku_status(
+        command=lambda execution: set_sku_status_command(
             execution, actor, sku_id, ACTIVE, SKU_REACTIVATED
         ),
         catalog_lock=True,

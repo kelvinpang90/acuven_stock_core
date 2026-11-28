@@ -6,6 +6,8 @@
 预览的正文只在第 7 步查顶层（只有 rows，1–100 个 JSON 对象），
 行内字段的问题由预览判定记为该行 invalid_format，不整单拒绝。
 查库与写库在 app/services/catalog_imports.py。
+ImportRows、import_lookup、import_representation 与 preview_command、confirm_command
+供后台目录接口（app/api/admin_catalog.py）共用。
 """
 
 import logging
@@ -115,16 +117,23 @@ def _read[T](request: Request, query: Callable[[Connection], T]) -> T:
     return result
 
 
-@router.get("/v1/catalog-imports/{import_id}", dependencies=_READ)
-def get_import(request: Request, import_id: str) -> JSONResponse:
-    tenant_id = get_access(request).principal.tenant_id
+def import_lookup(
+    tenant_id: str, import_id: str
+) -> Callable[[Connection], tuple[ImportRecord | None, str | None]]:
+    """本租户的导入；找不到时另查它所属的租户（不存在为 None）。后台的查询共用。"""
 
     def lookup(connection: Connection) -> tuple[ImportRecord | None, str | None]:
         record = catalog_imports.read_import(connection, tenant_id, import_id)
         owner = None if record is not None else catalog_imports.import_owner(connection, import_id)
         return record, owner
 
-    record, owner = _read(request, lookup)
+    return lookup
+
+
+@router.get("/v1/catalog-imports/{import_id}", dependencies=_READ)
+def get_import(request: Request, import_id: str) -> JSONResponse:
+    tenant_id = get_access(request).principal.tenant_id
+    record, owner = _read(request, import_lookup(tenant_id, import_id))
     if record is None:
         if owner is not None:
             raise cross_tenant_not_found(
@@ -151,7 +160,7 @@ class ImportRows(RequestBody):
 import_rows_body = json_body(ImportRows)
 
 
-def _preview(execution: Execution, actor: Actor, rows: list[dict]) -> CommandResult:
+def preview_command(execution: Execution, actor: Actor, rows: list[dict]) -> CommandResult:
     connection = execution.connection
     context = execution.context
     tenant_id = context.tenant_id
@@ -177,14 +186,14 @@ def preview_import(
         request,
         operation=CATALOG_IMPORTS_PREVIEW,
         body=body,
-        command=lambda execution: _preview(execution, actor, body.raw[ROWS]),
+        command=lambda execution: preview_command(execution, actor, body.raw[ROWS]),
     )
 
 
 # --- 确认 ---
 
 
-def _confirm(execution: Execution, actor: Actor, import_id: str) -> CommandResult:
+def confirm_command(execution: Execution, actor: Actor, import_id: str) -> CommandResult:
     """判定顺序：404 → 已确认过原样返回 → 已过期 409 → 确认。
 
     不存在与属于别的租户同一个 404，后者经执行器登记 cross_tenant。
@@ -225,6 +234,6 @@ def confirm_import(request: Request, import_id: str, actor: CatalogAdmin) -> Res
         request,
         operation=CATALOG_IMPORTS_CONFIRM,
         body=None,
-        command=lambda execution: _confirm(execution, actor, import_id),
+        command=lambda execution: confirm_command(execution, actor, import_id),
         catalog_lock=True,
     )
