@@ -1,0 +1,380 @@
+"""后台的读查询：池列表、库存总览与配额变更记录（契约 §8.6 第 2 条、§3.1，0.22），
+以及之后的后台接口共用的 ID 形状校验与列表分页规则。
+
+ID 形状（is_admin_id）：契约第 1 节的形状，即小写字母前缀、下划线、26 个 Crockford Base32
+大写字符，总长不超过 32（app/domain/ids.py 的生成规则），不判前缀是哪种对象。
+之后的后台接口里“格式按 ID 形状校验”都指它；/v1 只做相等比较、不判形状。
+
+后台列表的分页（只用于 /api/v1/admin 下的列表；偏离契约 §8.1 的不透明游标，
+也不沿用 §2.5 绑定筛选条件的游标）：limit 1 到 100、不带为 100；after 是上一页
+next_cursor 的原样文本，即上一页最后一条的排序键，按列表的排序方向取严格在它之后的记录
+（升序取大于、倒序取小于）；每次多读一条，有第 limit+1 条时 next_cursor 为这一页
+最后一条的排序键文本，否则为 null；游标不绑定筛选条件；after 格式不合格 422（由接口判）。
+各列表的排序键与游标文本：
+  库存总览：sku_id 升序，游标为 sku_id；
+  配额变更记录：主键 id 倒序（最新在前），游标为 id 的十进制文本。
+
+read_* 都按租户过滤，不管事务的结束：调用方在自己的连接上读完再结束事务；都是普通读，不加锁。
+池列表与库存总览在一个 REPEATABLE READ、READ ONLY 的读快照里读完（同 /v1 订单库存查询），
+调用时连接上没有打开的事务。池属于本租户与后台入口由调用方先判（backoffice_entry）。
+"""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import Connection, and_, select, text
+
+from app.domain.channels import PLATFORM
+from app.models.catalog import Sku
+from app.models.inventory import QUANTITIES, SalesChannel, StockBalance, StockPool
+from app.models.platform import (
+    DEFAULT_SAFETY_STOCK,
+    AllocationChange,
+    ChannelAllocation,
+    PoolAllocation,
+)
+from app.models.platform_ops import PlatformConnection
+from app.services.allocations import is_valid_id
+
+# 没有 pool_allocations 行时的安全库存：同一个列默认值（契约 §3.1，字面量 2）；
+# 版本为 0，即行不存在时的 expected_version。
+DEFAULT_SAFETY_STOCK_VALUE = int(DEFAULT_SAFETY_STOCK.text)
+DEFAULT_ALLOCATION_VERSION = 0
+
+# 只对下一个事务生效：一次读的各部分在同一个读快照里。
+_READ_SNAPSHOT = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+
+
+def is_admin_id(value) -> bool:
+    """value 是不是合格的后台 ID 形状；与改配额判 pool_id、sku_id 的是同一条规则。"""
+    return is_valid_id(value)
+
+
+def _begin_snapshot(connection: Connection) -> None:
+    connection.execute(text(_READ_SNAPSHOT))
+
+
+# --- 分页 ---
+
+
+@dataclass(frozen=True)
+class Page[T]:
+    """一页记录与下一页的游标（没有下一页为 None）。"""
+
+    items: list[T]
+    next_cursor: str | None
+
+
+def _page[T](rows: Sequence[T], limit: int, cursor_of: Callable[[T], str]) -> Page[T]:
+    """rows 最多 limit+1 条：有第 limit+1 条时游标为这一页最后一条的排序键文本。"""
+    if len(rows) <= limit:
+        return Page(list(rows), None)
+    items = list(rows[:limit])
+    return Page(items, cursor_of(items[-1]))
+
+
+# --- 池列表 ---
+
+
+@dataclass(frozen=True)
+class ChannelRecord:
+    """池的一个入口；connection_mode 与 connection_status 只有 platform 入口才有。"""
+
+    channel_id: str
+    kind: str
+    platform: str | None
+    platform_shop_id: str | None
+    status: str
+    connection_mode: str | None
+    connection_status: str | None
+
+
+@dataclass(frozen=True)
+class AdminPoolRecord:
+    pool_id: str
+    status: str
+    went_live_at: datetime | None
+    channels: tuple[ChannelRecord, ...]  # 按 channel_id 升序
+
+
+def read_admin_pools(connection: Connection, tenant_id: str) -> list[AdminPoolRecord]:
+    """本租户的全部池（按 pool_id 升序）与各池的全部入口（按 channel_id 升序）。"""
+    _begin_snapshot(connection)
+    pools = connection.execute(
+        select(StockPool.pool_id, StockPool.status, StockPool.went_live_at)
+        .where(StockPool.tenant_id == tenant_id)
+        .order_by(StockPool.pool_id)
+    ).all()
+    rows = connection.execute(
+        select(
+            SalesChannel.pool_id,
+            SalesChannel.channel_id,
+            SalesChannel.kind,
+            SalesChannel.platform,
+            SalesChannel.platform_shop_id,
+            SalesChannel.status,
+            PlatformConnection.mode.label("connection_mode"),
+            PlatformConnection.status.label("connection_status"),
+        )
+        .select_from(SalesChannel)
+        .outerjoin(
+            PlatformConnection,
+            and_(
+                PlatformConnection.tenant_id == SalesChannel.tenant_id,
+                PlatformConnection.channel_id == SalesChannel.channel_id,
+            ),
+        )
+        .where(SalesChannel.tenant_id == tenant_id)
+        .order_by(SalesChannel.channel_id)
+    ).mappings()
+    channels: dict[str, list[ChannelRecord]] = {}
+    for row in rows:
+        platform = row["kind"] == PLATFORM
+        channels.setdefault(row["pool_id"], []).append(
+            ChannelRecord(
+                channel_id=row["channel_id"],
+                kind=row["kind"],
+                platform=row["platform"],
+                platform_shop_id=row["platform_shop_id"],
+                status=row["status"],
+                connection_mode=row["connection_mode"] if platform else None,
+                connection_status=row["connection_status"] if platform else None,
+            )
+        )
+    return [
+        AdminPoolRecord(
+            pool_id=pool.pool_id,
+            status=pool.status,
+            went_live_at=pool.went_live_at,
+            channels=tuple(channels.get(pool.pool_id, ())),
+        )
+        for pool in pools
+    ]
+
+
+# --- 库存总览 ---
+
+
+@dataclass(frozen=True)
+class PlatformChannel:
+    """池的一个 platform 入口（不论 active 与否）。"""
+
+    channel_id: str
+    platform: str | None
+    status: str
+
+
+@dataclass(frozen=True)
+class ChannelAllocationRecord:
+    """一个 platform 入口在一个 SKU 上的配额行；人工确认的两列同有同无。"""
+
+    quota: int
+    pending: int
+    review_hold: bool
+    manual_confirmed_quota: int | None
+    manual_confirmed_at: datetime | None
+
+
+# 入口在这个 SKU 上还没有配额行。
+NO_ALLOCATION = ChannelAllocationRecord(0, 0, False, None, None)
+
+
+@dataclass(frozen=True)
+class OverviewRecord:
+    """池里有余额行的一个 SKU；没有 pool_allocations 行时 S 与版本取默认值。"""
+
+    sku_id: str
+    sku_code: str
+    sku_status: str
+    stock_balance: int
+    reserved: int
+    unavailable: int
+    paid_pending_dispatch: int
+    safety_stock: int
+    allocation_version: int
+    allocations: Mapping[str, ChannelAllocationRecord]  # channel_id → 配额行
+
+    def allocation(self, channel_id: str) -> ChannelAllocationRecord:
+        return self.allocations.get(channel_id, NO_ALLOCATION)
+
+
+@dataclass(frozen=True)
+class StockOverview:
+    channels: tuple[PlatformChannel, ...]  # 这个池全部 platform 入口，按 channel_id 升序
+    page: Page[OverviewRecord]
+
+
+def _platform_channels(
+    connection: Connection, tenant_id: str, pool_id: str
+) -> tuple[PlatformChannel, ...]:
+    statement = (
+        select(SalesChannel.channel_id, SalesChannel.platform, SalesChannel.status)
+        .where(
+            SalesChannel.tenant_id == tenant_id,
+            SalesChannel.pool_id == pool_id,
+            SalesChannel.kind == PLATFORM,
+        )
+        .order_by(SalesChannel.channel_id)
+    )
+    return tuple(PlatformChannel(**row) for row in connection.execute(statement).mappings())
+
+
+def _balance_rows(
+    connection: Connection, tenant_id: str, pool_id: str, after: str | None, limit: int
+) -> list[Mapping[str, Any]]:
+    """有余额行的 SKU，按 sku_id 升序、严格在 after 之后，最多 limit+1 条。"""
+    statement = (
+        select(
+            StockBalance.sku_id,
+            Sku.sku_code,
+            Sku.status.label("sku_status"),
+            *(getattr(StockBalance, name) for name in QUANTITIES),
+            PoolAllocation.safety_stock,
+            PoolAllocation.version,
+        )
+        .select_from(StockBalance)
+        .join(Sku, and_(Sku.tenant_id == StockBalance.tenant_id, Sku.sku_id == StockBalance.sku_id))
+        .outerjoin(
+            PoolAllocation,
+            and_(
+                PoolAllocation.tenant_id == StockBalance.tenant_id,
+                PoolAllocation.pool_id == StockBalance.pool_id,
+                PoolAllocation.sku_id == StockBalance.sku_id,
+            ),
+        )
+        .where(StockBalance.tenant_id == tenant_id, StockBalance.pool_id == pool_id)
+    )
+    if after is not None:
+        statement = statement.where(StockBalance.sku_id > after)
+    statement = statement.order_by(StockBalance.sku_id).limit(limit + 1)
+    return list(connection.execute(statement).mappings())
+
+
+def _channel_allocations(
+    connection: Connection,
+    tenant_id: str,
+    pool_id: str,
+    channel_ids: Sequence[str],
+    sku_ids: Sequence[str],
+) -> dict[str, dict[str, ChannelAllocationRecord]]:
+    """sku_id → channel_id → 配额行。"""
+    if not channel_ids or not sku_ids:
+        return {}
+    statement = select(
+        ChannelAllocation.sku_id,
+        ChannelAllocation.channel_id,
+        ChannelAllocation.quota,
+        ChannelAllocation.pending,
+        ChannelAllocation.review_hold,
+        ChannelAllocation.manual_confirmed_quota,
+        ChannelAllocation.manual_confirmed_at,
+    ).where(
+        ChannelAllocation.tenant_id == tenant_id,
+        ChannelAllocation.pool_id == pool_id,
+        ChannelAllocation.channel_id.in_(list(channel_ids)),
+        ChannelAllocation.sku_id.in_(list(sku_ids)),
+    )
+    result: dict[str, dict[str, ChannelAllocationRecord]] = {}
+    for row in connection.execute(statement):
+        result.setdefault(row.sku_id, {})[row.channel_id] = ChannelAllocationRecord(
+            quota=row.quota,
+            pending=row.pending,
+            review_hold=bool(row.review_hold),
+            manual_confirmed_quota=row.manual_confirmed_quota,
+            manual_confirmed_at=row.manual_confirmed_at,
+        )
+    return result
+
+
+def _or_default(value: int | None, default: int) -> int:
+    return default if value is None else value
+
+
+def read_stock_overview(
+    connection: Connection, tenant_id: str, pool_id: str, after: str | None, limit: int
+) -> StockOverview:
+    """库存总览的一页：这个池有余额行的 SKU（sku_id 升序）与这个池全部 platform 入口。
+
+    after 是已校验过形状的 sku_id，没带为 None。
+    """
+    _begin_snapshot(connection)
+    channels = _platform_channels(connection, tenant_id, pool_id)
+    rows = _balance_rows(connection, tenant_id, pool_id, after, limit)
+    allocations = _channel_allocations(
+        connection,
+        tenant_id,
+        pool_id,
+        [channel.channel_id for channel in channels],
+        [row["sku_id"] for row in rows],
+    )
+    records = [
+        OverviewRecord(
+            sku_id=row["sku_id"],
+            sku_code=row["sku_code"],
+            sku_status=row["sku_status"],
+            **{name: row[name] for name in QUANTITIES},
+            safety_stock=_or_default(row["safety_stock"], DEFAULT_SAFETY_STOCK_VALUE),
+            allocation_version=_or_default(row["version"], DEFAULT_ALLOCATION_VERSION),
+            allocations=allocations.get(row["sku_id"], {}),
+        )
+        for row in rows
+    ]
+    return StockOverview(channels, _page(records, limit, lambda record: record.sku_id))
+
+
+# --- 配额变更记录 ---
+
+
+@dataclass(frozen=True)
+class AllocationChangeRecord:
+    """allocation_changes 的一行，不含 tenant_id 与 credential_id。"""
+
+    id: int
+    pool_id: str
+    sku_id: str
+    changes: dict[str, Any]
+    reason: str
+    actor_ref: str | None
+    actor_role: str | None
+    request_id: str
+    created_at: datetime
+
+
+_CHANGE_COLUMNS = (
+    AllocationChange.id,
+    AllocationChange.pool_id,
+    AllocationChange.sku_id,
+    AllocationChange.changes,
+    AllocationChange.reason,
+    AllocationChange.actor_ref,
+    AllocationChange.actor_role,
+    AllocationChange.request_id,
+    AllocationChange.created_at,
+)
+
+
+def read_allocation_changes(
+    connection: Connection,
+    tenant_id: str,
+    pool_id: str,
+    sku_id: str | None,
+    after: int | None,
+    limit: int,
+) -> Page[AllocationChangeRecord]:
+    """这个池的配额变更，按 id 倒序（最新在前）、严格小于 after。
+
+    sku_id 为 None 时不按 SKU 筛；不存在或属于别的租户的 SKU 得空列表：
+    查询限在本租户的池里。
+    """
+    statement = select(*_CHANGE_COLUMNS).where(
+        AllocationChange.tenant_id == tenant_id, AllocationChange.pool_id == pool_id
+    )
+    if sku_id is not None:
+        statement = statement.where(AllocationChange.sku_id == sku_id)
+    if after is not None:
+        statement = statement.where(AllocationChange.id < after)
+    statement = statement.order_by(AllocationChange.id.desc()).limit(limit + 1)
+    records = [AllocationChangeRecord(**row) for row in connection.execute(statement).mappings()]
+    return _page(records, limit, lambda record: str(record.id))
