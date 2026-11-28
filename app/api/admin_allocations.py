@@ -1,0 +1,324 @@
+"""后台的改配额、池列表、库存总览与配额变更记录接口（契约 §8.6 第 2 条、§3.1，Q-102）。
+
+只在后台开关为真时由 create_app 挂上；检查顺序与执行器见 app/api/admin_executor.py。
+查库在 app/services/admin_queries.py，列表的分页规则与 ID 形状校验也写在那里。
+
+改配额（allocations.update）：⑥ 只用宽松的模型做 JSON 对象解析（键不预先限定），
+形状由命令体按池的 platform 入口调 validate_allocation_request 判；⑦ 角色 stock_admin；
+之后在调执行器之前依次判 pool_id、sku_id 的 ID 形状（422，details.field）
+与 backoffice_entry（本租户 404、后台入口 422），再经 run_admin 调命令体
+（read_committed 为真，before_transaction 为 prepare_allocation_rows）。
+响应与错误照命令体。
+
+读接口只要求已登录的管理员、不要求角色：查询参数各最多一次、不收别的参数；
+ID 形状与 after、limit 的格式先于查库判（422，details.parameter），
+再按 backoffice_entry 判池属于本租户（池列表不带池，限在本租户）。
+"""
+
+import logging
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import ConfigDict
+from sqlalchemy import Connection
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.api.admin_executor import (
+    AdminWrite,
+    admin_context,
+    assert_role,
+    backoffice_entry,
+    require_admin_write,
+    run_admin,
+)
+from app.api.admin_session import AdminPrincipal, require_admin
+from app.api.catalog import format_timestamp
+from app.api.errors import ApiError, invalid_request, ok
+from app.api.requests import (
+    ParsedBody,
+    RequestBody,
+    discard_connection,
+    json_body,
+    request_connection,
+    unavailable,
+)
+from app.domain.allocations import unallocated
+from app.domain.catalog import AFTER, LIMIT, InvalidParameter, parse_cursor, parse_limit
+from app.domain.quantities import Quantities
+from app.domain.requests import STOCK_ADMIN
+from app.services import admin_queries
+from app.services.admin_queries import (
+    AdminPoolRecord,
+    AllocationChangeRecord,
+    OverviewRecord,
+    PlatformChannel,
+    is_admin_id,
+)
+from app.services.allocations import (
+    ALLOCATIONS_UPDATE,
+    POOL_ID,
+    SKU_ID,
+    check_allocation_ids,
+    prepare_allocation_rows,
+    update_allocations,
+)
+
+ALLOCATIONS_PATH = "/api/v1/admin/allocations"
+POOLS_PATH = "/api/v1/admin/pools"
+STOCK_OVERVIEW_PATH = POOLS_PATH + "/{pool_id}/stock-overview"
+ALLOCATION_CHANGES_PATH = "/api/v1/admin/allocation-changes"
+
+PAGE_PARAMETERS = (AFTER, LIMIT)
+
+_log = logging.getLogger("app.api")
+
+router = APIRouter()
+
+CurrentAdmin = Annotated[AdminPrincipal, Depends(require_admin)]
+
+
+# --- 改配额 ---
+
+
+class AnyObject(RequestBody):
+    """只做 JSON 对象解析，键不预先限定：形状由命令体按池的 platform 入口判。"""
+
+    model_config = ConfigDict(extra="allow", strict=True)
+
+
+allocation_body = json_body(AnyObject)
+
+
+@router.post(ALLOCATIONS_PATH)
+def post_allocations(
+    request: Request,
+    write: Annotated[AdminWrite, Depends(require_admin_write)],
+    body: Annotated[ParsedBody[AnyObject], Depends(allocation_body)],
+    role: Annotated[str, Depends(assert_role({STOCK_ADMIN}))],
+) -> Response:
+    raw = body.raw
+    # 与 is_admin_id 同一条形状规则；不合格 422，details.field 是第一个出错的字段。
+    check_allocation_ids(raw)
+    pool_id, sku_id = raw[POOL_ID], raw[SKU_ID]
+    channel_id = backoffice_entry(request, write.principal, pool_id)
+    context = admin_context(
+        request,
+        write.principal,
+        role=role,
+        idempotency_key=write.idempotency_key,
+        channel_id=channel_id,
+        pool_id=pool_id,
+    )
+    return run_admin(
+        request,
+        context,
+        ALLOCATIONS_UPDATE,
+        lambda execution: update_allocations(execution, raw),
+        body=body,
+        read_committed=True,
+        before_transaction=prepare_allocation_rows(context.tenant_id, pool_id, sku_id),
+    )
+
+
+# --- 查库 ---
+
+
+def _read[T](request: Request, query: Callable[[Connection], T]) -> T:
+    """用本请求的连接读，读完回滚结束事务；数据库出错 503。"""
+    connection = request_connection(request)
+    try:
+        try:
+            return query(connection)
+        finally:
+            connection.rollback()
+    except SQLAlchemyError:
+        _log.warning(
+            "database error during an admin read (request_id=%s)",
+            request.state.request_id,
+            exc_info=True,
+        )
+        discard_connection(request)
+        raise unavailable() from None
+
+
+# --- 查询参数 ---
+
+
+def _parameters(
+    request: Request, required: Sequence[str], optional: Sequence[str] = ()
+) -> dict[str, str]:
+    """各参数最多出现一次，required 都要带，别的查询参数都不收；返回参数名到原值。
+
+    不回显未知参数的名字与参数值（同 /v1 的查询接口）。
+    """
+    items = request.query_params.multi_items()
+    names = [name for name, _ in items]
+    known = (*required, *optional)
+    if any(name not in known for name in names):
+        raise invalid_request("unknown query parameter")
+    for name in known:
+        if names.count(name) > 1:
+            raise invalid_request("query parameter given more than once", {"parameter": name})
+    for name in required:
+        if name not in names:
+            raise invalid_request("missing query parameter", {"parameter": name})
+    return dict(items)
+
+
+def _invalid_parameter(parameter: str) -> ApiError:
+    return invalid_request(f"invalid {parameter} parameter", {"parameter": parameter})
+
+
+def _require_id(value: str | None, parameter: str) -> None:
+    if value is not None and not is_admin_id(value):
+        raise _invalid_parameter(parameter)
+
+
+def _limit(values: dict[str, str]) -> int:
+    try:
+        return parse_limit(values.get(LIMIT))
+    except InvalidParameter as error:
+        raise _invalid_parameter(error.parameter) from None
+
+
+# --- 表示 ---
+
+
+def _optional_timestamp(value: datetime | None) -> str | None:
+    return None if value is None else format_timestamp(value)
+
+
+def pool_representation(pool: AdminPoolRecord) -> dict:
+    return {
+        "pool_id": pool.pool_id,
+        "status": pool.status,
+        "went_live_at": _optional_timestamp(pool.went_live_at),
+        "channels": [
+            {
+                "channel_id": channel.channel_id,
+                "kind": channel.kind,
+                "platform": channel.platform,
+                "platform_shop_id": channel.platform_shop_id,
+                "status": channel.status,
+                "connection_mode": channel.connection_mode,
+                "connection_status": channel.connection_status,
+            }
+            for channel in pool.channels
+        ],
+    }
+
+
+def overview_representation(record: OverviewRecord, channels: Sequence[PlatformChannel]) -> dict:
+    """一个 SKU：四个量与 available（同 /v1 余额）、S 与版本、F 与全部 platform 入口。
+
+    F 的求和对全部 platform 入口（不论 active 与否），同改配额；没有配额行的入口按 0 计。
+    """
+    quantities = Quantities(
+        record.stock_balance, record.reserved, record.unavailable, record.paid_pending_dispatch
+    )
+    allocations = [record.allocation(channel.channel_id) for channel in channels]
+    return {
+        "sku_id": record.sku_id,
+        "sku_code": record.sku_code,
+        "status": record.sku_status,
+        "stock_balance": quantities.stock_balance,
+        "reserved": quantities.reserved,
+        "unavailable": quantities.unavailable,
+        "paid_pending_dispatch": quantities.paid_pending_dispatch,
+        "available": quantities.available,
+        "safety_stock": record.safety_stock,
+        "allocation_version": record.allocation_version,
+        "unallocated": unallocated(
+            quantities.available,
+            record.safety_stock,
+            [allocation.quota for allocation in allocations],
+            [allocation.pending for allocation in allocations],
+        ),
+        "channels": [
+            {
+                "channel_id": channel.channel_id,
+                "platform": channel.platform,
+                "status": channel.status,
+                "quota": allocation.quota,
+                "pending": allocation.pending,
+                "review_hold": allocation.review_hold,
+                "manual_confirmed_quota": allocation.manual_confirmed_quota,
+                "manual_confirmed_at": _optional_timestamp(allocation.manual_confirmed_at),
+            }
+            for channel, allocation in zip(channels, allocations, strict=True)
+        ],
+    }
+
+
+def change_representation(change: AllocationChangeRecord) -> dict:
+    """不输出 tenant_id 与 credential_id（同 §6.8 流水的表示）。"""
+    return {
+        "id": change.id,
+        "pool_id": change.pool_id,
+        "sku_id": change.sku_id,
+        "changes": change.changes,
+        "reason": change.reason,
+        "actor_ref": change.actor_ref,
+        "actor_role": change.actor_role,
+        "request_id": change.request_id,
+        "created_at": format_timestamp(change.created_at),
+    }
+
+
+# --- 读接口 ---
+
+
+@router.get(POOLS_PATH)
+def list_pools(request: Request, principal: CurrentAdmin) -> JSONResponse:
+    """管理员租户的全部池，按 pool_id 升序、不分页（V1 每租户一个池）。"""
+    _parameters(request, ())
+    tenant_id = principal.tenant_id
+    pools = _read(request, lambda connection: admin_queries.read_admin_pools(connection, tenant_id))
+    return ok(request, {"items": [pool_representation(pool) for pool in pools]})
+
+
+@router.get(STOCK_OVERVIEW_PATH)
+def get_stock_overview(request: Request, pool_id: str, principal: CurrentAdmin) -> JSONResponse:
+    """这个池有余额行的 SKU，按 sku_id 升序分页；游标为 sku_id。"""
+    _require_id(pool_id, POOL_ID)
+    values = _parameters(request, (), PAGE_PARAMETERS)
+    after = values.get(AFTER)
+    _require_id(after, AFTER)
+    limit = _limit(values)
+    backoffice_entry(request, principal, pool_id)
+    tenant_id = principal.tenant_id
+    overview = _read(
+        request,
+        lambda connection: admin_queries.read_stock_overview(
+            connection, tenant_id, pool_id, after, limit
+        ),
+    )
+    items = [overview_representation(record, overview.channels) for record in overview.page.items]
+    return ok(request, {"items": items, "next_cursor": overview.page.next_cursor})
+
+
+@router.get(ALLOCATION_CHANGES_PATH)
+def list_allocation_changes(request: Request, principal: CurrentAdmin) -> JSONResponse:
+    """这个池的配额变更，按 id 倒序（最新在前）分页；游标为 id 的十进制文本。"""
+    values = _parameters(request, (POOL_ID,), (SKU_ID, *PAGE_PARAMETERS))
+    pool_id, sku_id = values[POOL_ID], values.get(SKU_ID)
+    _require_id(pool_id, POOL_ID)
+    _require_id(sku_id, SKU_ID)
+    try:
+        after = parse_cursor(values.get(AFTER))
+    except InvalidParameter as error:
+        raise _invalid_parameter(error.parameter) from None
+    limit = _limit(values)
+    backoffice_entry(request, principal, pool_id)
+    tenant_id = principal.tenant_id
+    page = _read(
+        request,
+        lambda connection: admin_queries.read_allocation_changes(
+            connection, tenant_id, pool_id, sku_id, after, limit
+        ),
+    )
+    items = [change_representation(change) for change in page.items]
+    return ok(request, {"items": items, "next_cursor": page.next_cursor})
