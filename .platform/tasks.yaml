@@ -3961,7 +3961,7 @@ tasks:
       四，GET /api/v1/admin/pools：只读；列出管理员租户的全部池（按 pool_id 升序，不分页：V1 每租户一个池），每项 pool_id、status 与 went_live_at（同 /v1 池表示里的这两个字段），以及 channels（这个池的全部入口按 channel_id 升序：channel_id、kind、platform、platform_shop_id、status；platform 入口另带连接的 mode 与 status，键名为 connection_mode 与 connection_status，backoffice 入口这两个键为 null）。后台页面据此知道 pool_id 与 channel_id（补的：别的后台接口都要它们）。
       读的查询放新模块 app/services/admin_queries.py；接口放 app/api/admin_allocations.py，在 app/main.py 只在后台开关为真时挂上。
       明确不做：发布到平台与读回（第 4 组）；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-099
       - CORE-TASK-090
