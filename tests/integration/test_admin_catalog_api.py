@@ -35,6 +35,7 @@ from tests.integration.test_admin_session_api import (
     with_cookie,
 )
 from tests.integration.test_api_auth import error_of
+from tests.integration.test_production_routes import _api_routes
 
 PRODUCTS = "/api/v1/admin/products"
 SKUS = "/api/v1/admin/skus"
@@ -587,7 +588,7 @@ def test_catalog_changes_reject_bad_parameters(client, setup, admin):
 
 
 def test_there_is_no_admin_sku_merge_route(client, setup, admin):
-    paths = [getattr(route, "path", "") for route in client.app.routes]
+    paths = [path for path, _ in _api_routes(client.app.routes)]
     admin_paths = [path for path in paths if path.startswith("/api/v1/admin/")]
     assert f"{SKUS}/{{sku_id}}" in admin_paths
     assert [path for path in admin_paths if "merge" in path] == []
