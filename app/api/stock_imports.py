@@ -109,17 +109,24 @@ def _read[T](request: Request, query: Callable[[Connection], T]) -> T:
     return result
 
 
-@router.get("/v1/stock-imports/{import_id}", dependencies=_READ)
-def get_import(request: Request, import_id: str) -> JSONResponse:
-    """不存在与属于别的租户同一个 404，后者记 cross_tenant。"""
-    tenant_id = get_access(request).principal.tenant_id
+def import_lookup(
+    tenant_id: str, import_id: str
+) -> Callable[[Connection], tuple[ImportRecord | None, str | None]]:
+    """本租户的导入；不在本租户时另给它所属的租户（不存在为 None）。"""
 
     def lookup(connection: Connection) -> tuple[ImportRecord | None, str | None]:
         record = stock_imports.read_import(connection, tenant_id, import_id)
         owner = None if record is not None else stock_imports.import_owner(connection, import_id)
         return record, owner
 
-    record, owner = _read(request, lookup)
+    return lookup
+
+
+@router.get("/v1/stock-imports/{import_id}", dependencies=_READ)
+def get_import(request: Request, import_id: str) -> JSONResponse:
+    """不存在与属于别的租户同一个 404，后者记 cross_tenant。"""
+    tenant_id = get_access(request).principal.tenant_id
+    record, owner = _read(request, import_lookup(tenant_id, import_id))
     if record is None:
         if owner is not None:
             raise cross_tenant_not_found(
@@ -155,7 +162,9 @@ def _body_pool(body: ImportRowsBody) -> str:
     return body.model.pool_id
 
 
-def _preview(execution: Execution, actor: Actor, pool_id: str, rows: list[dict]) -> CommandResult:
+def preview_command(
+    execution: Execution, actor: Actor, pool_id: str, rows: list[dict]
+) -> CommandResult:
     """池已 live：409 POOL_ALREADY_LIVE（保存）；否则逐行判定、保存导入，201。"""
     require_initializing(execution, pool_id)
     connection = execution.connection
@@ -184,7 +193,7 @@ def preview_import(
         request,
         operation=STOCK_IMPORTS_PREVIEW,
         body=body,
-        command=lambda execution: _preview(execution, actor, pool_id, body.raw[ROWS]),
+        command=lambda execution: preview_command(execution, actor, pool_id, body.raw[ROWS]),
     )
 
 
@@ -203,13 +212,13 @@ _import_pool = require_object_pool(
 )
 
 
-def _confirm(execution: Execution, actor: Actor, import_id: str) -> CommandResult:
+def confirm_command(execution: Execution, actor: Actor, import_id: str) -> CommandResult:
     """判定顺序照 §6.3：已确认过原样返回 → 已过期 409 → 池已 live 409 → 逐行确认。"""
     connection = execution.connection
     tenant_id = execution.context.tenant_id
     record = stock_imports.lock_import(connection, tenant_id, import_id)
     if record is None:
-        # 池授权已确认导入属于本租户，导入又不删除。
+        # 池授权（或后台的 ⑧）已确认导入属于本租户，导入又不删除。
         raise RuntimeError(f"stock import {import_id} is not in the tenant")
     if record.status == CONFIRMED:
         return CommandResult(import_representation(record))
@@ -220,6 +229,17 @@ def _confirm(execution: Execution, actor: Actor, import_id: str) -> CommandResul
     return CommandResult(import_representation(record))
 
 
+def opening_balance_rows(
+    tenant_id: str, import_id: str
+) -> Callable[[Connection], list[tuple[str, str]]]:
+    """确认的余额行预建：导入里预览为 ok 的行。"""
+
+    def balance_rows(connection: Connection) -> list[tuple[str, str]]:
+        return stock_imports.opening_rows(connection, tenant_id, import_id)
+
+    return balance_rows
+
+
 @router.post("/v1/stock-imports/{import_id}/confirm", dependencies=_WRITE_WITHOUT_BODY)
 def confirm_import(
     request: Request,
@@ -228,16 +248,12 @@ def confirm_import(
     pool_id: Annotated[str, Depends(_import_pool)],
 ) -> Response:
     tenant_id = get_access(request).principal.tenant_id
-
-    def balance_rows(connection: Connection) -> list[tuple[str, str]]:
-        return stock_imports.opening_rows(connection, tenant_id, import_id)
-
     return run_idempotent(
         request,
         operation=STOCK_IMPORTS_CONFIRM,
         body=None,
-        command=lambda execution: _confirm(execution, actor, import_id),
-        balance_rows=balance_rows,
+        command=lambda execution: confirm_command(execution, actor, import_id),
+        balance_rows=opening_balance_rows(tenant_id, import_id),
     )
 
 
@@ -248,15 +264,20 @@ def _path_pool_id(pool_id: str) -> str:
     return pool_id
 
 
+def go_live_command(execution: Execution, actor: Actor, pool_id: str) -> CommandResult:
+    """已 live 时 200 与池的当前表示，不再改；否则切到 live，200 与池的表示。"""
+    return CommandResult(pool_representation(stock_imports.go_live(execution, pool_id, actor)))
+
+
 @router.post("/v1/pools/{pool_id}/go-live", dependencies=_WRITE_WITHOUT_BODY)
 def go_live(
     request: Request,
     actor: StockAdmin,
     pool_id: Annotated[str, Depends(require_pool(_path_pool_id))],
 ) -> Response:
-    """已 live 时 200 与池的当前表示，不再改；否则切到 live，200 与池的表示。"""
-
-    def command(execution: Execution) -> CommandResult:
-        return CommandResult(pool_representation(stock_imports.go_live(execution, pool_id, actor)))
-
-    return run_idempotent(request, operation=POOLS_GO_LIVE, body=None, command=command)
+    return run_idempotent(
+        request,
+        operation=POOLS_GO_LIVE,
+        body=None,
+        command=lambda execution: go_live_command(execution, actor, pool_id),
+    )

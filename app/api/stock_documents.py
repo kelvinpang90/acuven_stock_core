@@ -13,7 +13,7 @@ lines 超过 100 行 413。
 写库在 app/services/stock_documents.py。
 """
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -55,7 +55,7 @@ LINES = "lines"
 router = APIRouter()
 _WRITE = [Depends(authorize(STOCK_WRITE, write=True))]
 
-_OPERATOR_OR_ADMIN = (STOCK_OPERATOR, STOCK_ADMIN)
+OPERATOR_OR_ADMIN = (STOCK_OPERATOR, STOCK_ADMIN)
 
 
 def _reference(value: str, field: str) -> str:
@@ -172,14 +172,16 @@ def _adjustment_pool(body: AdjustmentBody) -> str:
     return body.model.pool_id
 
 
-def _adjustment_roles(body: ParsedBody[Adjustment]) -> Collection[str]:
+def adjustment_roles(body: ParsedBody[Adjustment]) -> Collection[str]:
     """报损只接受 stock_admin（§10 第 3 条）。"""
     if body.model.action is AdjustmentAction.WRITE_OFF:
         return (STOCK_ADMIN,)
-    return _OPERATOR_OR_ADMIN
+    return OPERATOR_OR_ADMIN
 
 
-def _balance_rows(fields: DocumentFields):
+def document_balance_rows(fields: DocumentFields):
+    """收货与不可售调整的余额行预建：正文的 pool_id 与各行 sku_id。"""
+
     def balance_rows(connection: Connection) -> list[tuple[str, str]]:
         return [(fields.pool_id, line.sku_id) for line in fields.lines]
 
@@ -189,39 +191,40 @@ def _balance_rows(fields: DocumentFields):
 # --- 收货（§6.4） ---
 
 
-@router.post("/v1/receipts", dependencies=_WRITE)
-def create_receipt(
-    request: Request,
-    body: ReceiptBody,
-    actor: Annotated[Actor, Depends(require_role(*_OPERATOR_OR_ADMIN))],
-    pool_id: Annotated[str, Depends(require_pool(_receipt_pool))],
-) -> Response:
-    model = body.model
+def receipt_command(model: Receipt) -> tuple[Callable[[Execution], CommandResult], DocumentFields]:
+    """收货的命令体与正文字段（余额行预建用）。"""
     fields = model.document_fields(model.reason_code)
 
     def command(execution: Execution) -> CommandResult:
         return stock_documents.create_receipt(execution, model.receipt_ref, fields)
 
+    return command, fields
+
+
+@router.post("/v1/receipts", dependencies=_WRITE)
+def create_receipt(
+    request: Request,
+    body: ReceiptBody,
+    actor: Annotated[Actor, Depends(require_role(*OPERATOR_OR_ADMIN))],
+    pool_id: Annotated[str, Depends(require_pool(_receipt_pool))],
+) -> Response:
+    command, fields = receipt_command(body.model)
     return run_idempotent(
         request,
         operation=RECEIPTS_CREATE,
         body=body,
         command=command,
-        balance_rows=_balance_rows(fields),
+        balance_rows=document_balance_rows(fields),
     )
 
 
 # --- 不可售调整（§6.5） ---
 
 
-@router.post("/v1/unavailable-adjustments", dependencies=_WRITE)
-def create_adjustment(
-    request: Request,
-    body: AdjustmentBody,
-    actor: Annotated[Actor, Depends(require_role_by_body(adjustment_body, _adjustment_roles))],
-    pool_id: Annotated[str, Depends(require_pool(_adjustment_pool))],
-) -> Response:
-    model = body.model
+def adjustment_command(
+    model: Adjustment,
+) -> tuple[Callable[[Execution], CommandResult], DocumentFields]:
+    """不可售调整的命令体与正文字段（余额行预建用）。"""
     fields = model.document_fields(model.reason_code)
 
     def command(execution: Execution) -> CommandResult:
@@ -229,12 +232,23 @@ def create_adjustment(
             execution, model.adjustment_ref, model.action, fields
         )
 
+    return command, fields
+
+
+@router.post("/v1/unavailable-adjustments", dependencies=_WRITE)
+def create_adjustment(
+    request: Request,
+    body: AdjustmentBody,
+    actor: Annotated[Actor, Depends(require_role_by_body(adjustment_body, adjustment_roles))],
+    pool_id: Annotated[str, Depends(require_pool(_adjustment_pool))],
+) -> Response:
+    command, fields = adjustment_command(body.model)
     return run_idempotent(
         request,
         operation=UNAVAILABLE_ADJUSTMENTS_CREATE,
         body=body,
         command=command,
-        balance_rows=_balance_rows(fields),
+        balance_rows=document_balance_rows(fields),
     )
 
 
@@ -278,6 +292,16 @@ correction_body = json_body(Correction)
 CorrectionBody = Annotated[ParsedBody[Correction], Depends(correction_body)]
 
 
+def correction_command(model: Correction) -> Callable[[Execution], CommandResult]:
+    """更正的命令体。"""
+    fields = model.correction_fields()
+
+    def command(execution: Execution) -> CommandResult:
+        return stock_documents.create_correction(execution, fields)
+
+    return command
+
+
 def _correction_entry(body: CorrectionBody) -> str:
     return body.model.entry_id
 
@@ -297,9 +321,9 @@ def create_correction(
     actor: Annotated[Actor, Depends(require_role(STOCK_ADMIN))],
     pool_id: Annotated[str, Depends(_entry_pool)],
 ) -> Response:
-    fields = body.model.correction_fields()
-
-    def command(execution: Execution) -> CommandResult:
-        return stock_documents.create_correction(execution, fields)
-
-    return run_idempotent(request, operation=CORRECTIONS_CREATE, body=body, command=command)
+    return run_idempotent(
+        request,
+        operation=CORRECTIONS_CREATE,
+        body=body,
+        command=correction_command(body.model),
+    )
