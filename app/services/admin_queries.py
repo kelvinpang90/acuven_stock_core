@@ -1,5 +1,5 @@
-"""后台的读查询：池列表、库存总览与配额变更记录（契约 §8.6 第 2 条、§3.1，0.22），
-以及之后的后台接口共用的 ID 形状校验与列表分页规则。
+"""后台的读查询：池列表、库存总览、配额变更记录与平台商品
+（契约 §8.6 第 2 条、§3.1、§2.9，0.22），以及之后的后台接口共用的 ID 形状校验与列表分页规则。
 
 ID 形状（is_admin_id）：契约第 1 节的形状，即小写字母前缀、下划线、26 个 Crockford Base32
 大写字符，总长不超过 32（app/domain/ids.py 的生成规则），不判前缀是哪种对象。
@@ -12,7 +12,8 @@ next_cursor 的原样文本，即上一页最后一条的排序键，按列表�
 最后一条的排序键文本，否则为 null；游标不绑定筛选条件；after 格式不合格 422（由接口判）。
 各列表的排序键与游标文本：
   库存总览：sku_id 升序，游标为 sku_id；
-  配额变更记录：主键 id 倒序（最新在前），游标为 id 的十进制文本。
+  配额变更记录：主键 id 倒序（最新在前），游标为 id 的十进制文本；
+  平台商品：listing_id 升序，游标为 listing_id。
 
 read_* 都按租户过滤，不管事务的结束：调用方在自己的连接上读完再结束事务；都是普通读，不加锁。
 池列表与库存总览在一个 REPEATABLE READ、READ ONLY 的读快照里读完（同 /v1 订单库存查询），
@@ -20,7 +21,7 @@ read_* 都按租户过滤，不管事务的结束：调用方在自己的连接�
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 from typing import Any
 
@@ -34,9 +35,11 @@ from app.models.platform import (
     AllocationChange,
     ChannelAllocation,
     PoolAllocation,
+    SkuListing,
 )
 from app.models.platform_ops import PlatformConnection
 from app.services.allocations import is_valid_id
+from app.services.listings import ListingRecord, listing_owner, read_listing
 
 # 没有 pool_allocations 行时的安全库存：同一个列默认值（契约 §3.1，字面量 2）；
 # 版本为 0，即行不存在时的 expected_version。
@@ -378,3 +381,46 @@ def read_allocation_changes(
     statement = statement.order_by(AllocationChange.id.desc()).limit(limit + 1)
     records = [AllocationChangeRecord(**row) for row in connection.execute(statement).mappings()]
     return _page(records, limit, lambda record: str(record.id))
+
+
+# --- 平台商品 ---
+
+
+_LISTING_COLUMNS = tuple(getattr(SkuListing, field.name) for field in fields(ListingRecord))
+
+
+def read_admin_listing(
+    connection: Connection, tenant_id: str, listing_id: str
+) -> tuple[ListingRecord | None, str | None]:
+    """本租户的这条平台商品（不是本租户的为 None），以及它所属的租户（不存在为 None）。"""
+    listing = read_listing(connection, tenant_id, listing_id)
+    if listing is not None:
+        return listing, tenant_id
+    return None, listing_owner(connection, listing_id)
+
+
+def read_listings(
+    connection: Connection,
+    tenant_id: str,
+    channel_id: str | None,
+    sku_id: str | None,
+    status: str | None,
+    after: str | None,
+    limit: int,
+) -> Page[ListingRecord]:
+    """本租户的平台商品，按 listing_id 升序、严格在 after 之后；过滤为 None 时不按它筛。
+
+    不存在或属于别的租户的入口与 SKU 得空列表：查询限在本租户。
+    """
+    statement = select(*_LISTING_COLUMNS).where(SkuListing.tenant_id == tenant_id)
+    if channel_id is not None:
+        statement = statement.where(SkuListing.channel_id == channel_id)
+    if sku_id is not None:
+        statement = statement.where(SkuListing.sku_id == sku_id)
+    if status is not None:
+        statement = statement.where(SkuListing.status == status)
+    if after is not None:
+        statement = statement.where(SkuListing.listing_id > after)
+    statement = statement.order_by(SkuListing.listing_id).limit(limit + 1)
+    records = [ListingRecord(**row) for row in connection.execute(statement).mappings()]
+    return _page(records, limit, lambda record: record.listing_id)
