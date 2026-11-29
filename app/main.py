@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api import (
     admin_allocations,
     admin_catalog,
+    admin_listings,
     admin_session,
     catalog,
     catalog_changes,
@@ -192,6 +193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(admin_session.router)
         app.include_router(admin_allocations.router)
         app.include_router(admin_catalog.router)
+        app.include_router(admin_listings.router)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
