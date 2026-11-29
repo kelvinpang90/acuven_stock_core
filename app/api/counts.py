@@ -185,6 +185,17 @@ def create_count(
 # --- 提交实数 ---
 
 
+def submission_balance_rows(
+    pool_id: str, skus: list[CountSku]
+) -> Callable[[Connection], list[tuple[str, str]]]:
+    """提交的余额行预建：盘点单的池与正文的 SKU。"""
+
+    def balance_rows(connection: Connection) -> list[tuple[str, str]]:
+        return [(pool_id, sku.sku_id) for sku in skus]
+
+    return balance_rows
+
+
 @router.post("/v1/counts/{count_id}/submit", dependencies=_WRITE)
 def submit_count(
     request: Request,
@@ -195,9 +206,6 @@ def submit_count(
 ) -> Response:
     skus = body.model.count_skus()
 
-    def balance_rows(connection: Connection) -> list[tuple[str, str]]:
-        return [(pool_id, sku.sku_id) for sku in skus]
-
     def command(execution: Execution) -> CommandResult:
         return counts.submit_count(execution, count_id, skus)
 
@@ -206,7 +214,7 @@ def submit_count(
         operation=COUNTS_SUBMIT,
         body=body,
         command=command,
-        balance_rows=balance_rows,
+        balance_rows=submission_balance_rows(pool_id, skus),
         read_committed=True,
     )
 
@@ -270,17 +278,39 @@ def _read[T](request: Request, query: Callable[[Connection], T]) -> T:
     return result
 
 
-@router.get("/v1/counts/{count_id}", dependencies=_READ)
-def get_count(request: Request, count_id: str) -> JSONResponse:
-    """不存在与属于别的租户同一个 404，后者记 cross_tenant。"""
-    tenant_id = get_access(request).principal.tenant_id
+def count_lookup(
+    tenant_id: str, count_id: str
+) -> Callable[[Connection], tuple[dict | None, str | None]]:
+    """本租户的盘点单的表示；不在本租户时另给它所属的租户（不存在为 None）。"""
 
     def lookup(connection: Connection) -> tuple[dict | None, str | None]:
         found = counts.current_representation(connection, tenant_id, count_id)
         owner = None if found is not None else counts.count_owner(connection, count_id)
         return found, owner
 
-    found, owner = _read(request, lookup)
+    return lookup
+
+
+def counts_by_ref(
+    tenant_id: str, channel_id: str, count_ref: str
+) -> Callable[[Connection], list[dict]]:
+    """这个入口上 count_ref 的盘点单，0 或 1 个的表示。"""
+
+    def lookup(connection: Connection) -> list[dict]:
+        count = counts.find_count_by_ref(connection, tenant_id, channel_id, count_ref)
+        if count is None:
+            return []
+        lines = counts.read_lines(connection, tenant_id, count.count_id)
+        return [counts.count_representation(count, lines)]
+
+    return lookup
+
+
+@router.get("/v1/counts/{count_id}", dependencies=_READ)
+def get_count(request: Request, count_id: str) -> JSONResponse:
+    """不存在与属于别的租户同一个 404，后者记 cross_tenant。"""
+    tenant_id = get_access(request).principal.tenant_id
+    found, owner = _read(request, count_lookup(tenant_id, count_id))
     if found is None:
         if owner is not None:
             raise cross_tenant_not_found(
@@ -290,22 +320,26 @@ def get_count(request: Request, count_id: str) -> JSONResponse:
     return ok(request, found)
 
 
-def _count_ref_parameter(request: Request) -> str:
-    """count_ref 必填且只出现一次，别的查询参数都不收，取值是第 1 节的引用格式。
+def count_ref_parameters(request: Request, *also: str) -> dict[str, str]:
+    """count_ref 与 also 里的参数都必填且只出现一次，别的查询参数都不收，
+    count_ref 的取值是第 1 节的引用格式；返回参数名到原值。
 
-    不回显未知参数的名字与参数值。
+    不回显未知参数的名字与参数值。/v1 只有 count_ref；后台另要 pool_id。
     """
     names = [name for name, _ in request.query_params.multi_items()]
-    if any(name != COUNT_REF for name in names):
+    required = (COUNT_REF, *also)
+    if any(name not in required for name in names):
         raise invalid_request("unknown query parameter")
-    if names.count(COUNT_REF) > 1:
-        raise invalid_request("query parameter given more than once", {"parameter": COUNT_REF})
-    if not names:
-        raise invalid_request("missing query parameter", {"parameter": COUNT_REF})
-    value = request.query_params[COUNT_REF]
-    if not is_reference(value):
+    for name in required:
+        if names.count(name) > 1:
+            raise invalid_request("query parameter given more than once", {"parameter": name})
+    for name in required:
+        if name not in names:
+            raise invalid_request("missing query parameter", {"parameter": name})
+    values = dict(request.query_params.multi_items())
+    if not is_reference(values[COUNT_REF]):
         raise invalid_request(f"invalid {COUNT_REF} parameter", {"parameter": COUNT_REF})
-    return value
+    return values
 
 
 @router.get("/v1/counts", dependencies=_READ)
@@ -314,18 +348,9 @@ def list_counts(request: Request) -> JSONResponse:
 
     凭据没有销售入口或入口已停用时它不可能有自己的 count_ref，返回空数组。
     """
-    count_ref = _count_ref_parameter(request)
+    count_ref = count_ref_parameters(request)[COUNT_REF]
     principal = get_access(request).principal
     if principal.channel_id is None:
         return ok(request, {"counts": []})
-
-    def lookup(connection: Connection) -> list[dict]:
-        count = counts.find_count_by_ref(
-            connection, principal.tenant_id, principal.channel_id, count_ref
-        )
-        if count is None:
-            return []
-        lines = counts.read_lines(connection, principal.tenant_id, count.count_id)
-        return [counts.count_representation(count, lines)]
-
+    lookup = counts_by_ref(principal.tenant_id, principal.channel_id, count_ref)
     return ok(request, {"counts": _read(request, lookup)})

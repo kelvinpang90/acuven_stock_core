@@ -1,5 +1,6 @@
-"""后台的读查询：池列表、库存总览、配额变更记录与平台商品
-（契约 §8.6 第 2 条、§3.1、§2.9，0.22），以及之后的后台接口共用的 ID 形状校验与列表分页规则。
+"""后台的读查询：池列表、库存总览、配额变更记录、平台商品与盘点前的收件箱检查
+（契约 §8.6 第 2 条、§3.1、§2.9、§8.3 的 INBOX_NOT_DRAINED，0.22），
+以及之后的后台接口共用的 ID 形状校验与列表分页规则。
 
 ID 形状（is_admin_id）：契约第 1 节的形状，即小写字母前缀、下划线、26 个 Crockford Base32
 大写字符，总长不超过 32（app/domain/ids.py 的生成规则），不判前缀是哪种对象。
@@ -20,20 +21,25 @@ read_* 都按租户过滤，不管事务的结束：调用方在自己的连接�
 调用时连接上没有打开的事务。池属于本租户与后台入口由调用方先判（backoffice_entry）。
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Connection, and_, select, text
+from sqlalchemy import Connection, and_, select, text, tuple_
 
+from app.domain.catalog import ACTIVE
 from app.domain.channels import PLATFORM
+from app.domain.platform_events import LINES, PLATFORM_ITEM_ID, PLATFORM_MODEL_ID
 from app.models.catalog import Sku
 from app.models.inventory import QUANTITIES, SalesChannel, StockBalance, StockPool
 from app.models.platform import (
     DEFAULT_SAFETY_STOCK,
     AllocationChange,
     ChannelAllocation,
+    PlatformEvent,
+    PlatformOrder,
+    PlatformOrderLine,
     PoolAllocation,
     SkuListing,
 )
@@ -424,3 +430,91 @@ def read_listings(
     statement = statement.order_by(SkuListing.listing_id).limit(limit + 1)
     records = [ListingRecord(**row) for row in connection.execute(statement).mappings()]
     return _page(records, limit, lambda record: record.listing_id)
+
+
+# --- 盘点前的收件箱检查 ---
+
+
+def _payload_listing_keys(payload: Any) -> set[tuple[str, str]]:
+    """payload 里各行的 (平台商品 ID, 规格 ID)；只有 created 的行带这两项，
+    不合格的行与 payload 跳过（处理它时自会进待处理，这里只是提醒）。
+    """
+    lines = payload.get(LINES) if isinstance(payload, dict) else None
+    if not isinstance(lines, list):
+        return set()
+    keys = set()
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        item_id, model_id = line.get(PLATFORM_ITEM_ID), line.get(PLATFORM_MODEL_ID)
+        if isinstance(item_id, str) and isinstance(model_id, str):
+            keys.add((item_id, model_id))
+    return keys
+
+
+def undrained_sku_ids(
+    connection: Connection, tenant_id: str, pool_id: str, sku_ids: Collection[str]
+) -> list[str]:
+    """sku_ids 里涉及这个池收件箱未处理事件的 SKU，升序（PLATFORM_CHANNELS 第 6.3 节）。
+
+    看这个池全部 platform 入口（不论 active 与否）上 applied_at 为空的事件：
+    所属平台订单已存在时，看它各行定下的 sku_id；还不存在时，看 payload 各行
+    经这个入口 active 的平台商品解析到的 SKU。普通读，不加锁（契约 §8.3：只是提醒）。
+    """
+    wanted = set(sku_ids)
+    channel_ids = [
+        channel.channel_id for channel in _platform_channels(connection, tenant_id, pool_id)
+    ]
+    if not wanted or not channel_ids:
+        return []
+    unapplied = and_(
+        PlatformEvent.tenant_id == tenant_id,
+        PlatformEvent.channel_id.in_(channel_ids),
+        PlatformEvent.applied_at.is_(None),
+    )
+    order_matches = and_(
+        PlatformOrder.tenant_id == PlatformEvent.tenant_id,
+        PlatformOrder.channel_id == PlatformEvent.channel_id,
+        PlatformOrder.platform_order_id == PlatformEvent.platform_order_id,
+    )
+    settled = (
+        select(PlatformOrderLine.sku_id)
+        .distinct()
+        .select_from(PlatformEvent)
+        .join(PlatformOrder, order_matches)
+        .join(
+            PlatformOrderLine,
+            and_(
+                PlatformOrderLine.tenant_id == PlatformOrder.tenant_id,
+                PlatformOrderLine.platform_order_row_id == PlatformOrder.platform_order_row_id,
+            ),
+        )
+        .where(unapplied, PlatformOrderLine.sku_id.in_(list(wanted)))
+    )
+    found = set(connection.execute(settled).scalars())
+    orphans = (
+        select(PlatformEvent.channel_id, PlatformEvent.payload)
+        .select_from(PlatformEvent)
+        .outerjoin(PlatformOrder, order_matches)
+        .where(unapplied, PlatformOrder.platform_order_row_id.is_(None))
+    )
+    keys = {
+        (row.channel_id, item_id, model_id)
+        for row in connection.execute(orphans)
+        for item_id, model_id in _payload_listing_keys(row.payload)
+    }
+    if keys:
+        resolved = (
+            select(SkuListing.sku_id)
+            .distinct()
+            .where(
+                SkuListing.tenant_id == tenant_id,
+                tuple_(
+                    SkuListing.channel_id, SkuListing.platform_item_id, SkuListing.platform_model_id
+                ).in_(sorted(keys)),
+                SkuListing.status == ACTIVE,
+                SkuListing.sku_id.in_(list(wanted)),
+            )
+        )
+        found.update(connection.execute(resolved).scalars())
+    return sorted(found)
