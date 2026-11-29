@@ -4032,7 +4032,7 @@ tasks:
       二，GET /api/v1/admin/listings?channel_id=&sku_id=&status=&after=&limit= 与 GET /api/v1/admin/listings/{listing_id}：只读、只要求登录，只列管理员租户的平台商品；过滤都可选，status 取 active 或 inactive；按 listing_id 升序，分页照 CORE-TASK-100 的后台列表规则，排序键与游标为 listing_id；channel_id、sku_id 格式不合格或 status 不是两个取值之一 422，属于别的租户或不存在时得空列表；表示同 084。单个读时别的租户的平台商品经 admin_not_found 记 cross_tenant、404 LISTING_NOT_FOUND，与不存在的响应只差 request_id。
       接口放新模块 app/api/admin_listings.py，在 app/main.py 只在后台开关为真时挂上；读的查询加在 CORE-TASK-100 建的 app/services/admin_queries.py。
       明确不做：从平台拉规格列表逐行确认（要平台适配器，第 4 组）；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-099
       - CORE-TASK-084
