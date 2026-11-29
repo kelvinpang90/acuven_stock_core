@@ -10,6 +10,8 @@
 
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -192,19 +194,104 @@ def availability_representation(record: AvailabilityRecord) -> dict:
     }
 
 
-# --- 接口 ---
+# --- 参数与读出（后台的同名接口也用，app/api/admin_counts.py） ---
 
 
-@router.get("/v1/pools/{pool_id}", dependencies=_READ)
-def get_pool(request: Request, pool_id: str) -> JSONResponse:
-    tenant_id = _tenant_id(request)
+def pool_lookup(
+    tenant_id: str, pool_id: str
+) -> Callable[[Connection], tuple[PoolRecord | None, str | None]]:
+    """本租户的池；不在本租户时另给它所属的租户（不存在为 None）。"""
 
     def lookup(connection: Connection) -> tuple[PoolRecord | None, str | None]:
         pool = stock_queries.read_pool(connection, tenant_id, pool_id)
         owner = None if pool is not None else stock_queries.pool_owner(connection, pool_id)
         return pool, owner
 
-    pool, owner = _read(request, lookup)
+    return lookup
+
+
+def balance_parameters(request: Request) -> tuple[str, list[str]]:
+    """余额的查询参数：(pool_id, sku_ids)；不合规 422。"""
+    values = _parameters(request, BALANCE_PARAMETERS)
+    try:
+        sku_ids = parse_sku_ids(values[SKU_IDS])
+    except InvalidParameter as error:
+        raise _invalid_parameter(error) from None
+    return values[POOL_ID], sku_ids
+
+
+def balances_lookup(
+    tenant_id: str, pool_id: str, sku_ids: list[str]
+) -> Callable[[Connection], dict]:
+    """余额的响应数据；池已由调用方确认属于本租户。"""
+
+    def lookup(connection: Connection) -> dict:
+        balances = stock_queries.read_balances(connection, tenant_id, pool_id, sku_ids)
+        return {"balances": [balance_representation(b) for b in balances]}
+
+    return lookup
+
+
+@dataclass(frozen=True)
+class LedgerQuery:
+    """流水的查询参数，已校验；after 是请求里的原文（没带为 None）。"""
+
+    pool_id: str
+    sku_id: str
+    after: str | None
+    start: datetime | None
+    end: datetime | None
+    after_version: int | None
+    limit: int
+
+
+def ledger_parameters(request: Request) -> LedgerQuery:
+    """流水的查询参数；不合规 422。"""
+    values = _parameters(request, LEDGER_REQUIRED, LEDGER_OPTIONAL)
+    pool_id, sku_id, after = values[POOL_ID], values[SKU_ID], values.get(AFTER)
+    try:
+        start, end = parse_ledger_range(values.get(FROM), values.get(TO))
+        after_version = parse_ledger_cursor(after, pool_id, sku_id, start, end)
+        limit = parse_ledger_limit(values.get(LIMIT))
+    except InvalidParameter as error:
+        raise _invalid_parameter(error) from None
+    return LedgerQuery(pool_id, sku_id, after, start, end, after_version, limit)
+
+
+def ledger_lookup(tenant_id: str, query: LedgerQuery) -> Callable[[Connection], dict]:
+    """流水一页的响应数据；池与 SKU 已由调用方确认属于本租户。
+
+    next_cursor 为最后一条的游标；没有记录时原样返回请求里的 after，没带则为 null。
+    """
+
+    def lookup(connection: Connection) -> dict:
+        rows = stock_queries.read_ledger(
+            connection,
+            tenant_id,
+            query.pool_id,
+            query.sku_id,
+            start=query.start,
+            end=query.end,
+            after_version=query.after_version,
+            limit=query.limit,
+        )
+        next_cursor = query.after
+        if rows:
+            last = rows[-1]["balance_version_after"]
+            next_cursor = format_ledger_cursor(
+                last, query.pool_id, query.sku_id, query.start, query.end
+            )
+        return {"entries": [entry_representation(row) for row in rows], "next_cursor": next_cursor}
+
+    return lookup
+
+
+# --- 接口 ---
+
+
+@router.get("/v1/pools/{pool_id}", dependencies=_READ)
+def get_pool(request: Request, pool_id: str) -> JSONResponse:
+    pool, owner = _read(request, pool_lookup(_tenant_id(request), pool_id))
     if pool is None:
         raise _not_found(
             request, object_type=POOL, object_id=pool_id, code=POOL_NOT_FOUND, owner=owner
@@ -216,18 +303,9 @@ def get_pool(request: Request, pool_id: str) -> JSONResponse:
 def list_balances(request: Request) -> JSONResponse:
     """结果按 sku_id 升序、不分页；本租户的 SKU 还没有余额行时四个量与版本都为 0。"""
     tenant_id = _tenant_id(request)
-    values = _parameters(request, BALANCE_PARAMETERS)
-    try:
-        sku_ids = parse_sku_ids(values[SKU_IDS])
-    except InvalidParameter as error:
-        raise _invalid_parameter(error) from None
-    pool_id = values[POOL_ID]
+    pool_id, sku_ids = balance_parameters(request)
     _require_pool(request, pool_id)
-    balances = _read(
-        request,
-        lambda connection: stock_queries.read_balances(connection, tenant_id, pool_id, sku_ids),
-    )
-    return ok(request, {"balances": [balance_representation(b) for b in balances]})
+    return ok(request, _read(request, balances_lookup(tenant_id, pool_id, sku_ids)))
 
 
 @router.get("/v1/availability", dependencies=_READ)
@@ -270,32 +348,7 @@ def list_ledger(request: Request) -> JSONResponse:
     next_cursor 为最后一条的游标；没有记录时原样返回请求里的 after，没带则为 null。
     """
     tenant_id = _tenant_id(request)
-    values = _parameters(request, LEDGER_REQUIRED, LEDGER_OPTIONAL)
-    pool_id, sku_id, after = values[POOL_ID], values[SKU_ID], values.get(AFTER)
-    try:
-        start, end = parse_ledger_range(values.get(FROM), values.get(TO))
-        after_version = parse_ledger_cursor(after, pool_id, sku_id, start, end)
-        limit = parse_ledger_limit(values.get(LIMIT))
-    except InvalidParameter as error:
-        raise _invalid_parameter(error) from None
-    _require_pool(request, pool_id)
-    _require_sku(request, sku_id)
-    rows = _read(
-        request,
-        lambda connection: stock_queries.read_ledger(
-            connection,
-            tenant_id,
-            pool_id,
-            sku_id,
-            start=start,
-            end=end,
-            after_version=after_version,
-            limit=limit,
-        ),
-    )
-    entries = [entry_representation(row) for row in rows]
-    next_cursor = after
-    if rows:
-        last = rows[-1]["balance_version_after"]
-        next_cursor = format_ledger_cursor(last, pool_id, sku_id, start, end)
-    return ok(request, {"entries": entries, "next_cursor": next_cursor})
+    query = ledger_parameters(request)
+    _require_pool(request, query.pool_id)
+    _require_sku(request, query.sku_id)
+    return ok(request, _read(request, ledger_lookup(tenant_id, query)))
