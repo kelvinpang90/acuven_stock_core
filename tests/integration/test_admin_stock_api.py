@@ -313,6 +313,37 @@ def test_preview_on_a_live_pool_is_rejected_as_in_v1(client, engine, setup, admi
     assert entries(engine, world.tenant_id) == []
 
 
+def test_preview_replays_with_the_same_key(client, engine, setup, admin):
+    world = setup.world
+    initializing(engine, world)
+    sku_id = add_sku(engine, world.tenant_id)
+    body = preview_body(world, sku_id, 5)
+    key = new_key()
+
+    response = post(client, admin, IMPORTS, body, key)
+    data = data_of(response, 201)
+    replay = post(client, admin, IMPORTS, body, key)
+    assert replay.status_code == 201
+    assert replay.headers["Idempotency-Replayed"] == "true"
+    assert replay.json() == response.json()
+    assert stored_import(engine, data["import_id"])["status"] == "previewed"
+
+
+def test_confirm_after_go_live_is_rejected_as_in_v1(client, engine, setup, admin):
+    world = setup.world
+    initializing(engine, world)
+    sku_id = add_sku(engine, world.tenant_id)
+    preview = data_of(post(client, admin, IMPORTS, preview_body(world, sku_id, 5)), 201)
+    data_of(post(client, admin, go_live_path(world.pool_id)))
+
+    response = post(client, admin, confirm_path(preview["import_id"]))
+    error = error_of(response, 409)
+    assert error["code"] == "POOL_ALREADY_LIVE"
+    assert error["details"] == {"pool_status": "live"}
+    assert stored_import(engine, preview["import_id"])["status"] == "previewed"
+    assert entries(engine, world.tenant_id) == []
+
+
 # --- 池切 live ---
 
 
@@ -411,6 +442,22 @@ def test_adjustments_assert_stock_admin(client, engine, setup, admin, action, qu
     assert entry["entry_type"] == entry_type
     assert_by_admin(entry, world, admin)
     assert_by_admin(document_of(engine, data["document_id"]), world, admin)
+
+
+def test_adjustment_replays_with_the_same_key(client, engine, setup, admin):
+    world = setup.world
+    sku_id = add_sku(engine, world.tenant_id)
+    receive(client, admin, world, sku_id, 5)
+    body = adjustment_body(world, "mark_unavailable", [line(sku_id, 2)])
+    key = new_key()
+
+    response = post(client, admin, ADJUSTMENTS, body, key)
+    data_of(response, 201)
+    replay = post(client, admin, ADJUSTMENTS, body, key)
+    assert replay.status_code == 201
+    assert replay.headers["Idempotency-Replayed"] == "true"
+    assert replay.json() == response.json()
+    assert len(entries(engine, world.tenant_id)) == 2
 
 
 def test_adjustment_with_an_unknown_action_is_422(client, engine, setup, admin):
