@@ -4098,7 +4098,7 @@ tasks:
       三，读：GET /api/v1/admin/balances、/api/v1/admin/ledger、/api/v1/admin/pools/{pool_id}，参数、分页、游标与表示同 /v1 的对应接口；GET /api/v1/admin/ops/invariants 直接调不变量自查的读函数，响应同 /v1；都只要求登录，池按 backoffice_entry 判本租户（池类的 404 同上），自查只查管理员的租户（/v1 的自查按凭据的租户，写法相同）。
       接口放新模块 app/api/admin_counts.py，在 app/main.py 只在后台开关为真时挂上；复用 /v1 的盘点、查询与自查接口模块和服务，不复制判定：可以把 app/api/counts.py 与 stock_queries.py 里组命令与表示的部分提成公共函数，/v1 的行为一点不变。
       明确不做：平台对账结果（第 4 组）；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-103
       - CORE-TASK-093
