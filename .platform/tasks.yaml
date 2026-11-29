@@ -4064,7 +4064,7 @@ tasks:
       经 CORE-TASK-099 的依赖与 run_admin：池取正文的 pool_id 或路径的 pool_id，按对象 ID 操作的（导入的查看与确认）取对象所属的池（普通读；对象不存在或属于别的租户 404，错误码同 /v1，两种只差 request_id）；入口用 backoffice_entry 得出的这个池的后台入口，所以流水与单据的 channel_id 都是它（契约 6.2 第 6 条）。角色按契约 10 第 3 条的角色表与 assert_role：期初导入的预览与确认、池切 live、更正、报损为 stock_admin；收货、标不可售、恢复可售按规则断言 stock_admin；不可售调整按请求体里的动作定角色，角色判在请求体校验之后（同 /v1）。执行器选项同 /v1 的对应接口。
       接口放新模块 app/api/admin_stock.py，在 app/main.py 只在后台开关为真时挂上。命令体、请求模型与表示复用 /v1 的接口模块与服务，不复制判定：为此可以把 app/api/stock_imports.py 与 stock_documents.py 里组命令与表示的部分提成公共函数，/v1 的行为一点不变。
       明确不做：盘点（CORE-TASK-104）；余额与流水的读（104）；平台订单补进 Core（人工登记，CORE-TASK-106）；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-099
       - CORE-TASK-086
