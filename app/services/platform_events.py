@@ -2850,19 +2850,20 @@ def _apply_resume(
     events: list[SecurityEventRecord],
 ) -> tuple[str, str | None] | str:
     """映射补上后继续处理（§3.1、0.24）：两段要用的行照全局锁序一次取齐——平台订单之后
-    订单行 → （ready_at 已记时）池行 FOR SHARE → 余额行 → 这个入口的配额行 → 平台商品
-    FOR SHARE，SKU 都按升序；复核解析与预建时不同返回 _RESOLVE_AGAIN。然后给补上映射的行写
+    订单行 → （ready_at 已记时）池行 FOR SHARE → 预建时的余额行（连同合并去向）→
+    pool_allocations 行 → 这个入口的配额行 → 平台商品 FOR SHARE，SKU 都按升序；复核解析与
+    预建时不同返回 _RESOLVE_AGAIN。然后给补上映射的行写
     sku_id、按剩余件数扣配额、加 pending、减 manual_confirmed_quota，清空 attention、阶段回到
     unpaid；ready_at 已记的再照进入待发货做一次（它再锁的行都已持有）。
     """
     prepared = resume.prepared
     lines = _lock_order_lines(connection, order.tenant_id, platform_order.platform_order_row_id)
-    wanted = [
+    wanted = sorted(
         line_id
         for line_id, line in lines.items()
         if line.sku_id is None and line.quantity - line.cancelled_qty > 0
-    ]
-    if wanted != [line.platform_line_id for line in resume.unmapped]:
+    )
+    if wanted != sorted(line.platform_line_id for line in resume.unmapped):
         return _RESOLVE_AGAIN
     ready = platform_order.ready_at is not None
     # 剩余件数大于 0 的行的 SKU（补上映射的取解析出的）：待发货要锁、要预留的就是它们。
@@ -2874,8 +2875,13 @@ def _apply_resume(
         }
     )
     if ready:
+        if prepared.commit_skus is None:
+            raise RuntimeError("resume with ready_at was prepared without its commit skus")
+        # 余额行锁预建时的整个集合（连同合并去向），确认销售之后再锁的余额行都已持有。
+        balance_ids = sorted(prepared.commit_skus.prepared | set(sku_ids))
         _lock_pool(connection, order, channel)
-        lock_balance_rows(connection, order.tenant_id, channel.pool_id, sku_ids)
+        lock_balance_rows(connection, order.tenant_id, channel.pool_id, balance_ids)
+        _lock_pool_allocations(connection, order, channel, sku_ids)
     allocations = _lock_allocations(connection, order, sku_ids)
     if _resolve_listings(connection, order, resume.unmapped, share=True) != prepared.skus:
         return _RESOLVE_AGAIN
