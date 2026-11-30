@@ -4174,7 +4174,7 @@ tasks:
       二，GET /api/v1/admin/platform-orders?channel_id=&stage=&attention=&after=&limit=：只读、只要求登录、只列管理员租户的；过滤都可选（stage 取 unpaid、held、committed、cancelled；attention 取 any 时列出 attention 非空的，否则取一个具体的原因值（只判形状：1 到 32 个小写字母或下划线；不列封闭集合，不认识的值得空列表），按相等过滤；channel_id 格式按 CORE-TASK-100 的 ID 形状校验，别的租户的或不存在的入口得空列表）；取值或格式不合格 422；按 platform_order_row_id 倒序（最新在前），分页照 CORE-TASK-100 的后台列表规则，排序键与游标为 platform_order_row_id；每项是下面平台订单表示去掉 lines 与 events 的部分。GET /api/v1/admin/platform-orders/{platform_order_row_id}：平台订单的表示（platform_order_row_id、channel_id、platform_order_id、order_ref、stage、attention、attention_code、ready_at、created_at、updated_at、lines 与 events）；lines 为各行除 known_discrepancy_note 外的列（按 platform_line_id 升序），events 为各事件的 event_row_id、action、source、event_key、payload、received_at、applied_at、result、result_code（按 received_at、event_row_id 升序）；platform_order_row_id 格式不合格 422；别的租户的或不存在的 404 PLATFORM_ORDER_NOT_FOUND，两种只差 request_id，前者经 admin_not_found 记 cross_tenant（object_type 为 platform_order）。
       接口放新模块 app/api/admin_platform_orders.py，在 app/main.py 只在后台开关为真时挂上；读的查询加在 app/services/admin_queries.py。
       明确不做：待处理重试、继续处理、关闭待处理单与人工核对的接口（CORE-TASK-108）；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-105
       - CORE-TASK-104
