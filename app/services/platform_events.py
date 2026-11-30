@@ -9,7 +9,9 @@ shipped、return_requested、return_received。
 - orders_with_pending_events：找有未处理事件的订单，供作业用；
 - process_order：处理一个订单这一轮的事件；
 - process_manual_event：后台人工登记一个事件，写收件箱与处理同一个事务（§5.10
-  “后台的人工操作”，先后见函数说明）。
+  “后台的人工操作”，先后见函数说明）；
+- process_held_operation：后台对待处理单的待处理重试、映射补上后继续处理与关闭平台已取消的
+  待处理单（§8.6 第 2 条），与人工登记共用锁、去重与事务，不经 classify。
 规则用 app/domain/platform_events.py 与 app/domain/allocations.py
 的纯函数；这里取锁、开事务、读写库。
 
@@ -214,7 +216,7 @@ from app.models.platform import (
     PoolAllocation,
     SkuListing,
 )
-from app.models.platform_ops import ManualCheck, PlatformConnection
+from app.models.platform_ops import ManualCheck, PlatformConnection, PlatformOpsLog
 from app.models.service_auth import Credential
 from app.services.idempotency import RedoCommand
 from app.services.platform_commands import (
@@ -983,9 +985,24 @@ def _prepare(connection: Connection, order: _Order, channel: _Channel, event: _E
     else:
         skus = {}
         sku_ids = _settled_skus(connection, order)
+    return _prebuild(connection, order, channel, skus, sku_ids, ready=event.action == READY_TO_SHIP)
+
+
+def _prebuild(
+    connection: Connection,
+    order: _Order,
+    channel: _Channel,
+    skus: Mapping[str, str | None],
+    sku_ids: list[str],
+    *,
+    ready: bool,
+) -> _Prepared:
+    """第 3 步解析之后的部分：预建、设 READ COMMITTED、关已到期的预留；ready 为真时
+    另照确认销售算合并去向。返回时连接上没有打开的事务。
+    """
     commit_skus = None
     balance_ids = sku_ids
-    if event.action == READY_TO_SHIP:
+    if ready:
         # 确认销售要的 prepared：这些 SKU 及其合并去向（同 HTTP 接口，§5.7）。
         commit_skus = CommitSkus(order.tenant_id, channel.pool_id, sku_ids)
         balance_ids = sorted({sku_id for _pool_id, sku_id in commit_skus.balance_rows(connection)})
@@ -2317,21 +2334,49 @@ def _process_manual(
     event: _Event,
     ttl_seconds: int,
 ) -> ManualResult:
-    """第 7、8 步：重新解析 SKU 不同与命令要求重做各最多从第 3 步重做一次，再不成 503；
-    提交了才写命令登记的安全事件。
+    """第 7、8 步：照 process_order 的第 3 步预建，事务里照第 4–7 步处理这一个事件。"""
+
+    def prepare() -> _Prepared:
+        return _prepare(connection, order, channel, event)
+
+    def decide(stored: _Event, prepared: _Prepared, events: list[SecurityEventRecord]):
+        return _decide(
+            connection,
+            order,
+            channel,
+            stored,
+            prepared,
+            ttl_seconds,
+            events,
+            actor=manual.actor,
+            no_platform_id=manual.no_platform_id,
+        )
+
+    return _run_manual(connection, order, manual, event, prepare, decide)
+
+
+def _run_manual(
+    connection: Connection,
+    order: _Order,
+    manual: _Manual,
+    event: _Event,
+    prepare: Callable[[], object],
+    decide: Callable[[_Event, object, list[SecurityEventRecord]], str | _Missing],
+) -> ManualResult:
+    """人工路径共用的第 7、8 步：prepare 是开事务之前的第 3 步（返回时连接上没有打开的事务），
+    decide 在写了收件箱行的事务里处理它、返回 _DONE 或要回滚的结果。重新解析 SKU 不同与
+    命令要求重做各最多从第 3 步重做一次，再不成 503；提交了才写命令登记的安全事件。
     """
     resolved = redone = 0
     while True:
         events: list[SecurityEventRecord] = []
-        prepared = _prepare(connection, order, channel, event)
+        prepared = prepare()
         hook = _between_prepare_and_lock
         if hook is not None:
             hook(connection)
             connection.rollback()
         try:
-            outcome = _manual_locked(
-                connection, order, channel, manual, event, prepared, ttl_seconds, events
-            )
+            outcome = _manual_locked(connection, order, manual, event, prepared, decide, events)
         except _KeyTaken as taken:
             # 同一提交键的并发请求先提交了（照契约 7.1 第 4 步）。
             replay = _replay(connection, order.tenant_id, manual)
@@ -2362,15 +2407,14 @@ def _process_manual(
 def _manual_locked(
     connection: Connection,
     order: _Order,
-    channel: _Channel,
     manual: _Manual,
     event: _Event,
-    prepared: _Prepared,
-    ttl_seconds: int,
+    prepared: object,
+    decide: Callable[[_Event, object, list[SecurityEventRecord]], str | _Missing],
     events: list[SecurityEventRecord],
 ) -> ManualResult | str | _Missing:
-    """开事务、写收件箱行、照第 4–7 步处理它；只有处理完（ManualResult）提交，其余回滚。
-    撞上唯一约束抛 _KeyTaken，异常时回滚再抛出。
+    """开事务、写收件箱行、用 decide 处理它；只有处理完（ManualResult）提交，其余回滚。
+    撞上唯一约束抛 _KeyTaken，异常（含 decide 抛的 ManualRejected）时回滚再抛出。
     """
     transaction = connection.begin()
     try:
@@ -2402,17 +2446,7 @@ def _manual_locked(
             select(PlatformEvent.received_at).where(*event_row)
         ).scalar_one()
         event = replace(event, received_at=received_at)
-        outcome = _decide(
-            connection,
-            order,
-            channel,
-            event,
-            prepared,
-            ttl_seconds,
-            events,
-            actor=manual.actor,
-            no_platform_id=manual.no_platform_id,
-        )
+        outcome = decide(event, prepared, events)
         if outcome != _DONE:
             transaction.rollback()
             return outcome
@@ -2445,3 +2479,494 @@ def _event_row_where(order: _Order, event: _Event) -> tuple:
         PlatformEvent.tenant_id == order.tenant_id,
         PlatformEvent.event_row_id == event.event_row_id,
     )
+
+
+# --- 后台对待处理单的操作（§8.6 第 2 条、§5.10“后台的人工操作”、§3.2 held_order_closed） ---
+
+
+RETRY = "retry"  # 待处理重试
+RESUME = "resume"  # 映射补上后继续处理
+CLOSE = "close"  # 关闭平台已取消的待处理单
+HELD_OPERATIONS = (RETRY, RESUME, CLOSE)
+# 收件箱行的 action。
+_OPERATION_ACTIONS = {RETRY: READY_TO_SHIP, RESUME: CREATED, CLOSE: CANCELLED}
+
+# STATE_CONFLICT 的 details.reason。
+NOT_RETRYABLE = "not_retryable"
+NOT_UNMAPPED = "not_unmapped"
+NOT_HELD = "not_held"
+STILL_UNMAPPED = "still_unmapped"
+
+HELD_ORDER_CLOSED = "held_order_closed"
+PLATFORM_ORDER_OBJECT = "platform_order"
+
+
+def process_held_operation(
+    engine: Engine,
+    *,
+    tenant_id: str,
+    platform_order_row_id: str,
+    operation: str,
+    manual_key: str,
+    request_hash: str,
+    credential_id: str,
+    actor_ref: str | None,
+    actor_role: str | None,
+    reservation_ttl_seconds: int,
+) -> ManualResult:
+    """后台对一个平台订单做待处理重试（retry）、映射补上后继续处理（resume）或关闭平台已取消的
+    待处理单（close）；写一条 source 为 manual 的收件箱行，与处理同一个事务。
+
+    锁、提交键去重、事务与重做同 process_manual_event（共用 _run_manual），不经 classify、
+    不受 auto_events_exist 限制。参数不合规抛 ValueError；被拒抛 ManualRejected，什么也没写；
+    数据库错误与程序异常整笔回滚后原样抛出。先后：
+    1. 在没有打开事务的连接上普通读平台订单行，不存在（或属于别的租户）404，读完结束事务；
+    2. 用它的入口与平台订单号取订单锁，取不到 503 UNAVAILABLE；
+    3. 锁下按提交键去重（同 process_manual_event 第 2 步），再读订单：这个订单有别的未处理事件
+       409 events_pending——retry 与 resume 不算按当前状态 classify 为 blocked 的（订单离开
+       held 之后作业照常处理它们），close 一律算；然后判各操作的前提；
+    4. 照第 3 步预建，开事务写收件箱行（action 与 payload 见下），锁住平台订单再判一次前提，
+       处理并写 applied_at。
+    retry：held、ready_at 已记、attention 不是 unmapped（not_retryable）；收件箱行 ready_to_ship、
+    payload 为空对象；照进入待发货再做一次，成功且没有缺陷时清空 attention 与 attention_code。
+    resume：held、attention 为 unmapped（not_unmapped）；收件箱行 created、payload 为各行的
+    created 形状（quantity 为原件数）。sku_id 为空、剩余件数大于 0 的行按当前 active 的平台商品
+    解析，仍有解析不到的 409 still_unmapped；都解析到时写 sku_id、按剩余件数照 created 记账，
+    清空 attention 与 attention_code、阶段回到 unpaid；ready_at 已记的再照进入待发货做一次。
+    close：held（not_held）；收件箱行 cancelled、payload 为空对象，照扣数之前的取消取消全部
+    剩余件数（held 不加回），同一事务写一条 held_order_closed 运营日志。
+    """
+    _check_ttl(reservation_ttl_seconds)
+    if operation not in HELD_OPERATIONS:
+        raise ValueError(f"not a held order operation: {operation!r}")
+    for field, value in (
+        ("platform_order_row_id", platform_order_row_id),
+        ("manual_key", manual_key),
+        ("request_hash", request_hash),
+        ("credential_id", credential_id),
+    ):
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"invalid {field}: {value!r}")
+    if (actor_ref is None) != (actor_role is None):
+        raise ValueError("actor_ref and actor_role are given together")
+    manual = _Manual(
+        payload={},  # 锁下按操作定
+        manual_key=manual_key,
+        request_hash=request_hash,
+        credential_id=credential_id,
+        actor=None if actor_ref is None else Actor(actor_ref, actor_role),
+        no_platform_id=False,
+    )
+    connection = engine.connect()
+    try:
+        located = connection.execute(
+            select(PlatformOrder.channel_id, PlatformOrder.platform_order_id).where(
+                PlatformOrder.tenant_id == tenant_id,
+                PlatformOrder.platform_order_row_id == platform_order_row_id,
+            )
+        ).first()
+        # 结束读隐式开的事务：之后的读在取到锁之后才建立快照。
+        connection.rollback()
+        if located is None:
+            raise ManualRejected(404, PLATFORM_ORDER_NOT_FOUND)
+        order = _Order(tenant_id, located.channel_id, located.platform_order_id)
+        name = order_lock_name(
+            engine.url.database or "", tenant_id, order.channel_id, order.platform_order_id
+        )
+        if not _acquire(connection, name):
+            raise ManualRejected(503, UNAVAILABLE)
+        return _held_operation(
+            connection, order, platform_order_row_id, operation, manual, reservation_ttl_seconds
+        )
+    finally:
+        _finish(connection)
+
+
+def _held_operation(
+    connection: Connection,
+    order: _Order,
+    platform_order_row_id: str,
+    operation: str,
+    manual: _Manual,
+    ttl_seconds: int,
+) -> ManualResult:
+    """第 3、4 步；第 3 步是开事务之前的普通读。"""
+    replay = _replay(connection, order.tenant_id, manual)
+    if replay is not None:
+        connection.rollback()
+        return replay
+    channel = _read_channel(connection, order)
+    current = connection.execute(
+        select(PlatformOrder.stage, PlatformOrder.ready_at, PlatformOrder.attention).where(
+            PlatformOrder.tenant_id == order.tenant_id,
+            PlatformOrder.platform_order_row_id == platform_order_row_id,
+        )
+    ).one()
+    ready_at_set = current.ready_at is not None
+    _check_unprocessed(
+        connection, order, current.stage, ready_at_set, exempt_blocked=operation != CLOSE
+    )
+    problem = _operation_problem(operation, current.stage, ready_at_set, current.attention)
+    if problem is not None:
+        raise _state_conflict(problem, stage=current.stage, attention=current.attention)
+
+    payload: dict = {}
+    if operation == RESUME:
+        lines = _read_lines(connection, order.tenant_id, platform_order_row_id)
+        payload = {"lines": [_created_shape(line) for line in lines]}
+    action = _OPERATION_ACTIONS[operation]
+    event = _Event(
+        event_row_id=new_id(EVENT_ID_PREFIX),
+        action=action,
+        payload=parse_payload(action, payload),
+        received_at=None,  # 写入收件箱时取数据库时间
+        source=MANUAL_SOURCE,
+        credential_id=manual.credential_id,
+    )
+    manual = replace(manual, payload=payload)
+    # 结束读隐式开的事务：之后照 process_order 的第 3 步。
+    connection.rollback()
+
+    def prepare():
+        if operation == RESUME:
+            return _prepare_resume(
+                connection, order, channel, platform_order_row_id, ready=ready_at_set
+            )
+        return _prepare(connection, order, channel, event)
+
+    def decide(stored: _Event, prepared, events: list[SecurityEventRecord]) -> str:
+        return _decide_held(
+            connection, order, channel, stored, prepared, ttl_seconds, events, operation, manual
+        )
+
+    return _run_manual(connection, order, manual, event, prepare, decide)
+
+
+def _check_unprocessed(
+    connection: Connection, order: _Order, stage: str, ready_at_set: bool, *, exempt_blocked: bool
+) -> None:
+    """这个订单有别的未处理事件 409 events_pending。exempt_blocked 为真时，按当前状态
+    classify 为 blocked 的不算（held 订单留着的 shipped、return_received，算进去订单就解不开）。
+    """
+    actions = connection.execute(
+        select(PlatformEvent.action).where(
+            *_order_events_where(order), PlatformEvent.applied_at.is_(None)
+        )
+    ).scalars()
+    for action in actions:
+        blocked = classify(stage, action, ready_at_set).outcome is Outcome.BLOCKED
+        if exempt_blocked and blocked:
+            continue
+        raise _state_conflict(EVENTS_PENDING)
+
+
+def _operation_problem(
+    operation: str, stage: str, ready_at_set: bool, attention: str | None
+) -> str | None:
+    """各操作的前提不满足时返回 details.reason，满足为 None。"""
+    if operation == RETRY:
+        if stage != HELD or not ready_at_set or attention == UNMAPPED:
+            return NOT_RETRYABLE
+    elif operation == RESUME:
+        if stage != HELD or attention != UNMAPPED:
+            return NOT_UNMAPPED
+    elif stage != HELD:
+        return NOT_HELD
+    return None
+
+
+@dataclass(frozen=True)
+class _StoredLine:
+    """普通读到的平台订单行（继续处理用）。"""
+
+    platform_line_id: str
+    platform_item_id: str
+    platform_model_id: str
+    quantity: int
+    cancelled_qty: int
+    sku_id: str | None
+
+
+def _read_lines(
+    connection: Connection, tenant_id: str, platform_order_row_id: str
+) -> list[_StoredLine]:
+    """普通读这个平台订单的全部订单行，按 platform_line_id 升序。"""
+    statement = (
+        select(
+            PlatformOrderLine.platform_line_id,
+            PlatformOrderLine.platform_item_id,
+            PlatformOrderLine.platform_model_id,
+            PlatformOrderLine.quantity,
+            PlatformOrderLine.cancelled_qty,
+            PlatformOrderLine.sku_id,
+        )
+        .where(
+            PlatformOrderLine.tenant_id == tenant_id,
+            PlatformOrderLine.platform_order_row_id == platform_order_row_id,
+        )
+        .order_by(PlatformOrderLine.platform_line_id)
+    )
+    return [_StoredLine(*row) for row in connection.execute(statement)]
+
+
+def _created_shape(line: _StoredLine) -> dict:
+    """收件箱行 payload 里的一行：quantity 为原件数（只作去重与审计，记账按剩余件数）。"""
+    return {
+        "platform_line_id": line.platform_line_id,
+        "platform_item_id": line.platform_item_id,
+        "platform_model_id": line.platform_model_id,
+        "quantity": line.quantity,
+    }
+
+
+@dataclass(frozen=True)
+class _ResumePrepared:
+    """继续处理的第 3 步：要解析的行（sku_id 为空、剩余件数大于 0，按 platform_line_id 升序）
+    与预建的结果（skus 为这些行解析出的 SKU）。
+    """
+
+    unmapped: tuple[CreatedLine, ...]
+    prepared: _Prepared
+
+
+def _prepare_resume(
+    connection: Connection,
+    order: _Order,
+    channel: _Channel,
+    platform_order_row_id: str,
+    *,
+    ready: bool,
+) -> _ResumePrepared:
+    """普通读解析要补映射的行，仍有解析不到的 409 still_unmapped（什么也没写）；
+    都解析到时按结果预建（ready 为真时连同确认销售的合并去向）。
+    """
+    lines = _read_lines(connection, order.tenant_id, platform_order_row_id)
+    unmapped = tuple(
+        CreatedLine(
+            line.platform_line_id, line.platform_item_id, line.platform_model_id, line.quantity
+        )
+        for line in lines
+        if line.sku_id is None and line.quantity - line.cancelled_qty > 0
+    )
+    skus = _resolve_listings(connection, order, unmapped, share=False)
+    missing = sorted(line_id for line_id, sku_id in skus.items() if sku_id is None)
+    if missing:
+        connection.rollback()
+        raise _state_conflict(STILL_UNMAPPED, platform_line_ids=missing)
+    settled = {line.sku_id for line in lines if line.sku_id is not None}
+    sku_ids = sorted(settled | set(skus.values()))
+    prepared = _prebuild(connection, order, channel, skus, sku_ids, ready=ready)
+    return _ResumePrepared(unmapped, prepared)
+
+
+def _decide_held(
+    connection: Connection,
+    order: _Order,
+    channel: _Channel,
+    event: _Event,
+    prepared,
+    ttl_seconds: int,
+    events: list[SecurityEventRecord],
+    operation: str,
+    manual: _Manual,
+) -> str:
+    """写了收件箱行的事务里：锁平台订单、再判前提、处理并写 applied_at；
+    返回 _DONE、_RESOLVE_AGAIN（只有 resume）。命令抛的 RedoCommand 原样抛出。
+    """
+    platform_order = connection.execute(
+        select(
+            PlatformOrder.platform_order_row_id,
+            PlatformOrder.order_ref,
+            PlatformOrder.stage,
+            PlatformOrder.ready_at,
+            PlatformOrder.attention,
+        )
+        .where(*_order_where(order))
+        .with_for_update()
+    ).one()
+    stage, attention = platform_order.stage, platform_order.attention
+    problem = _operation_problem(operation, stage, platform_order.ready_at is not None, attention)
+    if problem is not None:
+        # 订单锁下不该变；变了就照开事务之前的判法回答，整笔回滚。
+        raise _state_conflict(problem, stage=stage, attention=attention)
+
+    if operation == RETRY:
+        outcome = _apply_retry(
+            connection, order, channel, event, platform_order, prepared, ttl_seconds, manual, events
+        )
+    elif operation == RESUME:
+        outcome = _apply_resume(
+            connection, order, channel, event, platform_order, prepared, ttl_seconds, manual, events
+        )
+    else:
+        outcome = _apply_close(connection, order, channel, event, platform_order, manual)
+    if outcome == _RESOLVE_AGAIN:
+        return _RESOLVE_AGAIN
+    result, result_code = outcome
+    _mark_applied(connection, order, event, result, result_code)
+    return _DONE
+
+
+def _clear_attention(connection: Connection, order: _Order) -> None:
+    connection.execute(
+        update(PlatformOrder)
+        .where(*_order_where(order))
+        .values(attention=None, attention_code=None, updated_at=NOW)
+    )
+
+
+def _apply_retry(
+    connection: Connection,
+    order: _Order,
+    channel: _Channel,
+    event: _Event,
+    platform_order,
+    prepared: _Prepared,
+    ttl_seconds: int,
+    manual: _Manual,
+    events: list[SecurityEventRecord],
+) -> tuple[str, str | None]:
+    """待处理重试：照进入待发货再做一次（ready_at 已记、不改）。成功且没有缺陷时清空 attention
+    与 attention_code；带缺陷的成功照进入待发货写 defect，被拒照它改写、留在 held。
+    """
+    actor = manual.actor
+    result, result_code = _apply_ready(
+        connection, order, channel, event, platform_order, prepared, ttl_seconds, actor, events
+    )
+    if result == APPLIED and result_code is None:
+        _clear_attention(connection, order)
+    return result, result_code
+
+
+def _apply_resume(
+    connection: Connection,
+    order: _Order,
+    channel: _Channel,
+    event: _Event,
+    platform_order,
+    resume: _ResumePrepared,
+    ttl_seconds: int,
+    manual: _Manual,
+    events: list[SecurityEventRecord],
+) -> tuple[str, str | None] | str:
+    """映射补上后继续处理（§3.1、0.24）：两段要用的行照全局锁序一次取齐——平台订单之后
+    订单行 → （ready_at 已记时）池行 FOR SHARE → 预建时的余额行（连同合并去向）→
+    pool_allocations 行 → 这个入口的配额行 → 平台商品 FOR SHARE，SKU 都按升序；复核解析与
+    预建时不同返回 _RESOLVE_AGAIN。然后给补上映射的行写
+    sku_id、按剩余件数扣配额、加 pending、减 manual_confirmed_quota，清空 attention、阶段回到
+    unpaid；ready_at 已记的再照进入待发货做一次（它再锁的行都已持有）。
+    """
+    prepared = resume.prepared
+    lines = _lock_order_lines(connection, order.tenant_id, platform_order.platform_order_row_id)
+    wanted = sorted(
+        line_id
+        for line_id, line in lines.items()
+        if line.sku_id is None and line.quantity - line.cancelled_qty > 0
+    )
+    if wanted != sorted(line.platform_line_id for line in resume.unmapped):
+        return _RESOLVE_AGAIN
+    ready = platform_order.ready_at is not None
+    # 剩余件数大于 0 的行的 SKU（补上映射的取解析出的）：待发货要锁、要预留的就是它们。
+    sku_ids = sorted(
+        {
+            line.sku_id or prepared.skus[line_id]
+            for line_id, line in lines.items()
+            if line.quantity - line.cancelled_qty > 0
+        }
+    )
+    if ready:
+        if prepared.commit_skus is None:
+            raise RuntimeError("resume with ready_at was prepared without its commit skus")
+        # 余额行锁预建时的整个集合（连同合并去向），确认销售之后再锁的余额行都已持有。
+        balance_ids = sorted(prepared.commit_skus.prepared | set(sku_ids))
+        _lock_pool(connection, order, channel)
+        lock_balance_rows(connection, order.tenant_id, channel.pool_id, balance_ids)
+        _lock_pool_allocations(connection, order, channel, sku_ids)
+    allocations = _lock_allocations(connection, order, sku_ids)
+    if _resolve_listings(connection, order, resume.unmapped, share=True) != prepared.skus:
+        return _RESOLVE_AGAIN
+    if ready:
+        _lock_listings(connection, order, sku_ids)
+
+    changed: set[str] = set()
+    for line_id in sorted(prepared.skus):
+        sku_id = prepared.skus[line_id]
+        line = lines[line_id]
+        # 之前已取消的件数不扣配额、不计 pending。
+        remaining = line.quantity - line.cancelled_qty
+        allocation = allocations[sku_id]
+        taken, allocation.quota = take_quota(remaining, allocation.quota)
+        allocation.pending += remaining
+        # 0.24：继续处理补做的新订单同样让卖家后台的显示量减（§3.2）。
+        if allocation.manual_confirmed_quota is not None:
+            allocation.manual_confirmed_quota -= min(remaining, allocation.manual_confirmed_quota)
+        changed.add(sku_id)
+        connection.execute(
+            update(PlatformOrderLine)
+            .where(
+                PlatformOrderLine.tenant_id == order.tenant_id,
+                PlatformOrderLine.platform_order_row_id == platform_order.platform_order_row_id,
+                PlatformOrderLine.platform_line_id == line_id,
+            )
+            .values(sku_id=sku_id, quota_taken=taken)
+        )
+    for sku_id in sorted(changed):
+        allocation = allocations[sku_id]
+        connection.execute(
+            update(ChannelAllocation)
+            .where(
+                ChannelAllocation.tenant_id == order.tenant_id,
+                ChannelAllocation.channel_id == order.channel_id,
+                ChannelAllocation.sku_id == sku_id,
+            )
+            .values(
+                quota=allocation.quota,
+                pending=allocation.pending,
+                manual_confirmed_quota=allocation.manual_confirmed_quota,
+                updated_at=NOW,
+            )
+        )
+    connection.execute(
+        update(PlatformOrder)
+        .where(*_order_where(order))
+        .values(stage=UNPAID, attention=None, attention_code=None, updated_at=NOW)
+    )
+    if not ready:
+        return APPLIED, None
+    actor = manual.actor
+    return _apply_ready(
+        connection, order, channel, event, platform_order, prepared, ttl_seconds, actor, events
+    )
+
+
+def _apply_close(
+    connection: Connection,
+    order: _Order,
+    channel: _Channel,
+    event: _Event,
+    platform_order,
+    manual: _Manual,
+) -> tuple[str, str | None]:
+    """关闭平台已取消的待处理单：照扣数之前的取消取消全部剩余件数（held 一件也不加回），
+    同一事务写一条 held_order_closed 运营日志（request_id 为收件箱行的 event_row_id）。
+    """
+    outcome = _apply_cancelled(connection, order, channel, event.payload, platform_order)
+    stage = connection.execute(select(PlatformOrder.stage).where(*_order_where(order))).scalar_one()
+    row_id = platform_order.platform_order_row_id
+    actor = manual.actor
+    connection.execute(
+        insert(PlatformOpsLog).values(
+            tenant_id=order.tenant_id,
+            action=HELD_ORDER_CLOSED,
+            object_type=PLATFORM_ORDER_OBJECT,
+            object_id=row_id,
+            before={"platform_order_row_id": row_id, "stage": platform_order.stage},
+            after={"platform_order_row_id": row_id, "stage": stage},
+            reason=None,
+            credential_id=manual.credential_id,
+            actor_ref=None if actor is None else actor.ref,
+            actor_role=None if actor is None else actor.role,
+            request_id=event.event_row_id,
+        )
+    )
+    return outcome
