@@ -211,7 +211,7 @@ def race(client: TestClient, caller: Caller, gate: Gate, first_body: dict, secon
             first = pool.submit(send, client, caller, first_body, "shop:stock:first")
             assert gate.reached.wait(10)
             second = pool.submit(send, other_client, caller, second_body, "shop:stock:second")
-            time.sleep(0.5)
+            time.sleep(1)
         finally:
             gate.proceed.set()
         return first.result(), second.result()
