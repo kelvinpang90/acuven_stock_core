@@ -7,7 +7,9 @@ shipped、return_requested、return_received。
 由这里分派。只有函数，不挂作业、不挂接口（由以后的任务接）：
 - record_auto_event：webhook 与补拉把一个事件写进收件箱；
 - orders_with_pending_events：找有未处理事件的订单，供作业用；
-- process_order：处理一个订单这一轮的事件。
+- process_order：处理一个订单这一轮的事件；
+- process_manual_event：后台人工登记一个事件，写收件箱与处理同一个事务（§5.10
+  “后台的人工操作”，先后见函数说明）。
 规则用 app/domain/platform_events.py 与 app/domain/allocations.py
 的纯函数；这里取锁、开事务、读写库。
 
@@ -85,7 +87,7 @@ attention unmapped，不调 Core。否则用 assign_line_refs 按 SKU 合并、�
 校验不过：held、attention invalid_request、attention_code INVALID_REQUEST，不调 Core。
 然后照第 4 步的锁序先锁 池行 FOR SHARE → 这些 SKU 的余额行 FOR UPDATE → 这个入口在
 这些 SKU 上的配额行 FOR UPDATE → 平台商品 FOR SHARE（SKU 都按升序），命令体之后再锁的
-余额行已持有，SKU 行与商品行排在后面。保存点里预留并确认销售：
+余额行已持有，SKU 行与商品行排在后面。保存点里预留并确认销售（执行身份同已确认之后）：
 - 成功：写各平台行的 line_ref，pending 减各行剩余件数，阶段 committed，result applied，
   attention 不动（unpaid 订单上可能有别的原因，留给后台清除）；
 - 业务拒绝：held，attention core_rejected、attention_code 为错误码，pending 不动，result held；
@@ -135,7 +137,7 @@ attention 时不覆盖、没有时写上。
 import hashlib
 import logging
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from sqlalchemy import (
@@ -155,6 +157,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.sql.expression import Executable
 
 from app.api.errors import INVALID_REQUEST
+from app.api.requests import UNAVAILABLE
 from app.domain.allocations import (
     MANUAL,
     add_back,
@@ -165,6 +168,7 @@ from app.domain.allocations import (
 )
 from app.domain.catalog import ACTIVE
 from app.domain.channels import PLATFORM
+from app.domain.idempotency import IDEMPOTENCY_CONFLICT
 from app.domain.ids import new_id
 from app.domain.platform_events import (
     CANCELLED,
@@ -184,13 +188,18 @@ from app.domain.platform_events import (
     CreatedLine,
     CreatedPayload,
     LineAssignment,
+    ManualEvent,
     Outcome,
     Payload,
     assign_line_refs,
     classify,
+    manual_document_lines,
+    manual_document_number,
+    manual_event_time,
     order_lock_name,
     order_ref,
     parse_payload,
+    possible_duplicates,
     sort_key,
 )
 from app.domain.requests import Actor
@@ -1053,7 +1062,13 @@ def _decide(
     prepared: _Prepared,
     ttl_seconds: int,
     events: list[SecurityEventRecord],
+    *,
+    actor: Actor | None = None,
+    no_platform_id: bool = False,
 ) -> str | _Missing:
+    """第 4–7 步的判定与改量。actor 为执行命令的操作者（process_order 为空）；
+    no_platform_id 只由后台登记传入（自动路径与 process_order 不传）。
+    """
     applied_at = connection.execute(
         select(PlatformEvent.applied_at)
         .where(
@@ -1115,14 +1130,22 @@ def _decide(
         return _DONE
     if event.action == READY_TO_SHIP:
         result, result_code = _apply_ready(
-            connection, order, channel, event, platform_order, prepared, ttl_seconds, events
+            connection, order, channel, event, platform_order, prepared, ttl_seconds, actor, events
         )
         _mark_applied(connection, order, event, result, result_code)
         return _DONE
     if stage == COMMITTED and event.action in (SHIPPED, CANCELLED, RETURN_RECEIVED):
         # process_order 处理 manual 行时操作者为空（后台登记时由后台传入管理员）。
         result, result_code = _apply_after_commit(
-            connection, order, channel, event, platform_order, ttl_seconds, None, events
+            connection,
+            order,
+            channel,
+            event,
+            platform_order,
+            ttl_seconds,
+            actor,
+            events,
+            no_platform_id=no_platform_id,
         )
         _mark_applied(connection, order, event, result, result_code)
         return _DONE
@@ -1629,10 +1652,11 @@ def _apply_ready(
     platform_order,
     prepared: _Prepared,
     ttl_seconds: int,
+    actor: Actor | None,
     events: list[SecurityEventRecord],
 ) -> tuple[str, str | None]:
     """进入待发货（§5.10、§3.1，订单 unpaid，或 held 而 ready_at 未记过）；
-    返回收件箱行的 result 与 result_code。
+    返回收件箱行的 result 与 result_code。actor 为执行命令的操作者（process_order 为空）。
     """
     # 写在保存点之外：预留被拒、订单进 held 时也保留，之后重试的确认销售照样用它。
     ready_at = platform_order.ready_at
@@ -1671,9 +1695,10 @@ def _apply_ready(
         tenant_id=order.tenant_id,
         channel_id=order.channel_id,
         pool_id=channel.pool_id,
-        credential_id=_system_principal(connection, order.tenant_id),
+        credential_id=_event_principal(connection, order, event),
         event_row_id=event.event_row_id,
         reservation_ttl_seconds=ttl_seconds,
+        actor=actor,
     )
     outcome = reserve_and_commit(connection, context, prepared.commit_skus, commands)
     events.extend(outcome.events)
@@ -1741,20 +1766,24 @@ def _commit_ready(
     )
 
 
-def _after_commit_problem(event: _Event, lines: Mapping[str, _Line]) -> str | None:
+def _after_commit_problem(
+    event: _Event, lines: Mapping[str, _Line], no_platform_id: bool
+) -> str | None:
     """已确认之后不调 Core 的原因（按 refund_id_missing、cancel_lines_missing、
     missing_platform_id、line_not_committed 的先后），没有为 None。
+
+    no_platform_id 为真（后台登记勾选“平台没有给 ID”）时缺单据 ID 不算原因，引用用 m<n>。
     """
     payload = event.payload
     if event.action == CANCELLED:
-        if payload.refund_id is None:
+        if payload.refund_id is None and not no_platform_id:
             return REFUND_ID_MISSING
         if payload.lines is None:
             # 订单级：件数里可能含已交运的，契约要求取平台的件数。
             return CANCEL_LINES_MISSING
-    elif event.action == SHIPPED and payload.package_id is None:
+    elif event.action == SHIPPED and payload.package_id is None and not no_platform_id:
         return MISSING_PLATFORM_ID
-    elif event.action == RETURN_RECEIVED and payload.return_id is None:
+    elif event.action == RETURN_RECEIVED and payload.return_id is None and not no_platform_id:
         return MISSING_PLATFORM_ID
     for line in payload.lines:
         platform_line = lines.get(line.platform_line_id)
@@ -1764,13 +1793,13 @@ def _after_commit_problem(event: _Event, lines: Mapping[str, _Line]) -> str | No
 
 
 def _document_command(
-    event: _Event, ref: str, line_refs: Mapping[str, str]
+    event: _Event, ref: str, line_refs: Mapping[str, str], manual_number: int | None
 ) -> DocumentCommand | None:
     if event.action == SHIPPED:
-        return dispatch_command(ref, event.payload, line_refs)
+        return dispatch_command(ref, event.payload, line_refs, manual_number=manual_number)
     if event.action == CANCELLED:
-        return refund_restock_command(ref, event.payload, line_refs)
-    return return_receipt_command(ref, event.payload, line_refs)
+        return refund_restock_command(ref, event.payload, line_refs, manual_number=manual_number)
+    return return_receipt_command(ref, event.payload, line_refs, manual_number=manual_number)
 
 
 def _event_principal(connection: Connection, order: _Order, event: _Event) -> str:
@@ -1789,9 +1818,14 @@ def _apply_after_commit(
     ttl_seconds: int,
     actor: Actor | None,
     events: list[SecurityEventRecord],
+    *,
+    no_platform_id: bool = False,
 ) -> tuple[str, str | None]:
     """已确认之后的 shipped、cancelled 与 return_received（§5.10、§3.1，订单 committed）；
     返回收件箱行的 result 与 result_code。actor 为执行命令的操作者（process_order 为空）。
+
+    no_platform_id 为真时单据引用为 m<n>：n 为这个订单已生成同种单据的“没有 ID”人工事件数
+    加一，在订单锁下数。
     """
     lines = _lock_order_lines(connection, order.tenant_id, platform_order.platform_order_row_id)
     current = platform_order.attention
@@ -1804,14 +1838,18 @@ def _apply_after_commit(
         ):
             # 付款前那次取消从另一个来源晚到（已确认之后的取消不记 cancelled_qty）。
             return IGNORED, None
-    problem = _after_commit_problem(event, lines)
+    problem = _after_commit_problem(event, lines, no_platform_id)
     if problem is not None:
         _write_attention(connection, order, current, problem, None, holds=False)
         return ATTENTION, problem
 
+    manual_number = None
+    if no_platform_id:
+        stored = _manual_events(connection, order, event.action)
+        manual_number = manual_document_number(event.action, stored)
     line_refs = {line_id: line.line_ref for line_id, line in lines.items() if line.line_ref}
     try:
-        command = _document_command(event, platform_order.order_ref, line_refs)
+        command = _document_command(event, platform_order.order_ref, line_refs, manual_number)
     except InvalidDerivedBody:
         _write_attention(
             connection, order, current, INVALID_REQUEST_REASON, INVALID_REQUEST, holds=False
@@ -1906,4 +1944,504 @@ def _mark_applied(
             PlatformEvent.event_row_id == event.event_row_id,
         )
         .values(applied_at=NOW, result=result, result_code=result_code)
+    )
+
+
+# --- 后台的人工登记（§5.10“后台的人工操作”、引用格式第 3 条） ---
+
+
+@dataclass(frozen=True)
+class ManualResult:
+    """人工登记的结果：replayed 为真时是同一提交键已有的那个事件，没有再处理。"""
+
+    replayed: bool
+    event_row_id: str
+    result: str | None
+    result_code: str | None
+    platform_order_row_id: str | None
+
+
+class ManualRejected(Exception):
+    """人工登记被拒：什么也没写。status 与 code 照契约的情形表，details 给接口原样返回。"""
+
+    def __init__(self, status: int, code: str, details: dict | None = None):
+        super().__init__(f"{status} {code}")
+        self.status = status
+        self.code = code
+        self.details = details or {}
+
+
+@dataclass(frozen=True)
+class _Manual:
+    """这次登记：调用方原样给的 payload（存进收件箱）与提交键、摘要、操作主体。"""
+
+    payload: dict
+    manual_key: str
+    request_hash: str
+    credential_id: str
+    actor: Actor | None
+    no_platform_id: bool
+
+
+class _KeyTaken(Exception):
+    """插入收件箱行撞上唯一约束（已整笔回滚）；error 为原来的 IntegrityError。"""
+
+    def __init__(self, error: IntegrityError):
+        super().__init__("the manual key was taken")
+        self.error = error
+
+
+MANUAL_ACTIONS = (CREATED, READY_TO_SHIP, CANCELLED, SHIPPED, RETURN_RECEIVED)
+# 已有自动来源事件的订单上拒绝人工登记的平台动作；退货验收只能后台登记，不受限。
+AUTO_RESTRICTED_ACTIONS = (CREATED, READY_TO_SHIP, CANCELLED, SHIPPED)
+
+PLATFORM_ORDER_NOT_FOUND = "PLATFORM_ORDER_NOT_FOUND"
+POSSIBLE_DUPLICATE = "POSSIBLE_DUPLICATE"
+# STATE_CONFLICT 的 details.reason。
+MISSING_PRIOR_ACTION = "missing_prior_action"
+AUTO_EVENTS_EXIST = "auto_events_exist"
+EVENTS_PENDING = "events_pending"
+ORDER_HELD = "order_held"
+# 422 的 details.field：勾选“平台没有给 ID”用在了不该用的地方。
+NO_PLATFORM_ID = "no_platform_id"
+
+_DUPLICATE_ENTRY = 1062  # MySQL ER_DUP_ENTRY
+
+
+def process_manual_event(
+    engine: Engine,
+    *,
+    tenant_id: str,
+    channel_id: str,
+    platform_order_id: str,
+    action: str,
+    payload,
+    manual_key: str,
+    request_hash: str,
+    credential_id: str,
+    actor_ref: str | None,
+    actor_role: str | None,
+    no_platform_id: bool,
+    confirm_possible_duplicate: bool,
+    reservation_ttl_seconds: int,
+) -> ManualResult:
+    """后台人工登记一个平台事件：写收件箱与处理在同一个事务里（§5.10“后台的人工操作”）。
+
+    参数不合规（动作不在 MANUAL_ACTIONS、payload 不合格等）是调用方的缺陷，抛 ValueError。
+    被拒时抛 ManualRejected，什么也没写；数据库错误与程序异常整笔回滚后原样抛出。先后：
+    1. 在没有打开事务的连接上取订单锁，取不到 503 UNAVAILABLE；
+    2. 普通读同一提交键已有的人工事件：摘要相同返回它（replayed），
+       不同 409 IDEMPOTENCY_CONFLICT；
+    3. 平台订单不存在（created 以外）404；已有自动来源事件 409 auto_events_exist（退货验收
+       不受限）；有别的未处理事件 409 events_pending；
+    4. classify：missing_prior 409 missing_prior_action，blocked 409 order_held；
+    5、6. classify 为 apply 时判单据 ID 与“平台没有给 ID”（422 INVALID_REQUEST）、可能重复
+       （409 POSSIBLE_DUPLICATE）；
+    7. 照 process_order 的第 3 步预建、关单、READ COMMITTED，开事务写收件箱行并处理这一个事件，
+       执行身份为 credential_id、操作者为 actor；同一提交键的并发请求撞上唯一约束时整笔回滚，
+       再按第 2 步回答；
+    8. 重新解析 SKU 两次都不同、或命令两次要求重做：整笔回滚，503 UNAVAILABLE。
+    """
+    _check_ttl(reservation_ttl_seconds)
+    if action not in MANUAL_ACTIONS:
+        raise ValueError(f"not a manually registered action: {action!r}")
+    for field, flag in (
+        ("no_platform_id", no_platform_id),
+        ("confirm_possible_duplicate", confirm_possible_duplicate),
+    ):
+        if type(flag) is not bool:
+            raise ValueError(f"{field} must be a boolean, got {flag!r}")
+    parsed = parse_payload(action, payload, manual_no_id=no_platform_id and action == CANCELLED)
+    _check_platform_key(platform_order_id, "platform_order_id", allow_empty=False)
+    if "\n" in platform_order_id:
+        raise ValueError(f"invalid platform_order_id: {platform_order_id!r}")
+    for field, value in (
+        ("manual_key", manual_key),
+        ("request_hash", request_hash),
+        ("credential_id", credential_id),
+    ):
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"invalid {field}: {value!r}")
+    if (actor_ref is None) != (actor_role is None):
+        raise ValueError("actor_ref and actor_role are given together")
+    manual = _Manual(
+        payload=payload,
+        manual_key=manual_key,
+        request_hash=request_hash,
+        credential_id=credential_id,
+        actor=None if actor_ref is None else Actor(actor_ref, actor_role),
+        no_platform_id=no_platform_id,
+    )
+    order = _Order(tenant_id, channel_id, platform_order_id)
+    event = _Event(
+        event_row_id=new_id(EVENT_ID_PREFIX),
+        action=action,
+        payload=parsed,
+        received_at=None,  # 写入收件箱时取数据库时间
+        source=MANUAL_SOURCE,
+        credential_id=credential_id,
+    )
+    name = order_lock_name(engine.url.database or "", tenant_id, channel_id, platform_order_id)
+    connection = engine.connect()
+    try:
+        if not _acquire(connection, name):
+            raise ManualRejected(503, UNAVAILABLE)
+        return _register(
+            connection, order, manual, event, confirm_possible_duplicate, reservation_ttl_seconds
+        )
+    finally:
+        _finish(connection)
+
+
+def _register(
+    connection: Connection,
+    order: _Order,
+    manual: _Manual,
+    event: _Event,
+    confirm_possible_duplicate: bool,
+    ttl_seconds: int,
+) -> ManualResult:
+    """第 2–8 步；第 2–6 步是开事务之前的普通读。"""
+    replay = _replay(connection, order.tenant_id, manual)
+    if replay is not None:
+        connection.rollback()
+        return replay
+    channel = _read_channel(connection, order)
+    platform_order = connection.execute(
+        select(PlatformOrder.stage, PlatformOrder.ready_at).where(*_order_where(order))
+    ).first()
+    stage = None if platform_order is None else platform_order.stage
+    if platform_order is None and event.action != CREATED:
+        raise ManualRejected(404, PLATFORM_ORDER_NOT_FOUND)
+    _check_other_events(connection, order, event.action)
+
+    ready_at_set = platform_order is not None and platform_order.ready_at is not None
+    classification = classify(stage, event.action, ready_at_set)
+    if classification.outcome is Outcome.MISSING_PRIOR:
+        raise _missing_prior(classification.missing)
+    if classification.outcome is Outcome.BLOCKED:
+        raise _order_held()
+    if classification.outcome is Outcome.APPLY:
+        _check_document_id(connection, order, event, stage, manual.no_platform_id)
+        if manual.no_platform_id and not confirm_possible_duplicate:
+            _check_possible_duplicates(connection, order, event, manual.payload)
+    # 结束读隐式开的事务：之后照 process_order 的第 3 步。
+    connection.rollback()
+    return _process_manual(connection, order, channel, manual, event, ttl_seconds)
+
+
+def _replay(connection: Connection, tenant_id: str, manual: _Manual) -> ManualResult | None:
+    """同一提交键已有的人工事件：摘要相同返回它，不同抛 409 IDEMPOTENCY_CONFLICT；
+    没有为 None。
+    """
+    row = connection.execute(
+        select(
+            PlatformEvent.event_row_id,
+            PlatformEvent.channel_id,
+            PlatformEvent.platform_order_id,
+            PlatformEvent.request_hash,
+            PlatformEvent.result,
+            PlatformEvent.result_code,
+        ).where(
+            PlatformEvent.tenant_id == tenant_id,
+            PlatformEvent.credential_id == manual.credential_id,
+            PlatformEvent.manual_key == manual.manual_key,
+        )
+    ).first()
+    if row is None:
+        return None
+    if row.request_hash != manual.request_hash:
+        # 安全事件由调用方记。
+        raise ManualRejected(409, IDEMPOTENCY_CONFLICT)
+    # 那一行的订单（并发请求时可能不是这次的订单）。
+    stored = _Order(tenant_id, row.channel_id, row.platform_order_id)
+    platform_order_row_id = connection.execute(
+        select(PlatformOrder.platform_order_row_id).where(*_order_where(stored))
+    ).scalar_one_or_none()
+    return ManualResult(
+        replayed=True,
+        event_row_id=row.event_row_id,
+        result=row.result,
+        result_code=row.result_code,
+        platform_order_row_id=platform_order_row_id,
+    )
+
+
+def _order_events_where(order: _Order) -> tuple:
+    return (
+        PlatformEvent.tenant_id == order.tenant_id,
+        PlatformEvent.channel_id == order.channel_id,
+        PlatformEvent.platform_order_id == order.platform_order_id,
+    )
+
+
+def _check_other_events(connection: Connection, order: _Order, action: str) -> None:
+    """已有自动来源事件（只限四种平台动作）409 auto_events_exist；
+    有别的未处理事件 409 events_pending（人工事件只处理它自己，先让作业处理完）。
+    """
+    if action in AUTO_RESTRICTED_ACTIONS:
+        auto = connection.execute(
+            select(PlatformEvent.event_row_id)
+            .where(*_order_events_where(order), PlatformEvent.source.in_(AUTO_SOURCES))
+            .limit(1)
+        ).first()
+        if auto is not None:
+            raise _state_conflict(AUTO_EVENTS_EXIST)
+    pending = connection.execute(
+        select(PlatformEvent.event_row_id)
+        .where(*_order_events_where(order), PlatformEvent.applied_at.is_(None))
+        .limit(1)
+    ).first()
+    if pending is not None:
+        raise _state_conflict(EVENTS_PENDING)
+
+
+def _state_conflict(reason: str, **details) -> ManualRejected:
+    return ManualRejected(409, STATE_CONFLICT, {"reason": reason, **details})
+
+
+def _missing_prior(missing: str) -> ManualRejected:
+    return _state_conflict(MISSING_PRIOR_ACTION, missing=missing)
+
+
+def _order_held() -> ManualRejected:
+    # 待发货被拒在待处理：先重试（CORE-TASK-107）。
+    return _state_conflict(ORDER_HELD)
+
+
+def _invalid(field: str) -> ManualRejected:
+    return ManualRejected(422, INVALID_REQUEST, {"field": field})
+
+
+def _document_id_field(action: str, stage: str | None) -> str | None:
+    """生成 Core 单据的动作要的单据 ID 键；扣数之前的取消与别的动作为 None。"""
+    if action == SHIPPED:
+        return PACKAGE_ID
+    if action == RETURN_RECEIVED:
+        return RETURN_ID
+    if action == CANCELLED and stage == COMMITTED:
+        return REFUND_ID
+    return None
+
+
+def _connection_mode(connection: Connection, order: _Order) -> str | None:
+    return connection.execute(
+        select(PlatformConnection.mode).where(
+            PlatformConnection.tenant_id == order.tenant_id,
+            PlatformConnection.channel_id == order.channel_id,
+        )
+    ).scalar_one_or_none()
+
+
+def _check_document_id(
+    connection: Connection, order: _Order, event: _Event, stage: str | None, no_platform_id: bool
+) -> None:
+    """第 5 步（只在 classify 为 apply 时）：人工登记必须填平台的单据 ID
+    （§5.10 引用格式）；勾选“平台没有给 ID”时不能带 ID，且只用在生成单据的动作上、
+    只在人工模式下。
+    """
+    field = _document_id_field(event.action, stage)
+    given = field is not None and getattr(event.payload, field) is not None
+    if not no_platform_id:
+        if field is not None and not given:
+            raise _invalid(field)
+        return
+    if field is None:
+        raise _invalid(NO_PLATFORM_ID)
+    if given:
+        raise _invalid(field)
+    # m 加数字的引用只在人工模式下出现：自动模式下会与之后带平台 ID 的自动事件重复发货。
+    if _connection_mode(connection, order) != MANUAL:
+        raise _invalid(NO_PLATFORM_ID)
+
+
+def _manual_events(connection: Connection, order: _Order, action: str) -> list[ManualEvent]:
+    """这个订单这个动作的全部人工事件，payload 为存的 JSON（不经 parse_payload）。"""
+    statement = select(
+        PlatformEvent.event_row_id,
+        PlatformEvent.action,
+        PlatformEvent.payload,
+        PlatformEvent.received_at,
+        PlatformEvent.result,
+    ).where(
+        *_order_events_where(order),
+        PlatformEvent.source == MANUAL_SOURCE,
+        PlatformEvent.action == action,
+    )
+    return [
+        ManualEvent(
+            event_row_id=row.event_row_id,
+            action=row.action,
+            payload=row.payload,
+            received_at=row.received_at,
+            applied=row.result == APPLIED,
+        )
+        for row in connection.execute(statement)
+    ]
+
+
+def _format_time(value: datetime) -> str:
+    return f"{value.isoformat()}Z"
+
+
+def _check_possible_duplicates(
+    connection: Connection, order: _Order, event: _Event, payload: dict
+) -> None:
+    """第 6 步：与已有“没有 ID”的同一动作平台行件数相同、平台时间相差不超过 24 小时，
+    409 POSSIBLE_DUPLICATE（这次没有平台时间时用数据库当前时间）。
+    """
+    lines = manual_document_lines(event.action, payload)
+    if lines is None:
+        raise RuntimeError(f"{event.action} without a platform id passed the document id check")
+    platform_time = event.payload.platform_time
+    if platform_time is None:
+        platform_time = connection.execute(text("SELECT CURRENT_TIMESTAMP(6)")).scalar_one()
+    stored = _manual_events(connection, order, event.action)
+    found = possible_duplicates(event.action, lines, platform_time, stored)
+    if found:
+        details = [
+            {
+                "event_row_id": other.event_row_id,
+                "platform_time": _format_time(manual_event_time(other)),
+            }
+            for other in found
+        ]
+        raise ManualRejected(409, POSSIBLE_DUPLICATE, {"events": details})
+
+
+def _process_manual(
+    connection: Connection,
+    order: _Order,
+    channel: _Channel,
+    manual: _Manual,
+    event: _Event,
+    ttl_seconds: int,
+) -> ManualResult:
+    """第 7、8 步：重新解析 SKU 不同与命令要求重做各最多从第 3 步重做一次，再不成 503；
+    提交了才写命令登记的安全事件。
+    """
+    resolved = redone = 0
+    while True:
+        events: list[SecurityEventRecord] = []
+        prepared = _prepare(connection, order, channel, event)
+        hook = _between_prepare_and_lock
+        if hook is not None:
+            hook(connection)
+            connection.rollback()
+        try:
+            outcome = _manual_locked(
+                connection, order, channel, manual, event, prepared, ttl_seconds, events
+            )
+        except _KeyTaken as taken:
+            # 同一提交键的并发请求先提交了（照契约 7.1 第 4 步）。
+            replay = _replay(connection, order.tenant_id, manual)
+            connection.rollback()
+            if replay is None:
+                raise taken.error from None
+            return replay
+        if isinstance(outcome, ManualResult):
+            _write_security_events(connection, events)
+            return outcome
+        if isinstance(outcome, _Missing):
+            raise _missing_prior(outcome.action)
+        if outcome == BLOCKED:
+            raise _order_held()
+        if outcome == _RESOLVE_AGAIN:
+            resolved += 1
+            if resolved >= RESOLVE_ATTEMPTS:
+                raise ManualRejected(503, UNAVAILABLE)
+            continue
+        if outcome == _REDO:
+            redone += 1
+            if redone >= REDO_ATTEMPTS:
+                raise ManualRejected(503, UNAVAILABLE)
+            continue
+        raise RuntimeError(f"a manual event ended with {outcome!r}")
+
+
+def _manual_locked(
+    connection: Connection,
+    order: _Order,
+    channel: _Channel,
+    manual: _Manual,
+    event: _Event,
+    prepared: _Prepared,
+    ttl_seconds: int,
+    events: list[SecurityEventRecord],
+) -> ManualResult | str | _Missing:
+    """开事务、写收件箱行、照第 4–7 步处理它；只有处理完（ManualResult）提交，其余回滚。
+    撞上唯一约束抛 _KeyTaken，异常时回滚再抛出。
+    """
+    transaction = connection.begin()
+    try:
+        try:
+            connection.execute(
+                insert(PlatformEvent).values(
+                    event_row_id=event.event_row_id,
+                    tenant_id=order.tenant_id,
+                    channel_id=order.channel_id,
+                    platform_order_id=order.platform_order_id,
+                    platform_line_id="",
+                    action=event.action,
+                    event_key=manual.manual_key,
+                    source=MANUAL_SOURCE,
+                    payload=manual.payload,
+                    manual_key=manual.manual_key,
+                    request_hash=manual.request_hash,
+                    received_at=NOW,
+                    credential_id=manual.credential_id,
+                )
+            )
+        except IntegrityError as error:
+            if getattr(error.orig, "args", ())[:1] != (_DUPLICATE_ENTRY,):
+                raise
+            _rollback_transaction(transaction)
+            raise _KeyTaken(error) from None
+        event_row = _event_row_where(order, event)
+        received_at = connection.execute(
+            select(PlatformEvent.received_at).where(*event_row)
+        ).scalar_one()
+        event = replace(event, received_at=received_at)
+        outcome = _decide(
+            connection,
+            order,
+            channel,
+            event,
+            prepared,
+            ttl_seconds,
+            events,
+            actor=manual.actor,
+            no_platform_id=manual.no_platform_id,
+        )
+        if outcome != _DONE:
+            transaction.rollback()
+            return outcome
+        recorded = connection.execute(
+            select(PlatformEvent.result, PlatformEvent.result_code).where(*event_row)
+        ).one()
+        platform_order_row_id = connection.execute(
+            select(PlatformOrder.platform_order_row_id).where(*_order_where(order))
+        ).scalar_one_or_none()
+        transaction.commit()
+        return ManualResult(
+            replayed=False,
+            event_row_id=event.event_row_id,
+            result=recorded.result,
+            result_code=recorded.result_code,
+            platform_order_row_id=platform_order_row_id,
+        )
+    except RedoCommand:
+        # 回滚整笔事务（连同收件箱行），这次登记的事件不写；由调用方从第 3 步重做。
+        _rollback_transaction(transaction)
+        events.clear()
+        return _REDO
+    except BaseException:
+        _rollback_transaction(transaction)
+        raise
+
+
+def _event_row_where(order: _Order, event: _Event) -> tuple:
+    return (
+        PlatformEvent.tenant_id == order.tenant_id,
+        PlatformEvent.event_row_id == event.event_row_id,
     )

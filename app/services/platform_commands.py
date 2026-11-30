@@ -8,10 +8,12 @@ shipped、已确认之后的 cancelled 与 return_received：各一条订单单�
 它按动作分派到这里。
 
 命令执行（每个 Core 命令一个 Execution，CORE-TASK-079 之后它不持 HTTP 请求）：
-- 上下文：租户、入口与池取平台订单的入口，credential_id 为执行身份（自动来源为这个租户的
-  system 主体，manual 来源为收件箱行上的 credential_id），操作者由调用方传入
-  （process_order 为空，后台登记时为管理员），幂等键为空，request_id 为收件箱事件的
-  event_row_id（流水与预留由它追到事件），预留有效期取 process_order 传入的，HTTP 三项为空；
+- 上下文：租户、入口与池取平台订单的入口，credential_id 为执行身份（四个命令都一样：自动来源
+  为这个租户的 system 主体、不带操作者，manual 来源为收件箱行上的 credential_id），操作者由
+  调用方传入（process_order 为空，后台登记时为管理员），幂等键为空，request_id 为收件箱事件的
+  event_row_id（流水与预留由它追到事件），预留有效期取调用方传入的，HTTP 三项为空；
+- 单据引用由平台的包裹、退款、退货 ID 派生；人工勾选“平台没有给 ID”时由调用方给出 n，
+  引用为 manual_document_ref 的 m<n>；
 - operation 用 /v1 对应接口的操作类型名，摘要为 request_digest(路径参数, 派生正文)；
 - 派生正文先用 /v1 对应接口的请求模型校验（同 HTTP，按 JSON 校验）；HTTP 在
   app/api/requests.py 里判的批量上限（413）与 line_ref 不重复（422）这里自己判。
@@ -84,6 +86,7 @@ from app.domain.platform_events import (
     ShippedPayload,
     dispatch_body,
     document_ref,
+    manual_document_ref,
     refund_restock_body,
     reservation_body,
     return_receipt_body,
@@ -229,23 +232,45 @@ def _document_command(
     return DocumentCommand(document_type, order_ref, ref, _derive(operation, model_type, derived))
 
 
+def _single_ref(
+    order_ref: str, kind: str, platform_id: str | None, manual_number: int | None
+) -> str:
+    """单据引用：manual_number 非空（人工勾选“平台没有给 ID”）时为 m 加它，
+    否则由平台 ID 派生。
+    """
+    if manual_number is not None:
+        return manual_document_ref(order_ref, kind, manual_number)
+    return document_ref(order_ref, kind, platform_id)
+
+
 def dispatch_command(
-    order_ref: str, payload: ShippedPayload, line_refs: Mapping[str, str]
+    order_ref: str,
+    payload: ShippedPayload,
+    line_refs: Mapping[str, str],
+    *,
+    manual_number: int | None = None,
 ) -> DocumentCommand | None:
-    """dispatches.create：shipment_ref 由 package_id 派生（调用方先判它非空）。
+    """dispatches.create：shipment_ref 由 package_id 派生（调用方先判它非空），
+    或为 manual_number 的 m<n>。
 
     整理后一行不剩为 None，不合格抛 InvalidDerivedBody。
     """
-    ref = document_ref(order_ref, SHIPMENT, payload.package_id)
+    ref = _single_ref(order_ref, SHIPMENT, payload.package_id, manual_number)
     derived = dispatch_body(order_ref, ref, payload, line_refs)
     return _document_command(DISPATCH, DISPATCHES_CREATE, Dispatch, order_ref, ref, derived)
 
 
 def refund_restock_command(
-    order_ref: str, payload: CancelledPayload, line_refs: Mapping[str, str]
+    order_ref: str,
+    payload: CancelledPayload,
+    line_refs: Mapping[str, str],
+    *,
+    manual_number: int | None = None,
 ) -> DocumentCommand | None:
-    """refund_restocks.create：refund_ref 由 refund_id 派生（调用方先判它与 lines 非空）。"""
-    ref = document_ref(order_ref, REFUND, payload.refund_id)
+    """refund_restocks.create：refund_ref 由 refund_id 派生（调用方先判它与 lines 非空），
+    或为 manual_number 的 m<n>（调用方先判 lines 非空）。
+    """
+    ref = _single_ref(order_ref, REFUND, payload.refund_id, manual_number)
     derived = refund_restock_body(order_ref, ref, payload, line_refs)
     return _document_command(
         REFUND_RESTOCK, REFUND_RESTOCKS_CREATE, RefundRestock, order_ref, ref, derived
@@ -253,10 +278,16 @@ def refund_restock_command(
 
 
 def return_receipt_command(
-    order_ref: str, payload: ReturnReceivedPayload, line_refs: Mapping[str, str]
+    order_ref: str,
+    payload: ReturnReceivedPayload,
+    line_refs: Mapping[str, str],
+    *,
+    manual_number: int | None = None,
 ) -> DocumentCommand | None:
-    """return_receipts.create：return_ref 由 return_id 派生（调用方先判它非空）。"""
-    ref = document_ref(order_ref, RETURN, payload.return_id)
+    """return_receipts.create：return_ref 由 return_id 派生（调用方先判它非空），
+    或为 manual_number 的 m<n>。
+    """
+    ref = _single_ref(order_ref, RETURN, payload.return_id, manual_number)
     derived = return_receipt_body(order_ref, ref, payload, line_refs)
     return _document_command(
         RETURN_RECEIPT, RETURN_RECEIPTS_CREATE, ReturnReceipt, order_ref, ref, derived
