@@ -4140,7 +4140,7 @@ tasks:
       8. 人工路径不留给下一轮：重新解析 SKU 两次都与预建时不同、或命令两次要求整个重做，整笔回滚、503 UNAVAILABLE；数据库错误或程序异常整笔回滚后原样抛出（接口回 500），都什么也没写。
       process_order 的行为不变（人工事件在登记时已处理完，不会留给它；CORE-TASK-089 的测试直接插 manual 行再调 process_order，照常通过）；已有的自动路径行为不变。
       明确不做：接口与平台订单的读（CORE-TASK-106）；待处理重试、映射补上后继续处理、关闭待处理单（CORE-TASK-107）；契约 5.10 第 6 步的改正事件（已确认之后录错了、补登改正的那条事件，不受 auto_events_exist 限制；CORE-TASK-089 把它留给第 3 组，本组没有定它的形状，记在 docs/TODO.md 的待登记里，另行设计登记）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-089
     acceptance_criteria:
