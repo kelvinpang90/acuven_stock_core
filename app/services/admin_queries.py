@@ -1,5 +1,6 @@
-"""后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单与盘点前的收件箱检查
-（契约 §8.6 第 2 条、§3.1、§2.9、§5.10、§8.3 的 INBOX_NOT_DRAINED，0.22），
+"""后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单、人工核对
+与盘点前的收件箱检查（契约 §8.6 第 2 条、§3.1、§3.2、§2.9、§5.10、§8.3 的
+INBOX_NOT_DRAINED，0.22），
 以及之后的后台接口共用的 ID 形状校验与列表分页规则。
 
 ID 形状（is_admin_id）：契约第 1 节的形状，即小写字母前缀、下划线、26 个 Crockford Base32
@@ -15,11 +16,14 @@ next_cursor 的原样文本，即上一页最后一条的排序键，按列表�
   库存总览：sku_id 升序，游标为 sku_id；
   配额变更记录：主键 id 倒序（最新在前），游标为 id 的十进制文本；
   平台商品：listing_id 升序，游标为 listing_id；
-  平台订单：platform_order_row_id 倒序（最新在前），游标为 platform_order_row_id。
+  平台订单：platform_order_row_id 倒序（最新在前），游标为 platform_order_row_id；
+  人工核对：checked_until 倒序、再按 manual_check_id 倒序，游标为 checked_until 的
+  RFC 3339 微秒 Z 文本加竖线再加 manual_check_id。
 
 read_* 都按租户过滤（read_channel_entry 与各“所属租户”的查询除外：它们判跨租户），
 不管事务的结束：调用方在自己的连接上读完再结束事务；都是普通读，不加锁。
-池列表、库存总览与平台订单详情在一个 REPEATABLE READ、READ ONLY 的读快照里读完
+池列表、库存总览、平台订单详情与人工核对列表
+在一个 REPEATABLE READ、READ ONLY 的读快照里读完
 （同 /v1 订单库存查询），
 调用时连接上没有打开的事务。池属于本租户与后台入口由调用方先判（backoffice_entry）。
 """
@@ -29,8 +33,9 @@ from dataclasses import dataclass, fields
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Connection, and_, select, text, tuple_
+from sqlalchemy import Connection, and_, func, or_, select, text, tuple_
 
+from app.domain.allocations import manual_check_overdue
 from app.domain.catalog import ACTIVE
 from app.domain.channels import PLATFORM
 from app.domain.platform_events import LINES, PLATFORM_ITEM_ID, PLATFORM_MODEL_ID
@@ -46,9 +51,15 @@ from app.models.platform import (
     PoolAllocation,
     SkuListing,
 )
-from app.models.platform_ops import PlatformConnection
+from app.models.platform_ops import ManualCheck, PlatformConnection
 from app.services.allocations import is_valid_id
 from app.services.listings import ListingRecord, listing_owner, read_listing
+from app.services.manual_checks import (
+    MANUAL_CHECK_COLUMNS,
+    ManualCheckRecord,
+    manual_check_record,
+)
+from app.services.stock import format_timestamp
 
 # 没有 pool_allocations 行时的安全库存：同一个列默认值（契约 §3.1，字面量 2）；
 # 版本为 0，即行不存在时的 expected_version。
@@ -613,6 +624,80 @@ def read_platform_order(
         events=tuple(PlatformEventRecord(**event) for event in events),
     )
     return detail, tenant_id
+
+
+# --- 人工核对 ---
+
+
+# 人工核对列表游标里两段的分隔符。
+MANUAL_CHECK_CURSOR_SEPARATOR = "|"
+
+
+def manual_check_cursor(check: ManualCheckRecord) -> str:
+    """checked_until 的 RFC 3339 微秒 Z 文本加竖线再加 manual_check_id。"""
+    checked_until = format_timestamp(check.checked_until)
+    return f"{checked_until}{MANUAL_CHECK_CURSOR_SEPARATOR}{check.manual_check_id}"
+
+
+@dataclass(frozen=True)
+class ManualCheckList:
+    page: Page[ManualCheckRecord]
+    overdue: bool
+
+
+def _manual_check_overdue(connection: Connection, tenant_id: str, channel_id: str) -> bool:
+    """按连接行的 mode 与 mode_changed_at、这个入口 checked_until 的最大值与数据库当前时间
+    判人工核对逾期（§3.2，Q-99）；没有连接行的入口不算逾期（同改配额的判法）。
+    """
+    row = connection.execute(
+        select(PlatformConnection.mode, PlatformConnection.mode_changed_at).where(
+            PlatformConnection.tenant_id == tenant_id,
+            PlatformConnection.channel_id == channel_id,
+        )
+    ).first()
+    if row is None:
+        return False
+    last_checked_until = connection.execute(
+        select(func.max(ManualCheck.checked_until)).where(
+            ManualCheck.tenant_id == tenant_id, ManualCheck.channel_id == channel_id
+        )
+    ).scalar_one()
+    now = connection.execute(text("SELECT CURRENT_TIMESTAMP(6)")).scalar_one()
+    return manual_check_overdue(row.mode, last_checked_until, row.mode_changed_at, now)
+
+
+def read_manual_checks(
+    connection: Connection,
+    tenant_id: str,
+    channel_id: str,
+    after: tuple[datetime, str] | None,
+    limit: int,
+) -> ManualCheckList:
+    """这个入口的人工核对，按 (checked_until, manual_check_id) 倒序、严格在 after 之后，
+    以及这个入口的人工核对是否逾期。在一个读快照里读完。
+
+    入口属于本租户由调用方先判；after 是已校验过的 (checked_until, manual_check_id)。
+    """
+    _begin_snapshot(connection)
+    statement = select(*MANUAL_CHECK_COLUMNS).where(
+        ManualCheck.tenant_id == tenant_id, ManualCheck.channel_id == channel_id
+    )
+    if after is not None:
+        checked_until, manual_check_id = after
+        statement = statement.where(
+            or_(
+                ManualCheck.checked_until < checked_until,
+                and_(
+                    ManualCheck.checked_until == checked_until,
+                    ManualCheck.manual_check_id < manual_check_id,
+                ),
+            )
+        )
+    order = (ManualCheck.checked_until.desc(), ManualCheck.manual_check_id.desc())
+    statement = statement.order_by(*order).limit(limit + 1)
+    records = [manual_check_record(row) for row in connection.execute(statement).mappings()]
+    overdue = _manual_check_overdue(connection, tenant_id, channel_id)
+    return ManualCheckList(_page(records, limit, manual_check_cursor), overdue)
 
 
 # --- 盘点前的收件箱检查 ---
