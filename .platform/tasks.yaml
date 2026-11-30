@@ -4266,7 +4266,7 @@ tasks:
       三，GET /api/v1/admin/manual-checks?channel_id=&after=&limit=：只要求登录；channel_id 必填（入口的判定同上，但 inactive 的 platform 入口也可以列）；按 checked_until 倒序、再按 manual_check_id 倒序，分页照 CORE-TASK-100 的后台列表规则，排序键是这两列，游标文本为 checked_until 的 RFC 3339 微秒 Z 文本加竖线再加 manual_check_id（两段都要合格，时间同样不早于 2000-01-01T00:00:00Z，否则 422）；响应另带 overdue，用 CORE-TASK-082 的 manual_check_overdue 按这个入口连接行的 mode 与 mode_changed_at、这个入口 manual_checks 里 checked_until 的最大值（同 CORE-TASK-087 的取法）与数据库当前时间算。
       接口放新模块 app/api/admin_platform_ops.py，在 app/main.py 只在后台开关为真时挂上；读的查询加在 app/services/admin_queries.py。
       明确不做：其余运营操作（写入暂停、解除读回待核对、确认人工配额、清除待处理标记、记已知差异、确认告警、对账、连接，随第 4 组或另行登记）；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-099
       - CORE-TASK-106
