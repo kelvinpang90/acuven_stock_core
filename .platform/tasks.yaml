@@ -5645,7 +5645,7 @@ tasks:
   - id: CORE-TASK-156
     title: 后台加 SKU 分页列表接口，按 sku_id 升序
     purpose: 按 docs/ADMIN_FRONTEND.md 第 9 节 G4：目录页要列出全部 SKU，包括还没有余额行的。在 CORE-TASK-101 的后台目录模块上补 GET /api/v1/admin/skus?after=&limit=&status=，按 sku_id 升序，分页、游标与 limit 的规则照 CORE-TASK-100 定的后台列表规则，只读、只要求登录、只列管理员租户的 SKU；status 可选，取值同 SKU 状态，不合格 422；每项的表示同 /v1 的 SKU 读接口。同一路径按查询参数分两种模式：带 sku_code、barcode、ids 任一个时是 CORE-TASK-101 的查找，参数规则与响应不变，after、limit、status 在这里仍算未知参数 422；三个都不带时是列表，只收 after、limit、status，别的参数 422，响应为 items 与 next_cursor。 明确不做：前端；改 /v1 的接口；除了不带查找参数的请求改按列表的参数规则判（其中合格的由 422 改为列表）之外，不改已登记任务的行为。
-    status: ready
+    status: done
     depends_on:
     - CORE-TASK-101
     acceptance_criteria:
