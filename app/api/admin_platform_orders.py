@@ -1,0 +1,440 @@
+"""后台的平台订单：人工登记一个平台事件，平台订单列表与详情
+（契约 §8.6 第 2 条人工登记、待处理与审计页，§5.10“后台的人工操作”，0.22）。
+
+只在后台开关为真时由 create_app 挂上；检查顺序见 app/api/admin_executor.py。
+
+人工登记的写接口：③–⑤ require_admin_write，⑥ 请求体，⑦ 角色（stock_operator 与
+stock_admin，断言 stock_admin），⑧ 本租户的入口：不存在 404 NOT_FOUND，属于别的租户经
+admin_not_found 记 cross_tenant、对外相同，是本租户的但不是 active 的 platform 入口 422；
+⑨ 换成平台事件执行器的 process_manual_event（app/services/platform_events.py）：
+不经后台执行器、不写幂等记录，提交键作 manual_key（作用域为租户与管理员的主体）。
+请求摘要用 /v1 的 request_digest，路径参数为 {"operation": "register"}、正文为请求正文：
+manual_key 的作用域不含操作名，操作名放进摘要，同一个键用于别的操作时是冲突而不是重放。
+被拒（ManualRejected）按它的状态码、错误码与 details 回 /v1 的错误形状；
+IDEMPOTENCY_CONFLICT 时照执行器的写法记一条 idempotency_conflict；其余异常 500。
+
+请求模型同 /v1 的请求模型：多出来的键或值为 null 都 422。platform_order_id 为 1 到 128 个
+字符、不含控制字符；payload 用 parse_payload(action, payload, manual_no_id=no_platform_id)
+校验。
+
+读接口只要求已登录的管理员、不要求角色，只读管理员租户的平台订单。
+列表的过滤都可选：channel_id 按 ID 形状校验，stage 取四个阶段之一，attention 取 any
+（attention 非空）或一个原因值（只判形状，不列封闭集合，不认识的值得空列表）；
+按 platform_order_row_id 倒序，分页照后台列表规则（app/services/admin_queries.py）。
+详情属于别的租户时经 admin_not_found 记 cross_tenant，对外与不存在相同。
+"""
+
+import logging
+import re
+import unicodedata
+from collections.abc import Callable, Sequence
+from typing import Annotated, Any, Self
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import field_validator, model_validator
+from sqlalchemy import Connection
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.api.admin_executor import (
+    AdminWrite,
+    admin_not_found,
+    assert_role,
+    record_admin_event,
+    require_admin_write,
+)
+from app.api.admin_session import AdminPrincipal, require_admin
+from app.api.catalog import format_timestamp
+from app.api.errors import INVALID_REQUEST, NOT_FOUND, ApiError, internal_error, invalid_request, ok
+from app.api.requests import (
+    UNAVAILABLE,
+    ParsedBody,
+    RequestBody,
+    discard_connection,
+    json_body,
+    request_connection,
+    unavailable,
+)
+from app.domain.catalog import ACTIVE, AFTER, LIMIT, InvalidParameter, parse_limit
+from app.domain.channels import PLATFORM
+from app.domain.idempotency import IDEMPOTENCY_CONFLICT, request_digest
+from app.domain.platform_events import (
+    CANCELLED,
+    COMMITTED,
+    HELD,
+    ID_MAX_LENGTH,
+    UNPAID,
+    parse_payload,
+)
+from app.domain.requests import STOCK_ADMIN, STOCK_OPERATOR
+from app.services import admin_queries
+from app.services.admin_queries import (
+    PlatformEventRecord,
+    PlatformOrderDetail,
+    PlatformOrderLineRecord,
+    PlatformOrderRecord,
+    is_admin_id,
+)
+from app.services.idempotency import IDEMPOTENCY_CONFLICT_EVENT, REPLAYED
+from app.services.platform_events import (
+    MANUAL_ACTIONS,
+    PLATFORM_ORDER_NOT_FOUND,
+    POSSIBLE_DUPLICATE,
+    STATE_CONFLICT,
+    ManualRejected,
+    process_manual_event,
+)
+
+PLATFORM_ORDERS_PATH = "/api/v1/admin/platform-orders"
+PLATFORM_ORDER_PATH = PLATFORM_ORDERS_PATH + "/{platform_order_row_id}"
+EVENTS_PATH = PLATFORM_ORDERS_PATH + "/events"
+
+# 请求摘要的路径参数：操作名进摘要（manual_key 的作用域不含它）。
+OPERATION = "operation"
+REGISTER = "register"
+
+CHANNEL = "channel"
+PLATFORM_ORDER = "platform_order"
+CHANNEL_ID = "channel_id"
+PLATFORM_ORDER_ID = "platform_order_id"
+PLATFORM_ORDER_ROW_ID = "platform_order_row_id"
+ACTION = "action"
+STAGE = "stage"
+ATTENTION = "attention"
+LIST_PARAMETERS = (CHANNEL_ID, STAGE, ATTENTION, AFTER, LIMIT)
+STAGES = frozenset({UNPAID, HELD, COMMITTED, CANCELLED})
+# 待处理原因的形状：1 到 32 个小写字母或下划线。
+_ATTENTION = re.compile(r"[a-z_]{1,32}")
+
+# 人工登记被拒时的 message；没列出的错误码用通用的一句。
+_MESSAGES = {
+    UNAVAILABLE: "service unavailable",
+    IDEMPOTENCY_CONFLICT: "idempotency key was used with different content",
+    PLATFORM_ORDER_NOT_FOUND: f"{PLATFORM_ORDER} not found",
+    STATE_CONFLICT: "the platform order does not allow this event",
+    POSSIBLE_DUPLICATE: "the event may duplicate a registered event",
+    INVALID_REQUEST: "invalid request",
+}
+
+_log = logging.getLogger("app.api")
+
+router = APIRouter()
+
+CurrentAdmin = Annotated[AdminPrincipal, Depends(require_admin)]
+AdminWriteAccess = Annotated[AdminWrite, Depends(require_admin_write)]
+StockRole = Annotated[str, Depends(assert_role({STOCK_OPERATOR, STOCK_ADMIN}))]
+
+
+# --- 请求体 ---
+
+
+class ManualEventRegistration(RequestBody):
+    """人工登记一个平台事件；两个勾选项可省略，默认假。"""
+
+    channel_id: str
+    platform_order_id: str
+    action: str
+    payload: dict[str, Any]
+    no_platform_id: bool = False
+    confirm_possible_duplicate: bool = False
+
+    @field_validator(PLATFORM_ORDER_ID)
+    @classmethod
+    def check_platform_order_id(cls, value: str) -> str:
+        if not 1 <= len(value) <= ID_MAX_LENGTH or any(
+            unicodedata.category(char) == "Cc" for char in value
+        ):
+            raise ValueError(f"invalid {PLATFORM_ORDER_ID}")
+        return value
+
+    @field_validator(ACTION)
+    @classmethod
+    def check_action(cls, value: str) -> str:
+        if value not in MANUAL_ACTIONS:
+            raise ValueError(f"invalid {ACTION}")
+        return value
+
+    @model_validator(mode="after")
+    def check_payload(self) -> Self:
+        # 不合格抛 ValueError，同字段校验一样 422。
+        parse_payload(self.action, self.payload, manual_no_id=self.no_platform_id)
+        return self
+
+
+registration_body = json_body(ManualEventRegistration)
+
+
+# --- 表示 ---
+
+
+def _optional_timestamp(value) -> str | None:
+    return None if value is None else format_timestamp(value)
+
+
+def order_summary(order: PlatformOrderRecord) -> dict[str, Any]:
+    """列表的一项：平台订单的表示去掉 lines 与 events。"""
+    return {
+        "platform_order_row_id": order.platform_order_row_id,
+        "channel_id": order.channel_id,
+        "platform_order_id": order.platform_order_id,
+        "order_ref": order.order_ref,
+        "stage": order.stage,
+        "attention": order.attention,
+        "attention_code": order.attention_code,
+        "ready_at": _optional_timestamp(order.ready_at),
+        "created_at": format_timestamp(order.created_at),
+        "updated_at": format_timestamp(order.updated_at),
+    }
+
+
+def _line(line: PlatformOrderLineRecord) -> dict[str, Any]:
+    return {
+        "tenant_id": line.tenant_id,
+        "platform_order_row_id": line.platform_order_row_id,
+        "platform_line_id": line.platform_line_id,
+        "platform_item_id": line.platform_item_id,
+        "platform_model_id": line.platform_model_id,
+        "sku_id": line.sku_id,
+        "quantity": line.quantity,
+        "cancelled_qty": line.cancelled_qty,
+        "quota_taken": line.quota_taken,
+        "quota_returned": line.quota_returned,
+        "line_ref": line.line_ref,
+        "known_discrepancy": line.known_discrepancy,
+    }
+
+
+def _event(event: PlatformEventRecord) -> dict[str, Any]:
+    return {
+        "event_row_id": event.event_row_id,
+        "action": event.action,
+        "source": event.source,
+        "event_key": event.event_key,
+        "payload": event.payload,
+        "received_at": format_timestamp(event.received_at),
+        "applied_at": _optional_timestamp(event.applied_at),
+        "result": event.result,
+        "result_code": event.result_code,
+    }
+
+
+def order_representation(detail: PlatformOrderDetail) -> dict[str, Any]:
+    """平台订单的表示：订单的列，lines 按 platform_line_id 升序，
+    events 按 received_at、event_row_id 升序。
+    """
+    return order_summary(detail.order) | {
+        "lines": [_line(line) for line in detail.lines],
+        "events": [_event(event) for event in detail.events],
+    }
+
+
+# --- 查库 ---
+
+
+def _read[T](request: Request, query: Callable[[Connection], T]) -> T:
+    """用本请求的连接读，读完回滚结束事务（之后写安全事件要求没有打开的事务）；出错 503。"""
+    connection = request_connection(request)
+    try:
+        try:
+            return query(connection)
+        finally:
+            connection.rollback()
+    except SQLAlchemyError:
+        _log.warning(
+            "database error during an admin platform order read (request_id=%s)",
+            request.state.request_id,
+            exc_info=True,
+        )
+        discard_connection(request)
+        raise unavailable() from None
+
+
+def _not_found(object_type: str, code: str) -> ApiError:
+    """与 admin_not_found 对外相同的 404。"""
+    return ApiError(404, code, f"{object_type} not found")
+
+
+def _platform_channel(request: Request, principal: AdminPrincipal, channel_id: str) -> None:
+    """⑧：入口须是本租户 active 的 platform 入口。"""
+    entry = _read(
+        request, lambda connection: admin_queries.read_channel_entry(connection, channel_id)
+    )
+    if entry is None:
+        raise _not_found(CHANNEL, NOT_FOUND)
+    if entry.tenant_id != principal.tenant_id:
+        raise admin_not_found(
+            request, principal, object_type=CHANNEL, object_id=channel_id, code=NOT_FOUND
+        )
+    if entry.kind != PLATFORM or entry.status != ACTIVE:
+        raise invalid_request("channel is not an active platform channel", {CHANNEL_ID: channel_id})
+
+
+# --- 人工登记 ---
+
+
+def _rejection(rejected: ManualRejected) -> ApiError:
+    message = _MESSAGES.get(rejected.code, "the event was rejected")
+    return ApiError(
+        rejected.status,
+        rejected.code,
+        message,
+        retryable=rejected.status == 503,
+        details=rejected.details,
+    )
+
+
+def _registered_order(request: Request, tenant_id: str, row_id: str) -> dict[str, Any] | None:
+    """登记已提交之后读平台订单的表示；这时出错不能回 503（不是确定未生效），回 500。"""
+    connection = request_connection(request)
+    try:
+        try:
+            detail, _owner = admin_queries.read_platform_order(connection, tenant_id, row_id)
+        finally:
+            connection.rollback()
+    except SQLAlchemyError:
+        _log.warning(
+            "database error reading a registered platform order (request_id=%s)",
+            request.state.request_id,
+            exc_info=True,
+        )
+        discard_connection(request)
+        raise internal_error() from None
+    return None if detail is None else order_representation(detail)
+
+
+@router.post(EVENTS_PATH)
+def register_event(
+    request: Request,
+    write: AdminWriteAccess,
+    body: Annotated[ParsedBody[ManualEventRegistration], Depends(registration_body)],
+    role: StockRole,
+) -> Response:
+    """登记并处理 200；同一提交键同内容再交 200 带 Idempotency-Replayed。"""
+    model = body.model
+    principal = write.principal
+    _platform_channel(request, principal, model.channel_id)
+    request_hash = request_digest({OPERATION: REGISTER}, body.raw)
+    try:
+        result = process_manual_event(
+            request.app.state.engine,
+            tenant_id=principal.tenant_id,
+            channel_id=model.channel_id,
+            platform_order_id=model.platform_order_id,
+            action=model.action,
+            payload=model.payload,
+            manual_key=write.idempotency_key,
+            request_hash=request_hash,
+            credential_id=principal.credential_id,
+            actor_ref=principal.account_id,
+            actor_role=role,
+            no_platform_id=model.no_platform_id,
+            confirm_possible_duplicate=model.confirm_possible_duplicate,
+            reservation_ttl_seconds=request.app.state.reservation_ttl_seconds,
+        )
+    except ManualRejected as rejected:
+        if rejected.code == IDEMPOTENCY_CONFLICT:
+            record_admin_event(
+                request, principal, IDEMPOTENCY_CONFLICT_EVENT, {OPERATION: REGISTER}
+            )
+        raise _rejection(rejected) from None
+    except Exception:
+        _log.exception(
+            "registering a platform event failed (request_id=%s)", request.state.request_id
+        )
+        raise internal_error() from None
+    platform_order = None
+    if result.platform_order_row_id is not None:
+        platform_order = _registered_order(
+            request, principal.tenant_id, result.platform_order_row_id
+        )
+    data = {
+        "event_row_id": result.event_row_id,
+        "result": result.result,
+        "result_code": result.result_code,
+        "platform_order": platform_order,
+    }
+    headers = {REPLAYED: "true"} if result.replayed else None
+    return ok(request, data, headers=headers)
+
+
+# --- 查询参数 ---
+
+
+def _parameters(request: Request, known: Sequence[str]) -> dict[str, str]:
+    """各参数最多出现一次，别的查询参数都不收；不回显未知参数的名字与参数值。"""
+    items = request.query_params.multi_items()
+    names = [name for name, _ in items]
+    if any(name not in known for name in names):
+        raise invalid_request("unknown query parameter")
+    for name in known:
+        if names.count(name) > 1:
+            raise invalid_request("query parameter given more than once", {"parameter": name})
+    return dict(items)
+
+
+def _invalid_parameter(parameter: str) -> ApiError:
+    return invalid_request(f"invalid {parameter} parameter", {"parameter": parameter})
+
+
+def _require_id(value: str | None, parameter: str) -> None:
+    if value is not None and not is_admin_id(value):
+        raise _invalid_parameter(parameter)
+
+
+# --- 读接口 ---
+
+
+@router.get(PLATFORM_ORDERS_PATH)
+def list_platform_orders(request: Request, principal: CurrentAdmin) -> JSONResponse:
+    """本租户的平台订单，按 platform_order_row_id 倒序分页；有第 limit+1 条时
+    next_cursor 为这一页最后一条的 platform_order_row_id，否则为 null。
+    """
+    values = _parameters(request, LIST_PARAMETERS)
+    channel_id, stage = values.get(CHANNEL_ID), values.get(STAGE)
+    attention, after = values.get(ATTENTION), values.get(AFTER)
+    _require_id(channel_id, CHANNEL_ID)
+    if stage is not None and stage not in STAGES:
+        raise _invalid_parameter(STAGE)
+    # any 也合这个形状。
+    if attention is not None and not _ATTENTION.fullmatch(attention):
+        raise _invalid_parameter(ATTENTION)
+    _require_id(after, AFTER)
+    try:
+        limit = parse_limit(values.get(LIMIT))
+    except InvalidParameter as error:
+        raise _invalid_parameter(error.parameter) from None
+    tenant_id = principal.tenant_id
+    page = _read(
+        request,
+        lambda connection: admin_queries.read_platform_orders(
+            connection, tenant_id, channel_id, stage, attention, after, limit
+        ),
+    )
+    items = [order_summary(order) for order in page.items]
+    return ok(request, {"items": items, "next_cursor": page.next_cursor})
+
+
+@router.get(PLATFORM_ORDER_PATH)
+def get_platform_order(
+    request: Request, platform_order_row_id: str, principal: CurrentAdmin
+) -> JSONResponse:
+    """不存在 404 PLATFORM_ORDER_NOT_FOUND；属于别的租户另记 cross_tenant，对外相同（§8.3）。"""
+    _require_id(platform_order_row_id, PLATFORM_ORDER_ROW_ID)
+    tenant_id = principal.tenant_id
+    detail, owner = _read(
+        request,
+        lambda connection: admin_queries.read_platform_order(
+            connection, tenant_id, platform_order_row_id
+        ),
+    )
+    if detail is not None:
+        return ok(request, order_representation(detail))
+    if owner is not None:
+        raise admin_not_found(
+            request,
+            principal,
+            object_type=PLATFORM_ORDER,
+            object_id=platform_order_row_id,
+            code=PLATFORM_ORDER_NOT_FOUND,
+        )
+    raise _not_found(PLATFORM_ORDER, PLATFORM_ORDER_NOT_FOUND)

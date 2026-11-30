@@ -1,5 +1,5 @@
-"""后台的读查询：池列表、库存总览、配额变更记录、平台商品与盘点前的收件箱检查
-（契约 §8.6 第 2 条、§3.1、§2.9、§8.3 的 INBOX_NOT_DRAINED，0.22），
+"""后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单与盘点前的收件箱检查
+（契约 §8.6 第 2 条、§3.1、§2.9、§5.10、§8.3 的 INBOX_NOT_DRAINED，0.22），
 以及之后的后台接口共用的 ID 形状校验与列表分页规则。
 
 ID 形状（is_admin_id）：契约第 1 节的形状，即小写字母前缀、下划线、26 个 Crockford Base32
@@ -14,10 +14,13 @@ next_cursor 的原样文本，即上一页最后一条的排序键，按列表�
 各列表的排序键与游标文本：
   库存总览：sku_id 升序，游标为 sku_id；
   配额变更记录：主键 id 倒序（最新在前），游标为 id 的十进制文本；
-  平台商品：listing_id 升序，游标为 listing_id。
+  平台商品：listing_id 升序，游标为 listing_id；
+  平台订单：platform_order_row_id 倒序（最新在前），游标为 platform_order_row_id。
 
-read_* 都按租户过滤，不管事务的结束：调用方在自己的连接上读完再结束事务；都是普通读，不加锁。
-池列表与库存总览在一个 REPEATABLE READ、READ ONLY 的读快照里读完（同 /v1 订单库存查询），
+read_* 都按租户过滤（read_channel_entry 与各“所属租户”的查询除外：它们判跨租户），
+不管事务的结束：调用方在自己的连接上读完再结束事务；都是普通读，不加锁。
+池列表、库存总览与平台订单详情在一个 REPEATABLE READ、READ ONLY 的读快照里读完
+（同 /v1 订单库存查询），
 调用时连接上没有打开的事务。池属于本租户与后台入口由调用方先判（backoffice_entry）。
 """
 
@@ -430,6 +433,186 @@ def read_listings(
     statement = statement.order_by(SkuListing.listing_id).limit(limit + 1)
     records = [ListingRecord(**row) for row in connection.execute(statement).mappings()]
     return _page(records, limit, lambda record: record.listing_id)
+
+
+# --- 平台订单 ---
+
+
+@dataclass(frozen=True)
+class ChannelEntry:
+    """一个入口所属的租户、种类与状态（不按租户过滤，供接口判跨租户）。"""
+
+    tenant_id: str
+    kind: str
+    status: str
+
+
+def read_channel_entry(connection: Connection, channel_id: str) -> ChannelEntry | None:
+    """这个入口（不存在为 None）；不按租户过滤。"""
+    row = connection.execute(
+        select(SalesChannel.tenant_id, SalesChannel.kind, SalesChannel.status).where(
+            SalesChannel.channel_id == channel_id
+        )
+    ).first()
+    return None if row is None else ChannelEntry(row.tenant_id, row.kind, row.status)
+
+
+# 列表的 attention 取这个值时列出 attention 非空的订单。
+ANY_ATTENTION = "any"
+
+
+@dataclass(frozen=True)
+class PlatformOrderRecord:
+    """platform_orders 的一行，不含 tenant_id 与补拉的两列。"""
+
+    platform_order_row_id: str
+    channel_id: str
+    platform_order_id: str
+    order_ref: str
+    stage: str
+    attention: str | None
+    attention_code: str | None
+    ready_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class PlatformOrderLineRecord:
+    """platform_order_lines 的一行，不含 known_discrepancy_note。"""
+
+    tenant_id: str
+    platform_order_row_id: str
+    platform_line_id: str
+    platform_item_id: str
+    platform_model_id: str
+    sku_id: str | None
+    quantity: int
+    cancelled_qty: int
+    quota_taken: int
+    quota_returned: int
+    line_ref: str | None
+    known_discrepancy: bool
+
+
+@dataclass(frozen=True)
+class PlatformEventRecord:
+    """收件箱的一行里给后台看的列。"""
+
+    event_row_id: str
+    action: str
+    source: str
+    event_key: str
+    payload: dict[str, Any]
+    received_at: datetime
+    applied_at: datetime | None
+    result: str | None
+    result_code: str | None
+
+
+@dataclass(frozen=True)
+class PlatformOrderDetail:
+    order: PlatformOrderRecord
+    lines: tuple[PlatformOrderLineRecord, ...]  # 按 platform_line_id 升序
+    events: tuple[PlatformEventRecord, ...]  # 按 received_at、event_row_id 升序
+
+
+def _columns(model, record: type) -> tuple:
+    return tuple(getattr(model, field.name) for field in fields(record))
+
+
+_KNOWN = "known_discrepancy"
+_ORDER_COLUMNS = _columns(PlatformOrder, PlatformOrderRecord)
+_ORDER_LINE_COLUMNS = _columns(PlatformOrderLine, PlatformOrderLineRecord)
+_EVENT_COLUMNS = _columns(PlatformEvent, PlatformEventRecord)
+
+
+def read_platform_orders(
+    connection: Connection,
+    tenant_id: str,
+    channel_id: str | None,
+    stage: str | None,
+    attention: str | None,
+    after: str | None,
+    limit: int,
+) -> Page[PlatformOrderRecord]:
+    """本租户的平台订单，按 platform_order_row_id 倒序（最新在前）、严格小于 after；
+    过滤为 None 时不按它筛。attention 为 ANY_ATTENTION 时取 attention 非空的，否则按相等筛。
+
+    不存在或属于别的租户的入口得空列表：查询限在本租户。
+    """
+    statement = select(*_ORDER_COLUMNS).where(PlatformOrder.tenant_id == tenant_id)
+    if channel_id is not None:
+        statement = statement.where(PlatformOrder.channel_id == channel_id)
+    if stage is not None:
+        statement = statement.where(PlatformOrder.stage == stage)
+    if attention == ANY_ATTENTION:
+        statement = statement.where(PlatformOrder.attention.is_not(None))
+    elif attention is not None:
+        statement = statement.where(PlatformOrder.attention == attention)
+    if after is not None:
+        statement = statement.where(PlatformOrder.platform_order_row_id < after)
+    statement = statement.order_by(PlatformOrder.platform_order_row_id.desc()).limit(limit + 1)
+    records = [PlatformOrderRecord(**row) for row in connection.execute(statement).mappings()]
+    return _page(records, limit, lambda record: record.platform_order_row_id)
+
+
+def read_platform_order(
+    connection: Connection, tenant_id: str, platform_order_row_id: str
+) -> tuple[PlatformOrderDetail | None, str | None]:
+    """本租户的这个平台订单连同各行与各事件（不是本租户的为 None），
+    以及它所属的租户（不存在为 None）。在一个读快照里读完。
+    """
+    _begin_snapshot(connection)
+    row = (
+        connection.execute(
+            select(*_ORDER_COLUMNS, PlatformOrder.tenant_id).where(
+                PlatformOrder.platform_order_row_id == platform_order_row_id
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        return None, None
+    if row["tenant_id"] != tenant_id:
+        return None, row["tenant_id"]
+    order = PlatformOrderRecord(
+        **{field.name: row[field.name] for field in fields(PlatformOrderRecord)}
+    )
+    lines = (
+        connection.execute(
+            select(*_ORDER_LINE_COLUMNS)
+            .where(
+                PlatformOrderLine.tenant_id == tenant_id,
+                PlatformOrderLine.platform_order_row_id == platform_order_row_id,
+            )
+            .order_by(PlatformOrderLine.platform_line_id)
+        )
+        .mappings()
+        .all()
+    )
+    events = (
+        connection.execute(
+            select(*_EVENT_COLUMNS)
+            .where(
+                PlatformEvent.tenant_id == tenant_id,
+                PlatformEvent.channel_id == order.channel_id,
+                PlatformEvent.platform_order_id == order.platform_order_id,
+            )
+            .order_by(PlatformEvent.received_at, PlatformEvent.event_row_id)
+        )
+        .mappings()
+        .all()
+    )
+    detail = PlatformOrderDetail(
+        order=order,
+        lines=tuple(
+            PlatformOrderLineRecord(**(dict(line) | {_KNOWN: bool(line[_KNOWN])})) for line in lines
+        ),
+        events=tuple(PlatformEventRecord(**event) for event in events),
+    )
+    return detail, tenant_id
 
 
 # --- 盘点前的收件箱检查 ---
