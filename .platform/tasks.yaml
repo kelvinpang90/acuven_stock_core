@@ -4236,7 +4236,7 @@ tasks:
       POST /api/v1/admin/platform-orders/{platform_order_row_id}/retry、/resume、/close：没有请求体（同 /v1 不带正文的写接口）；检查顺序与响应同 CORE-TASK-106 的人工登记接口（require_admin_csrf → Idempotency-Key → 角色 stock_operator 与 stock_admin、断言 stock_admin → 本租户；request_hash 用 request_digest，路径参数为 {"platform_order_row_id", "operation"}（operation 为 retry、resume、close，理由同 106）、正文为空；不写幂等记录；同键重放带 Idempotency-Replayed；IDEMPOTENCY_CONFLICT 记 idempotency_conflict 安全事件），调 CORE-TASK-107 的 process_held_operation（对应的 operation），credential_id 为管理员的主体、actor_ref 为账号 ID、actor_role 为断言的角色、提交键作 manual_key；平台订单行 ID 格式不对 422；别的租户的或不存在的 404 PLATFORM_ORDER_NOT_FOUND，两种只差 request_id，前者经 CORE-TASK-099 的 admin_not_found 记 cross_tenant。成功 200 的 data 同 106（event_row_id、result、result_code、platform_order）。
       路由加在 CORE-TASK-106 建的 app/api/admin_platform_orders.py（已在 app/main.py 按开关挂上，本任务不改 main）。
       明确不做：人工核对（CORE-TASK-109）；其余运营操作；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-107
       - CORE-TASK-106
