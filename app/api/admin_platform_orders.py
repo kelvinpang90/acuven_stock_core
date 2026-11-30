@@ -1,5 +1,5 @@
-"""后台的平台订单：人工登记一个平台事件，平台订单列表与详情
-（契约 §8.6 第 2 条人工登记、待处理与审计页，§5.10“后台的人工操作”，0.22）。
+"""后台的平台订单：人工登记一个平台事件，待处理重试、映射补上后继续处理与关闭待处理单，
+平台订单列表与详情（契约 §8.6 第 2 条人工登记、待处理与审计页，§5.10“后台的人工操作”，0.22）。
 
 只在后台开关为真时由 create_app 挂上；检查顺序见 app/api/admin_executor.py。
 
@@ -12,6 +12,12 @@ admin_not_found 记 cross_tenant、对外相同，是本租户的但不是 activ
 manual_key 的作用域不含操作名，操作名放进摘要，同一个键用于别的操作时是冲突而不是重放。
 被拒（ManualRejected）按它的状态码、错误码与 details 回 /v1 的错误形状；
 IDEMPOTENCY_CONFLICT 时照执行器的写法记一条 idempotency_conflict；其余异常 500。
+
+待处理单的操作（POST {platform_order_row_id}/retry、/resume、/close）：没有请求体（⑥ no_body，
+同 /v1），检查顺序与响应同人工登记；⑧ 平台订单行 ID 形状不对 422，不存在 404
+PLATFORM_ORDER_NOT_FOUND，属于别的租户经 admin_not_found 记 cross_tenant、对外相同；
+⑨ 换成 process_held_operation（对应的 operation）。请求摘要的路径参数为
+{"platform_order_row_id", "operation"}、正文为 null：同一个键用于别的订单或别的操作是冲突。
 
 请求模型同 /v1 的请求模型：多出来的键或值为 null 都 422。platform_order_id 为 1 到 128 个
 字符、不含控制字符；payload 用 parse_payload(action, payload, manual_no_id=no_platform_id)
@@ -52,6 +58,7 @@ from app.api.requests import (
     RequestBody,
     discard_connection,
     json_body,
+    no_body,
     request_connection,
     unavailable,
 )
@@ -77,11 +84,16 @@ from app.services.admin_queries import (
 )
 from app.services.idempotency import IDEMPOTENCY_CONFLICT_EVENT, REPLAYED
 from app.services.platform_events import (
+    CLOSE,
     MANUAL_ACTIONS,
     PLATFORM_ORDER_NOT_FOUND,
     POSSIBLE_DUPLICATE,
+    RESUME,
+    RETRY,
     STATE_CONFLICT,
     ManualRejected,
+    ManualResult,
+    process_held_operation,
     process_manual_event,
 )
 
@@ -123,6 +135,8 @@ router = APIRouter()
 CurrentAdmin = Annotated[AdminPrincipal, Depends(require_admin)]
 AdminWriteAccess = Annotated[AdminWrite, Depends(require_admin_write)]
 StockRole = Annotated[str, Depends(assert_role({STOCK_OPERATOR, STOCK_ADMIN}))]
+# 待处理单的操作没有请求体：⑥ 空请求体跳过、非空 422（同 /v1）。
+NoBody = Annotated[None, Depends(no_body)]
 
 
 # --- 请求体 ---
@@ -269,6 +283,33 @@ def _platform_channel(request: Request, principal: AdminPrincipal, channel_id: s
         raise invalid_request("channel is not an active platform channel", {CHANNEL_ID: channel_id})
 
 
+def _platform_order(
+    request: Request, principal: AdminPrincipal, platform_order_row_id: str
+) -> PlatformOrderDetail:
+    """本租户的平台订单：ID 形状不对 422；不存在 404 PLATFORM_ORDER_NOT_FOUND，
+    属于别的租户另记 cross_tenant，对外相同（§8.3）。
+    """
+    _require_id(platform_order_row_id, PLATFORM_ORDER_ROW_ID)
+    tenant_id = principal.tenant_id
+    detail, owner = _read(
+        request,
+        lambda connection: admin_queries.read_platform_order(
+            connection, tenant_id, platform_order_row_id
+        ),
+    )
+    if detail is not None:
+        return detail
+    if owner is not None:
+        raise admin_not_found(
+            request,
+            principal,
+            object_type=PLATFORM_ORDER,
+            object_id=platform_order_row_id,
+            code=PLATFORM_ORDER_NOT_FOUND,
+        )
+    raise _not_found(PLATFORM_ORDER, PLATFORM_ORDER_NOT_FOUND)
+
+
 # --- 人工登记 ---
 
 
@@ -284,7 +325,7 @@ def _rejection(rejected: ManualRejected) -> ApiError:
 
 
 def _registered_order(request: Request, tenant_id: str, row_id: str) -> dict[str, Any] | None:
-    """登记已提交之后读平台订单的表示；这时出错不能回 503（不是确定未生效），回 500。"""
+    """登记或操作已提交之后读平台订单的表示；这时出错不能回 503（不是确定未生效），回 500。"""
     connection = request_connection(request)
     try:
         try:
@@ -300,6 +341,21 @@ def _registered_order(request: Request, tenant_id: str, row_id: str) -> dict[str
         discard_connection(request)
         raise internal_error() from None
     return None if detail is None else order_representation(detail)
+
+
+def _manual_response(request: Request, tenant_id: str, result: ManualResult) -> Response:
+    """200：event_row_id、result、result_code 与平台订单的表示；重放带 Idempotency-Replayed。"""
+    platform_order = None
+    if result.platform_order_row_id is not None:
+        platform_order = _registered_order(request, tenant_id, result.platform_order_row_id)
+    data = {
+        "event_row_id": result.event_row_id,
+        "result": result.result,
+        "result_code": result.result_code,
+        "platform_order": platform_order,
+    }
+    headers = {REPLAYED: "true"} if result.replayed else None
+    return ok(request, data, headers=headers)
 
 
 @router.post(EVENTS_PATH)
@@ -342,19 +398,81 @@ def register_event(
             "registering a platform event failed (request_id=%s)", request.state.request_id
         )
         raise internal_error() from None
-    platform_order = None
-    if result.platform_order_row_id is not None:
-        platform_order = _registered_order(
-            request, principal.tenant_id, result.platform_order_row_id
+    return _manual_response(request, principal.tenant_id, result)
+
+
+# --- 待处理单的操作 ---
+
+
+def _held_operation(
+    request: Request, write: AdminWrite, platform_order_row_id: str, role: str, operation: str
+) -> Response:
+    """⑧ 本租户的平台订单，⑨ process_held_operation；结果与被拒同人工登记。"""
+    principal = write.principal
+    _platform_order(request, principal, platform_order_row_id)
+    path = {PLATFORM_ORDER_ROW_ID: platform_order_row_id, OPERATION: operation}
+    request_hash = request_digest(path, None)
+    try:
+        result = process_held_operation(
+            request.app.state.engine,
+            tenant_id=principal.tenant_id,
+            platform_order_row_id=platform_order_row_id,
+            operation=operation,
+            manual_key=write.idempotency_key,
+            request_hash=request_hash,
+            credential_id=principal.credential_id,
+            actor_ref=principal.account_id,
+            actor_role=role,
+            reservation_ttl_seconds=request.app.state.reservation_ttl_seconds,
         )
-    data = {
-        "event_row_id": result.event_row_id,
-        "result": result.result,
-        "result_code": result.result_code,
-        "platform_order": platform_order,
-    }
-    headers = {REPLAYED: "true"} if result.replayed else None
-    return ok(request, data, headers=headers)
+    except ManualRejected as rejected:
+        if rejected.code == IDEMPOTENCY_CONFLICT:
+            record_admin_event(
+                request, principal, IDEMPOTENCY_CONFLICT_EVENT, {OPERATION: operation}
+            )
+        raise _rejection(rejected) from None
+    except Exception:
+        _log.exception(
+            "a held platform order operation failed (request_id=%s)", request.state.request_id
+        )
+        raise internal_error() from None
+    return _manual_response(request, principal.tenant_id, result)
+
+
+@router.post(f"{PLATFORM_ORDER_PATH}/{RETRY}")
+def retry_platform_order(
+    request: Request,
+    platform_order_row_id: str,
+    write: AdminWriteAccess,
+    _: NoBody,
+    role: StockRole,
+) -> Response:
+    """待处理重试 200；同一提交键同内容再交 200 带 Idempotency-Replayed。"""
+    return _held_operation(request, write, platform_order_row_id, role, RETRY)
+
+
+@router.post(f"{PLATFORM_ORDER_PATH}/{RESUME}")
+def resume_platform_order(
+    request: Request,
+    platform_order_row_id: str,
+    write: AdminWriteAccess,
+    _: NoBody,
+    role: StockRole,
+) -> Response:
+    """映射补上后继续处理 200；重放同上。"""
+    return _held_operation(request, write, platform_order_row_id, role, RESUME)
+
+
+@router.post(f"{PLATFORM_ORDER_PATH}/{CLOSE}")
+def close_platform_order(
+    request: Request,
+    platform_order_row_id: str,
+    write: AdminWriteAccess,
+    _: NoBody,
+    role: StockRole,
+) -> Response:
+    """关闭平台已取消的待处理单 200；重放同上。"""
+    return _held_operation(request, write, platform_order_row_id, role, CLOSE)
 
 
 # --- 查询参数 ---
@@ -419,22 +537,5 @@ def get_platform_order(
     request: Request, platform_order_row_id: str, principal: CurrentAdmin
 ) -> JSONResponse:
     """不存在 404 PLATFORM_ORDER_NOT_FOUND；属于别的租户另记 cross_tenant，对外相同（§8.3）。"""
-    _require_id(platform_order_row_id, PLATFORM_ORDER_ROW_ID)
-    tenant_id = principal.tenant_id
-    detail, owner = _read(
-        request,
-        lambda connection: admin_queries.read_platform_order(
-            connection, tenant_id, platform_order_row_id
-        ),
-    )
-    if detail is not None:
-        return ok(request, order_representation(detail))
-    if owner is not None:
-        raise admin_not_found(
-            request,
-            principal,
-            object_type=PLATFORM_ORDER,
-            object_id=platform_order_row_id,
-            code=PLATFORM_ORDER_NOT_FOUND,
-        )
-    raise _not_found(PLATFORM_ORDER, PLATFORM_ORDER_NOT_FOUND)
+    detail = _platform_order(request, principal, platform_order_row_id)
+    return ok(request, order_representation(detail))
