@@ -15,6 +15,7 @@ from app.api import (
     admin_catalog,
     admin_counts,
     admin_listings,
+    admin_platform_ops,
     admin_platform_orders,
     admin_session,
     admin_stock,
@@ -198,6 +199,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(admin_catalog.router)
         app.include_router(admin_counts.router)
         app.include_router(admin_listings.router)
+        app.include_router(admin_platform_ops.router)
         app.include_router(admin_platform_orders.router)
         app.include_router(admin_stock.router)
 
