@@ -16,6 +16,12 @@ credential_id 是管理员的主体、actor_ref 是账号 ID。判定、响应�
 目录变更记录的列表不照 /v1 的变更流，照后台列表的分页规则（app/services/admin_queries.py）：
 只列本租户的记录，主键 id 倒序（最新在前），游标为 id 的十进制文本；object_id 可选，
 按后台 ID 形状校验、不判前缀，不存在或属于别的租户的对象得空列表。
+
+GET /api/v1/admin/skus 按查询参数分两种模式（ADMIN_FRONTEND 第 9 节 G4）：带 sku_code、
+barcode、ids 任一个时是查找，参数规则与响应同 /v1（after、limit、status 算未知参数 422）；
+三个都不带时是列表，只收 after、limit、status，照后台列表的分页规则：本租户的全部 SKU
+（含没有余额行的、已合并的），sku_id 升序，游标为 sku_id，after 按后台 ID 形状校验；
+status 可选，取 active 或 inactive；每项的表示同 /v1 的 SKU 读接口。
 """
 
 import logging
@@ -37,6 +43,7 @@ from app.api.admin_executor import (
 )
 from app.api.admin_session import AdminPrincipal, require_admin
 from app.api.catalog import (
+    LIST_PARAMETERS,
     PRODUCT_NOT_FOUND,
     PRODUCTS_CREATE,
     PRODUCTS_DEACTIVATE,
@@ -103,13 +110,15 @@ from app.domain.catalog import (
     SKU,
     SKU_DEACTIVATED,
     SKU_REACTIVATED,
+    STATUS,
     InvalidParameter,
     parse_cursor,
     parse_limit,
 )
 from app.domain.requests import CATALOG_ADMIN, Actor
-from app.models.catalog import CatalogChange
+from app.models.catalog import CatalogChange, Sku
 from app.services.admin_queries import is_admin_id
+from app.services.catalog import SkuRecord, read_skus
 from app.services.command_context import CommandContext
 from app.services.idempotency import Execution
 
@@ -123,6 +132,8 @@ CATALOG_CHANGES_PATH = "/api/v1/admin/catalog-changes"
 
 OBJECT_ID = "object_id"
 CHANGE_PARAMETERS = (OBJECT_ID, AFTER, LIMIT)
+SKU_PAGE_PARAMETERS = (AFTER, LIMIT, STATUS)
+SKU_STATUSES = frozenset({ACTIVE, INACTIVE})
 
 _log = logging.getLogger("app.api")
 
@@ -312,12 +323,53 @@ def get_sku(request: Request, sku_id: str, principal: CurrentAdmin) -> JSONRespo
     return ok(request, sku_representation(sku))
 
 
+def _read_sku_page(
+    connection: Connection, tenant_id: str, status: str | None, after: str | None, limit: int
+) -> tuple[list[SkuRecord], str | None]:
+    """本租户的 SKU，按 sku_id 升序、严格大于 after，一页与下一页的游标。
+
+    先取最多 limit+1 个 sku_id，再读这一页的 SKU；两次读在同一个事务里。
+    """
+    statement = select(Sku.sku_id).where(Sku.tenant_id == tenant_id)
+    if status is not None:
+        statement = statement.where(Sku.status == status)
+    if after is not None:
+        statement = statement.where(Sku.sku_id > after)
+    statement = statement.order_by(Sku.sku_id).limit(limit + 1)
+    sku_ids = list(connection.execute(statement).scalars())
+    next_cursor = sku_ids[limit - 1] if len(sku_ids) > limit else None
+    return read_skus(connection, tenant_id, sku_ids[:limit]), next_cursor
+
+
+def _list_sku_page(request: Request, tenant_id: str) -> JSONResponse:
+    values = _parameters(request, SKU_PAGE_PARAMETERS)
+    status, after = values.get(STATUS), values.get(AFTER)
+    if status is not None and status not in SKU_STATUSES:
+        raise _invalid_parameter(STATUS)
+    if after is not None and not is_admin_id(after):
+        raise _invalid_parameter(AFTER)
+    try:
+        limit = parse_limit(values.get(LIMIT))
+    except InvalidParameter as error:
+        raise _invalid_parameter(error.parameter) from None
+    skus, next_cursor = _read(
+        request,
+        lambda connection: _read_sku_page(connection, tenant_id, status, after, limit),
+    )
+    items = [sku_representation(sku) for sku in skus]
+    return ok(request, {"items": items, "next_cursor": next_cursor})
+
+
 @router.get(SKUS_PATH)
 def list_skus(request: Request, principal: CurrentAdmin) -> JSONResponse:
-    """参数与表示同 /v1：sku_code、barcode、ids 恰好一个；按 sku_id 升序、不分页。
-
+    """带 sku_code、barcode、ids 任一个时是查找：参数与表示同 /v1，按 sku_id 升序、不分页；
     查询限在本租户：查不到的、属于别的租户的都不出现，不报错、不记 cross_tenant。
+
+    三个都不带时是列表：本租户的 SKU 按 sku_id 升序分页，有第 limit+1 条时 next_cursor 为
+    这一页最后一条的 sku_id，否则为 null。
     """
+    if not any(name in LIST_PARAMETERS for name in request.query_params):
+        return _list_sku_page(request, principal.tenant_id)
     skus = _read(request, sku_list_query(request, principal.tenant_id))
     return ok(request, sku_list_representation(skus))
 

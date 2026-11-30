@@ -445,7 +445,7 @@ def test_reads_only_see_the_admins_tenant(client, engine, setup, admin):
     response = get(client, admin, SKUS, ids=ids)
     assert data_of(response) == {"skus": [sku]}
     assert events(engine, response) == []
-    assert error_of(get(client, admin, SKUS), 422)["code"] == "INVALID_REQUEST"
+    assert data_of(get(client, admin, SKUS)) == {"items": [sku], "next_cursor": None}
 
     cases = (
         (PRODUCTS, "product", foreign_product, new_id("prd"), "PRODUCT_NOT_FOUND"),
