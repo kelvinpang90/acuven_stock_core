@@ -1,7 +1,8 @@
 """平台订单事件不碰数据库的规则（契约 §5.10，Q-83、Q-98、Q-100）。
 
 引用派生、订单锁名、payload 形状、事件排序、阶段判定、按 SKU 合并订单行、
-派生的命令正文与补拉退避。取锁、开事务、改平台订单与调命令体由平台事件执行器做；
+派生的命令正文、人工“平台没有给 ID”的编号与可能重复，以及补拉退避。
+取锁、开事务、改平台订单与调命令体由平台事件执行器做；
 派生正文用 /v1 请求模型校验也在执行器里做（domain 不 import app/api）。
 """
 
@@ -204,7 +205,8 @@ class StatusPayload:
 class CancelledLine:
     platform_line_id: str
     cancelled_total: int  # 这一行在平台上累计已取消的件数
-    quantity: int | None  # 这一次退款取消的件数，只在带 refund_id 时有
+    # 这一次退款取消的件数，只在带 refund_id 或人工“平台没有给 ID”（manual_no_id）时有
+    quantity: int | None
 
 
 @dataclass(frozen=True)
@@ -326,16 +328,16 @@ def _created_line(item) -> CreatedLine:
     )
 
 
-def _cancelled_line(with_refund: bool):
+def _cancelled_line(with_quantity: bool):
     def parse(item) -> CancelledLine:
         required = [PLATFORM_LINE_ID, CANCELLED_TOTAL]
-        if with_refund:
+        if with_quantity:
             required.append(QUANTITY)
         _object(item, required, (), "line")
         return CancelledLine(
             platform_line_id=_text(item[PLATFORM_LINE_ID], PLATFORM_LINE_ID),
             cancelled_total=_integer(item[CANCELLED_TOTAL], CANCELLED_TOTAL, 0),
-            quantity=_integer(item[QUANTITY], QUANTITY, 1) if with_refund else None,
+            quantity=_integer(item[QUANTITY], QUANTITY, 1) if with_quantity else None,
         )
 
     return parse
@@ -367,8 +369,12 @@ def _optional_text(payload: dict, field: str) -> str | None:
     return _text(payload[field], field)
 
 
-def parse_payload(action: str, payload) -> Payload:
-    """按动作校验收件箱 payload，返回不可变的数据类；不合格或未知动作抛 ValueError。"""
+def parse_payload(action: str, payload, *, manual_no_id: bool = False) -> Payload:
+    """按动作校验收件箱 payload，返回不可变的数据类；不合格或未知动作抛 ValueError。
+
+    manual_no_id 为真（人工登记勾选“平台没有给 ID”）时，cancelled 不带 refund_id 也必须带
+    lines、每行带这次退款取消的 quantity；其余规则与别的动作不变。
+    """
     if action == CREATED:
         _object(payload, (LINES,), (PLATFORM_TIME,), "payload")
         return CreatedPayload(
@@ -381,9 +387,12 @@ def parse_payload(action: str, payload) -> Payload:
     if action == CANCELLED:
         _object(payload, (), (PLATFORM_TIME, REFUND_ID, LINES), "payload")
         refund_id = _optional_text(payload, REFUND_ID)
+        if manual_no_id and refund_id is None and LINES not in payload:
+            raise ValueError(f"payload is missing {LINES!r}")
         lines = None
         if LINES in payload:
-            lines = _lines(payload[LINES], LINES_MAX, _cancelled_line(refund_id is not None))
+            with_quantity = refund_id is not None or manual_no_id
+            lines = _lines(payload[LINES], LINES_MAX, _cancelled_line(with_quantity))
         return CancelledPayload(
             platform_time=_platform_time(payload), refund_id=refund_id, lines=lines
         )
@@ -641,10 +650,11 @@ def refund_restock_body(
 ) -> tuple[dict, dict] | None:
     """refund_restocks.create：件数取平台这次取消的件数，不取 Core 当前的余量。
 
-    payload 须带 refund_id 与 lines（订单级取消由调用方先判、写待处理），否则抛 ValueError。
+    payload 须带 lines、各行带这次的件数（带 refund_id，或人工“平台没有给 ID”；订单级取消由
+    调用方先判、写待处理），否则抛 ValueError。
     """
-    if payload.refund_id is None or payload.lines is None:
-        raise ValueError("refund restock needs refund_id and lines")
+    if payload.lines is None or any(line.quantity is None for line in payload.lines):
+        raise ValueError("refund restock needs lines with this refund's quantities")
     lines = _quantity_lines(
         ((line.platform_line_id, line.quantity) for line in payload.lines), line_refs
     )
@@ -680,6 +690,96 @@ def return_receipt_body(
     if not lines:
         return None
     return {"order_ref": order_ref}, {"return_ref": return_ref, "lines": lines}
+
+
+# ---- 人工登记“平台没有给 ID”（§5.10 引用格式第 3 条、后台的人工操作） ----
+
+POSSIBLE_DUPLICATE_WINDOW = timedelta(hours=24)
+
+# 生成 Core 单据的动作：单据 ID 的键，与判可能重复时按平台行比较的件数键。
+_DOCUMENT_ID_KEYS = {SHIPPED: PACKAGE_ID, CANCELLED: REFUND_ID, RETURN_RECEIVED: RETURN_ID}
+_COUNT_KEYS = {
+    SHIPPED: (QUANTITY,),
+    CANCELLED: (QUANTITY,),
+    RETURN_RECEIVED: (SELLABLE_QUANTITY, UNSELLABLE_QUANTITY),
+}
+
+
+@dataclass(frozen=True)
+class ManualEvent:
+    """已存的一条人工事件；payload 是收件箱里存的 JSON（不经 parse_payload）。"""
+
+    event_row_id: str
+    action: str
+    payload: Mapping
+    received_at: datetime
+    applied: bool  # result 为 applied
+
+
+def manual_document_lines(action: str, payload) -> dict[str, tuple[int, ...]] | None:
+    """“平台没有给 ID”生成单据的人工 payload：platform_line_id → 各件数键的值；
+    别的为 None。
+
+    payload 没带单据 ID 就是当时勾选了没有 ID。cancelled 另要带 lines、各行带 quantity：
+    对 committed 订单登记的退款回库；扣数之前的取消不带 quantity、不生成单据。
+    """
+    keys = _COUNT_KEYS.get(action)
+    if keys is None or not isinstance(payload, Mapping) or _DOCUMENT_ID_KEYS[action] in payload:
+        return None
+    lines = payload.get(LINES)
+    if not isinstance(lines, list):
+        return None
+    counts: dict[str, tuple[int, ...]] = {}
+    for line in lines:
+        if not isinstance(line, Mapping) or any(key not in line for key in keys):
+            return None
+        counts[line[PLATFORM_LINE_ID]] = tuple(line[key] for key in keys)
+    return counts
+
+
+def manual_event_time(event: ManualEvent) -> datetime:
+    """payload 的平台时间，没有时用 received_at。"""
+    if PLATFORM_TIME in event.payload:
+        return parse_platform_time(event.payload[PLATFORM_TIME])
+    return _naive(event.received_at, "received_at")
+
+
+def _manual_document(action: str, event: ManualEvent) -> bool:
+    """同一动作、已生效、“平台没有给 ID”生成了单据的人工事件。"""
+    return (
+        event.applied
+        and event.action == action
+        and manual_document_lines(event.action, event.payload) is not None
+    )
+
+
+def manual_document_number(action: str, events: Iterable[ManualEvent]) -> int:
+    """这个订单下一张没有 ID 的同种单据的 n：已生成这种单据的人工事件数加一。"""
+    return 1 + sum(1 for event in events if _manual_document(action, event))
+
+
+def possible_duplicates(
+    action: str,
+    lines: Mapping[str, tuple[int, ...]],
+    platform_time: datetime,
+    events: Iterable[ManualEvent],
+) -> list[ManualEvent]:
+    """可能与这次登记重复的已有人工事件，按 event_row_id 升序。
+
+    同一动作、已生效、没带单据 ID，平台行与各行件数完全相同（lines 为 manual_document_lines
+    的形状），且平台时间相差不超过 24 小时。
+    """
+    platform_time = _naive(platform_time, PLATFORM_TIME)
+    lines = dict(lines)
+    found = []
+    for event in events:
+        if not _manual_document(action, event):
+            continue
+        if manual_document_lines(event.action, event.payload) != lines:
+            continue
+        if abs(manual_event_time(event) - platform_time) <= POSSIBLE_DUPLICATE_WINDOW:
+            found.append(event)
+    return sorted(found, key=lambda event: event.event_row_id)
 
 
 # ---- 补拉退避 ----

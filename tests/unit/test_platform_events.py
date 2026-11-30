@@ -25,6 +25,7 @@ from app.domain.platform_events import (
     CoreLine,
     CreatedLine,
     CreatedPayload,
+    ManualEvent,
     Outcome,
     ReturnLine,
     ReturnReceivedPayload,
@@ -35,11 +36,15 @@ from app.domain.platform_events import (
     classify,
     dispatch_body,
     document_ref,
+    manual_document_lines,
+    manual_document_number,
     manual_document_ref,
+    manual_event_time,
     order_lock_name,
     order_ref,
     parse_payload,
     payment_ref,
+    possible_duplicates,
     pull_backoff,
     refund_restock_body,
     reservation_body,
@@ -418,6 +423,38 @@ class CancelledPayloadTest(unittest.TestCase):
     def test_100_lines(self):
         lines = [{"platform_line_id": str(i), "cancelled_total": 1} for i in range(100)]
         self.assertEqual(len(parse_payload(CANCELLED, {"lines": lines}).lines), 100)
+
+    def test_manual_no_id_takes_quantity_without_refund(self):
+        payload = {"lines": [{"platform_line_id": "1", "cancelled_total": 3, "quantity": 1}]}
+        self.assertEqual(
+            parse_payload(CANCELLED, payload, manual_no_id=True),
+            CancelledPayload(None, None, (CancelledLine("1", 3, 1),)),
+        )
+        # 自动来源照旧：不带 refund_id 不收 quantity。
+        with self.assertRaises(ValueError):
+            parse_payload(CANCELLED, payload)
+
+    def test_manual_no_id_needs_lines_with_quantity(self):
+        line = {"platform_line_id": "1", "cancelled_total": 1}
+        cases = {
+            "no lines": {},
+            "line without quantity": {"lines": [line]},
+            "quantity 0": {"lines": [{**line, "quantity": 0}]},
+        }
+        for name, payload in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                parse_payload(CANCELLED, payload, manual_no_id=True)
+
+    def test_manual_no_id_keeps_the_other_rules(self):
+        self.assertEqual(
+            parse_payload(CANCELLED, {"refund_id": "RF1"}, manual_no_id=True),
+            CancelledPayload(None, "RF1", None),
+        )
+        package = {"lines": [{"platform_line_id": "1", "quantity": 1}]}
+        self.assertEqual(
+            parse_payload(SHIPPED, package, manual_no_id=True),
+            ShippedPayload(None, None, (ShippedLine("1", 1),)),
+        )
 
 
 class ShippedPayloadTest(unittest.TestCase):
@@ -834,6 +871,109 @@ class BodyTest(unittest.TestCase):
         self.assertIsNone(refund_restock_body(ORDER_REF, "ref", zero_refund, LINE_REFS))
         zero_return = ReturnReceivedPayload(None, "RT1", (ReturnLine("p1", 0, 0),))
         self.assertIsNone(return_receipt_body(ORDER_REF, "ref", zero_return, LINE_REFS))
+
+
+def manual_shipped(event_row_id, *pairs, platform_time="2026-11-21T10:00:00Z", **values):
+    """已存的“没有 ID”人工交运：各项为 (platform_line_id, 件数)；
+    values 改 ManualEvent 的字段。
+    """
+    lines = [{"platform_line_id": line_id, "quantity": quantity} for line_id, quantity in pairs]
+    payload = {"lines": lines}
+    if platform_time is not None:
+        payload["platform_time"] = platform_time
+    fields = {
+        "event_row_id": event_row_id,
+        "action": SHIPPED,
+        "payload": payload,
+        "received_at": at(0),
+        "applied": True,
+    }
+    return ManualEvent(**{**fields, **values})
+
+
+class ManualDocumentTest(unittest.TestCase):
+    TIME = datetime(2026, 11, 21, 10, 0)
+    LINES = {"p1": (2,), "p2": (1,)}
+
+    def duplicates(self, *events, lines=None, platform_time=None, action=SHIPPED):
+        return possible_duplicates(action, lines or self.LINES, platform_time or self.TIME, events)
+
+    def test_lines_of_a_payload_without_document_id(self):
+        shipped_payload = {"lines": [{"platform_line_id": "p1", "quantity": 2}]}
+        self.assertEqual(manual_document_lines(SHIPPED, shipped_payload), {"p1": (2,)})
+        with_id = {**shipped_payload, "package_id": "PKG1"}
+        self.assertIsNone(manual_document_lines(SHIPPED, with_id))
+        returned = {"platform_line_id": "p1", "sellable_quantity": 1, "unsellable_quantity": 0}
+        self.assertEqual(
+            manual_document_lines(RETURN_RECEIVED, {"lines": [returned]}), {"p1": (1, 0)}
+        )
+        refund = {"lines": [{"platform_line_id": "p1", "cancelled_total": 1, "quantity": 1}]}
+        self.assertEqual(manual_document_lines(CANCELLED, refund), {"p1": (1,)})
+        # 扣数之前的取消不带 quantity，不生成单据。
+        before_payment = {"lines": [{"platform_line_id": "p1", "cancelled_total": 1}]}
+        self.assertIsNone(manual_document_lines(CANCELLED, before_payment))
+        self.assertIsNone(manual_document_lines(CANCELLED, {}))
+        self.assertIsNone(manual_document_lines(READY_TO_SHIP, {}))
+
+    def test_document_number_counts_applied_documents_without_id(self):
+        self.assertEqual(manual_document_number(SHIPPED, []), 1)
+        events = [
+            manual_shipped("pev_1", ("p1", 1)),
+            manual_shipped("pev_2", ("p1", 2)),
+            manual_shipped("pev_3", ("p1", 1), applied=False),
+            manual_shipped("pev_4", ("p1", 1), action=RETURN_RECEIVED),
+        ]
+        with_id = manual_shipped("pev_5", ("p1", 1))
+        with_id.payload["package_id"] = "PKG1"
+        self.assertEqual(manual_document_number(SHIPPED, [*events, with_id]), 3)
+
+    def test_same_lines_within_24_hours_is_a_duplicate(self):
+        later = manual_shipped("pev_b", ("p2", 1), ("p1", 2))
+        earlier = manual_shipped("pev_a", ("p1", 2), ("p2", 1))
+        self.assertEqual(self.duplicates(later, earlier), [earlier, later])
+
+    def test_exactly_24_hours_apart_is_a_duplicate(self):
+        event = manual_shipped("pev_a", ("p1", 2), ("p2", 1))
+        for platform_time in (self.TIME + timedelta(hours=24), self.TIME - timedelta(hours=24)):
+            with self.subTest(platform_time=platform_time):
+                self.assertEqual(self.duplicates(event, platform_time=platform_time), [event])
+
+    def test_not_duplicates(self):
+        cases = {
+            "other quantity": manual_shipped("pev_a", ("p1", 3), ("p2", 1)),
+            "other line": manual_shipped("pev_a", ("p1", 2), ("p3", 1)),
+            "fewer lines": manual_shipped("pev_a", ("p1", 2)),
+            "other action": manual_shipped("pev_a", ("p1", 2), ("p2", 1), action=RETURN_RECEIVED),
+            "not applied": manual_shipped("pev_a", ("p1", 2), ("p2", 1), applied=False),
+            "more than 24 hours": manual_shipped(
+                "pev_a", ("p1", 2), ("p2", 1), platform_time="2026-11-22T10:00:00.000001Z"
+            ),
+        }
+        for name, event in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.duplicates(event), [])
+        with_id = manual_shipped("pev_a", ("p1", 2), ("p2", 1))
+        with_id.payload["package_id"] = "PKG1"
+        self.assertEqual(self.duplicates(with_id), [])
+
+    def test_received_at_stands_in_for_a_missing_platform_time(self):
+        event = manual_shipped("pev_a", ("p1", 2), ("p2", 1), platform_time=None)
+        self.assertEqual(manual_event_time(event), at(0))
+        day_later = at(0) + timedelta(hours=24)
+        self.assertEqual(self.duplicates(event, platform_time=day_later), [event])
+        late = at(0) + timedelta(hours=24, microseconds=1)
+        self.assertEqual(self.duplicates(event, platform_time=late), [])
+
+    def test_refund_restock_body_without_refund_id(self):
+        payload = parse_payload(
+            CANCELLED,
+            {"lines": [{"platform_line_id": "p2", "cancelled_total": 1, "quantity": 1}]},
+            manual_no_id=True,
+        )
+        ref = manual_document_ref(ORDER_REF, REFUND, 1)
+        _, body = refund_restock_body(ORDER_REF, ref, payload, LINE_REFS)
+        self.assertEqual(body, {"refund_ref": ref, "lines": [{"line_ref": "L2", "quantity": 1}]})
+        self.assertTrue(ref.endswith(":r:m1"))
 
 
 class PullBackoffTest(unittest.TestCase):
