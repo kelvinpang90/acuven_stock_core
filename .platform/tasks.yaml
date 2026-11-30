@@ -5644,7 +5644,7 @@ tasks:
     creates_pull_request: true
   - id: CORE-TASK-156
     title: 后台加 SKU 分页列表接口，按 sku_id 升序
-    purpose: 按 docs/ADMIN_FRONTEND.md 第 9 节 G4：目录页要列出全部 SKU，包括还没有余额行的。在 CORE-TASK-101 的后台目录模块上补 GET /api/v1/admin/skus?after=&limit=&status=，按 sku_id 升序，分页、游标与 limit 的规则照 CORE-TASK-100 定的后台列表规则，只读、只要求登录、只列管理员租户的 SKU；status 可选，取值同 SKU 状态，不合格 422；每项的表示同 /v1 的 SKU 读接口。 明确不做：前端；改 /v1 的接口；改已登记任务的行为。
+    purpose: 按 docs/ADMIN_FRONTEND.md 第 9 节 G4：目录页要列出全部 SKU，包括还没有余额行的。在 CORE-TASK-101 的后台目录模块上补 GET /api/v1/admin/skus?after=&limit=&status=，按 sku_id 升序，分页、游标与 limit 的规则照 CORE-TASK-100 定的后台列表规则，只读、只要求登录、只列管理员租户的 SKU；status 可选，取值同 SKU 状态，不合格 422；每项的表示同 /v1 的 SKU 读接口。同一路径按查询参数分两种模式：带 sku_code、barcode、ids 任一个时是 CORE-TASK-101 的查找，参数规则与响应不变，after、limit、status 在这里仍算未知参数 422；三个都不带时是列表，只收 after、limit、status，别的参数 422，响应为 items 与 next_cursor。 明确不做：前端；改 /v1 的接口；除了不带查找参数的请求改按列表的参数规则判（其中合格的由 422 改为列表）之外，不改已登记任务的行为。
     status: ready
     depends_on:
     - CORE-TASK-101
@@ -5652,10 +5652,11 @@ tasks:
     - 只改 allowed_change_paths；接口测试写在 tests/integration/test_admin_sku_list_api.py，用后台开关为真的生产应用、真实登录，数据在 finally 里清理
     - 列表按 sku_id 升序，包含没有余额行的 SKU；limit 为 2 时翻页正确，恰好 limit 条时 next_cursor 为 null；after 或 status 不合格 422
     - 只列管理员租户的 SKU，别的租户的 SKU 不出现；后台开关为假的生产应用上该路径是 404
-    - 已有的 /v1 目录接口与后台目录接口的集成测试一字不改、照常通过
+    - 带 sku_code、barcode 或 ids 的查找照旧，与 after、limit、status 混带时 422；已有的 /v1 目录接口的集成测试一字不改、照常通过；后台目录接口的集成测试只把不带参数时断言 422 的那一行改成断言列表，其余一字不改、照常通过
     - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
     allowed_change_paths:
     - app/api/admin_catalog.py
+    - tests/integration/test_admin_catalog_api.py
     - tests/integration/test_admin_sku_list_api.py
     allowed_commands:
     - tests.unit
@@ -5665,7 +5666,7 @@ tasks:
     creates_pull_request: true
   - id: CORE-TASK-157
     title: 后台加按池列出未完成盘点单的接口
-    purpose: 按 docs/ADMIN_FRONTEND.md 第 9 节 G8：盘点页丢了 count_id 后找不回未完成的盘点单。在 CORE-TASK-104 的后台盘点模块上补 GET /api/v1/admin/counts?pool_id=&status=，pool_id 必填、按 backoffice 入口判本租户（别的租户的池 404，同 CORE-TASK-104），status 可选；只读、只要求登录，分页、游标与排序照 CORE-TASK-100 定的后台列表规则；每项的表示同 /v1 盘点单的查看接口。 明确不做：前端；改 /v1 的盘点接口；改 CORE-TASK-104 已定的行为。
+    purpose: 按 docs/ADMIN_FRONTEND.md 第 9 节 G8：盘点页丢了 count_id 后找不回未完成的盘点单。在 CORE-TASK-104 的后台盘点模块上补 GET /api/v1/admin/counts?pool_id=&status=，pool_id 必填、按 backoffice 入口判本租户（别的租户的池 404，同 CORE-TASK-104），status 可选；只读、只要求登录，分页、游标与 limit 照 CORE-TASK-100 定的后台列表规则，按 count_id 倒序（最新在前）、游标为 count_id，并把这一条补进后台列表规则的排序键清单；每项的表示同 /v1 盘点单的查看接口。同一路径按查询参数分两种模式：带 count_ref 时是 CORE-TASK-104 的按引用查，参数规则与响应不变，status、after、limit 在这里仍算未知参数 422；不带 count_ref 时是列表，只收 pool_id、status、after、limit，别的参数 422，响应为 items 与 next_cursor。 明确不做：前端；改 /v1 的盘点接口；除了不带 count_ref 的请求改按列表的参数规则判（其中只带 pool_id 的由 422 改为列表）之外，不改 CORE-TASK-104 已定的行为。
     status: ready
     depends_on:
     - CORE-TASK-104
@@ -5673,11 +5674,12 @@ tasks:
     - 只改 allowed_change_paths；接口测试写在 tests/integration/test_admin_count_list_api.py，用后台开关为真的生产应用、真实登录，数据用 platform_fixtures 建、finally 里 purge_tenant
     - 按池列出盘点单，status 过滤正确，缺 pool_id 或 status 不合格 422；limit 为 2 时翻页正确，恰好 limit 条时 next_cursor 为 null
     - 别的租户的池 404 且与不存在的池只差 request_id；后台开关为假的生产应用上该路径是 404
-    - CORE-TASK-104 与 /v1 盘点的集成测试一字不改、照常通过
+    - 带 count_ref 的按引用查照旧，与 status、after、limit 混带时 422；/v1 盘点的集成测试一字不改、照常通过；CORE-TASK-104 的集成测试只删去 test_the_ref_list_needs_the_pool_id 循环里只带 pool_id、断言缺 count_ref 的那一组参数，函数本身与其余一字不改、照常通过
     - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
     allowed_change_paths:
     - app/api/admin_counts.py
     - app/services/admin_queries.py
+    - tests/integration/test_admin_counts_api.py
     - tests/integration/test_admin_count_list_api.py
     allowed_commands:
     - tests.unit
