@@ -1,6 +1,7 @@
 # Acuven Stock Core V1 契约
 
-> 版本：0.25｜2026-11-26｜状态：**Kelvin 已批准**（2026-11-26，PR #198）——第 14 节第 175 条：接管点不丢的订单改按“这个订单最早一条自动来源事件的平台时间”判，自动期间的待处理重试、继续处理、关闭与退货验收不再让它人工期里的事件被丢（§5.10 引用格式第 2 条）。下面 0.25 改动的条文都标“（0.25）”。
+> 版本：0.26｜2026-11-30｜状态：**草案，待 Kelvin 批准**——第 14 节第 176 条：定平台订单改正事件的形状（§5.10 第 6 步、“改正事件”；Q-104）：后台对已确认之后被拒的交运、取消、退货验收提交一条改正后的同一动作，收件箱加 `corrects_event_row_id` 一列。下面 0.26 改动的条文都标“（0.26）”，批准之前不登记依赖它的任务。
+> 0.25：**Kelvin 已批准**（2026-11-26，PR #198）——第 14 节第 175 条：接管点不丢的订单改按“这个订单最早一条自动来源事件的平台时间”判，自动期间的待处理重试、继续处理、关闭与退货验收不再让它人工期里的事件被丢（§5.10 引用格式第 2 条）。下面 0.25 改动的条文都标“（0.25）”。
 > 0.24：**Kelvin 已批准**（2026-11-24，PR #197）——第 14 节第 174 条：人工模式的“待生效”改判法：平台卖出时，`manual_confirmed_quota` 跟着卖家后台的显示量一起减（§3.1、§3.2）。下面 0.24 改动的条文都标“（0.24）”。
 > 0.23：**Kelvin 已批准**（2026-11-24；内容先在登记第 4 组的 PR #193 上认可，写法在 PR #194 确认）——第 14 节第 169–173 条：把登记 CORE-TASK-110～127 时补的五条规则写回设计：OAuth `state` 由主密钥现算、接管点的取法、接管点不丢的订单、从人工切到自动时先切模式再补拉与对账、补拉游标与写收件箱不在同一事务。下面 0.23 改动的条文都标“（0.23）”。
 > 0.22：**Kelvin 已批准**（2026-11-23；Q-81～Q-102 全部按推荐）——第 14 节第 104–168 条：**深度融合**，Acuven Inventory 不作为模块并入，而是让 Core 自己多出平台渠道能力（`acuven_hub/DECISIONS.md` C-21）。
@@ -1296,7 +1297,7 @@ Core 不读网店数据库，也不保存对账结果。账面与流水、订单
   - `cancelled`：在 Core 扣数之前整单取消完了，件数已从 `pending` 减掉。
 - `platform_order_lines`：平台订单行。列有 `tenant_id`、`platform_order_row_id`、`platform_line_id`、`sku_id`（第一次处理时按生效的平台商品定下，找不到为空，§2.9）、`quantity`（平台下单的件数）、`cancelled_qty`（扣数之前被取消的件数，默认 0，检查 `cancelled_qty <= quantity`）、`quota_taken`、`quota_returned`（§3.1，默认 0，检查 `quota_returned <= quota_taken <= quantity`）、`line_ref`（Core 订单行引用，见下）、`known_discrepancy` 与说明（§3.2）。`(platform_order_row_id, platform_line_id)` 唯一。
   一行的**剩余件数**是 `quantity − cancelled_qty`。Core 要求一个订单里同一个 SKU 只占一行（§5.6），所以进入待发货时把剩余件数大于 0 的平台订单行按 `sku_id` 合并，再按合并后的顺序编 `L1`、`L2`…；之后的交运、取消、退货都按这份对照拆到 Core 的行。已确认后的取消、交运、退货的件数记在 Core 的订单行累计量上（§5.1），不再记 `cancelled_qty`。
-- `platform_events`：收件箱，一个事件一行。列有 `event_row_id`（主键，前缀 `pev_`）、`tenant_id`、`channel_id`、`platform_order_id`、`platform_line_id`（订单级的动作为空串）、`action`、`event_key`（平台事件 ID；平台给不出时用平台记录的状态时间的 UTC 文本；后台登记的用这次提交的幂等键）、`source`（`webhook` / `pull` / `manual`）、`payload`（JSON，只有行、件数、包裹 ID、退款 ID、退货 ID、可售与不可售件数、平台时间这些改账要用的字段，不含顾客资料）、`manual_key` 与 `request_hash`（只有 `manual` 有：提交的幂等键与正文摘要）、`received_at`、`applied_at`（处理了才有）、`result`（`applied`、`ignored`、`held`、`attention`）、`credential_id`（登记它的操作主体：自动来源为平台事件的系统主体，人工登记为管理员，§10 第 4 条）。
+- `platform_events`：收件箱，一个事件一行。列有 `event_row_id`（主键，前缀 `pev_`）、`tenant_id`、`channel_id`、`platform_order_id`、`platform_line_id`（订单级的动作为空串）、`action`、`event_key`（平台事件 ID；平台给不出时用平台记录的状态时间的 UTC 文本；后台登记的用这次提交的幂等键）、`source`（`webhook` / `pull` / `manual`）、`payload`（JSON，只有行、件数、包裹 ID、退款 ID、退货 ID、可售与不可售件数、平台时间这些改账要用的字段，不含顾客资料）、`manual_key` 与 `request_hash`（只有 `manual` 有：提交的幂等键与正文摘要）、`received_at`、`applied_at`（处理了才有）、`result`（`applied`、`ignored`、`held`、`attention`）、`credential_id`（登记它的操作主体：自动来源为平台事件的系统主体，人工登记为管理员，§10 第 4 条）；（0.26）`corrects_event_row_id`（只有改正事件有：它改正的那个事件，同租户的收件箱行；唯一，一个事件最多被改正一次，见下面“改正事件”）。
   **去重键** `(tenant_id, channel_id, platform_order_id, platform_line_id, action, event_key)` 唯一（原 Inventory 设计 5.2）；另有 `(tenant_id, credential_id, manual_key)` 唯一（MySQL 唯一索引允许多个 `NULL`，自动来源不受影响），挡住同一个后台提交键换了内容再交。
   自动来源写入收件箱用单独的短事务 `INSERT … ON DUPLICATE KEY UPDATE event_row_id = event_row_id`（不用 `INSERT IGNORE`，§4.1 的理由），重复送达就什么也不改。后台登记的写法见下面“后台的人工操作”。
 - 收件箱与平台订单永久保留（与流水同库同备份；它们是“这笔账为什么变了”的来源）。
@@ -1350,7 +1351,7 @@ Core 不读网店数据库，也不保存对账结果。账面与流水、订单
 6. **Core 的命令以业务拒绝结束**：`ROLLBACK TO SAVEPOINT` 撤销命令的全部写入，再执行命令登记的“被拒也要保留的写入”（§7.1；本节用到的命令里没有，留着通用）；之后按订单所处的阶段：
    - **扣数之前**（`ready_to_ship` 被拒，例如预留 409 `INSUFFICIENT_STOCK`、`SKU_INACTIVE`、`SKU_SELLING_PAUSED`、`SKU_NOT_FOUND`、`SKU_MERGED`、`POOL_NOT_LIVE`）：订单设为 `held`、写明原因与错误码，件数留在 `pending`，`result` 记 `held`。不走故障补交（§5.5）。后台在补货或解除停用之后“重试”，或平台取消后照 §3.1 结束。
    - **已确认之后**（交运、已确认后的取消、退货验收被拒，例如 409 `QUANTITY_EXCEEDS_OUTSTANDING`、`STATE_CONFLICT`、`BUSINESS_REF_CONFLICT`，见 §5.8）：阶段**不变**，`pending` 本来就是 0、也不动；只写 `attention` 与 `attention_code`，`result` 记 `attention`，发严重告警。
-     后台的处理：对照卖家后台查明原因；平台数据有误、改正后可以再报的，管理员用“重试”提交一条改正后的人工事件（新的提交键）；实物与账已经对不上的，照 [PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 第 6.2 节第 4 条用库存命令对回实物、在这一行记“已知差异”；都处理完，管理员“清除待处理标记”（清空 `attention`，`platform_ops_log` 记 `attention_cleared`，§3.2）。
+     后台的处理：对照卖家后台查明原因；平台数据有误、改正后可以再报的，管理员提交一条改正事件（新的提交键；（0.26）形状见下面“改正事件”）；实物与账已经对不上的，照 [PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 第 6.2 节第 4 条用库存命令对回实物、在这一行记“已知差异”；都处理完，管理员“清除待处理标记”（清空 `attention`，`platform_ops_log` 记 `attention_cleared`，§3.2）。
    - `IDEMPOTENCY_CONFLICT` 不会出现（这条路不用幂等记录）；`BUSINESS_REF_CONFLICT`、`ORDER_REFERENCE_CONFLICT`、`RESERVATION_MISMATCH` 说明引用派生或状态记录有缺陷，照上面按阶段处理，另在告警里标为缺陷。
 7. 写收件箱行的 `applied_at` 与 `result`，提交；最后写本次登记的安全事件（§7.2）。这个订单这一轮的事件都处理完之后，在同一连接上 `RELEASE_ALL_LOCKS()`、把隔离级别复原（§7.1 执行顺序第 5 步、§5.6），出错就作废这个连接。
 8. **出错**：数据库错误或程序异常时整笔回滚，收件箱行仍是未处理，这个订单这一轮停下，下一轮再处理；不会留下一半。同一个事件连续处理失败超过 15 分钟告警。
@@ -1370,6 +1371,24 @@ Core 不读网店数据库，也不保存对账结果。账面与流水、订单
   | 勾选了“平台没有给 ID”，而这个订单已有同一动作、同一平台行、同样件数的 `m<n>` 单据，且平台时间相差在 24 小时内 | 409 `POSSIBLE_DUPLICATE`，`details` 列出那张单据 | 什么也没写；管理员核对后带 `confirm_possible_duplicate: true` 再交（新的提交键） |
   | 重新解析 SKU 两次都与预建时不同、或命令两次要求整个重做 | 503 `UNAVAILABLE` | 什么也没写，同键重试 |
   | 数据库错误、程序异常 | 500 `INTERNAL_ERROR` | 整笔回滚，结果确定未生效（与收件箱行一起），同键重试 |
+
+**改正事件**（0.26，第 6 步“已确认之后”；Q-104）
+- **是什么**：已确认之后的一个事件（`shipped`、`committed` 时的 `cancelled`、`return_received`）`result` 为 `attention`，原因是平台数据有误或不全（件数不对、缺包裹 ID 或退款 ID、取消不带行、行对不上 Core 行等），管理员对照卖家后台改好之后，交一条**同一动作、改正后的 payload** 的人工事件，指明它改正的是哪一个事件。它照常调对应的 Core 命令；改正不了的（实物与账已对不上、动作本身就错了）不用它，照第 6 步用库存命令对回实物、记已知差异。
+- **接口**：`POST /api/v1/admin/platform-orders/{platform_order_row_id}/corrections`，正文 `{"corrects_event_row_id", "payload", "no_platform_id", "confirm_possible_duplicate"}`（后两项可选，默认假）；角色与人工登记相同（§10 第 3 条），检查顺序同 §8.6 第 2 条。请求摘要的路径参数为 `{"platform_order_row_id", "operation": "correct"}`，正文为请求正文。
+- **收件箱行**：`source` 为 `manual`，`action` 取被改正事件的动作（不能换动作），`payload` 为这次提交的，`platform_line_id` 为空串，`event_key` 与 `manual_key` 为这次的提交键，`corrects_event_row_id` 为被改正的事件。payload 照这个动作的格式校验，且必须带单据 ID：`shipped` 带 `package_id`，`cancelled` 带 `refund_id` 与各行的件数，`return_received` 带 `return_id`；缺了 422 `INVALID_REQUEST`。只有连接为人工模式时可以勾选“平台没有给 ID”，规则与人工登记相同（`m<n>` 的编号、`POSSIBLE_DUPLICATE`，上面引用格式与情形表）；自动模式下勾选 422（理由同人工登记：`m<n>` 会与之后带平台 ID 的自动事件重复扣数）。
+- **前提**（取订单锁、按提交键去重之后，在锁下判；不满足的什么也不写）：
+  | 情形 | 回答 |
+  | --- | --- |
+  | 平台订单不存在或属于别的租户 | 404 `PLATFORM_ORDER_NOT_FOUND`（取锁之前判，同待处理重试） |
+  | 订单不是 `committed` | 409 `STATE_CONFLICT`，`details` 为 `{"reason": "not_committed", "stage"}` |
+  | 订单的 `attention` 为空（已清除待处理标记，之后的差异只能用库存命令对回） | 409 `STATE_CONFLICT`，`details` 为 `{"reason": "attention_cleared"}` |
+  | 被改正的事件不属于这个订单、`result` 不是 `attention`、或动作不是上面三种 | 409 `STATE_CONFLICT`，`details` 为 `{"reason": "not_correctable", "event_row_id"}` |
+  | 被改正的事件已有改正事件 | 409 `STATE_CONFLICT`，`details` 为 `{"reason": "already_corrected", "corrected_by"}`（改正事件本身被 Core 拒绝时，再改正就指向那条改正事件，所以一串改正总能接下去） |
+  | 这个订单有别的未处理事件 | 409 `STATE_CONFLICT`，`details` 为 `{"reason": "events_pending"}`（同人工登记） |
+  不受 `auto_events_exist` 限制（引用格式第 3 条）。其余照“后台的人工操作”：同一事务里写收件箱行并照第 3–7 步处理，情形表里的 503、500 照旧。
+- **处理**：与同一动作的其他事件相同（第 4–6 步、“每个动作调哪个命令体”），业务引用照引用格式由 payload 的单据 ID 派生。原事件被拒时命令已回滚到保存点，没有占用那个引用，所以改正事件用同一个包裹、退款、退货 ID 也能生效；Core 按引用认出已经生效过（例如两个来源各报了一次错的数据、都被拒，第一条已被改正）就记 `ignored`。结果照样是 `applied`、`ignored`、`attention`，与收件箱行一起提交；被拒时照第 6 步写这个事件的 `result_code`，订单的 `attention` 仍只记第一个原因。**改正事件不清除订单的 `attention`**：订单上可能还有别的待处理事件，都处理完之后由管理员“清除待处理标记”（第 6 步）。
+- **被改正过的数据从另一个来源再到**：作业处理自动来源的已确认后事件时，若这个订单有一个已被改正的事件，与它动作相同，payload 去掉 `platform_time` 之后完全相同、且**带单据 ID**，就记 `ignored`、不调 Core。否则补拉送来的同一份错数据（去重键与 webhook 的不同）会因引用已被改正事件占用、正文不同而报 `BUSINESS_REF_CONFLICT`，被当作缺陷告警。不带单据 ID 的不这样认（分不出是不是另一个包裹），照常进待处理，由管理员再看。
+- 改正事件的平台时间取 payload 的 `platform_time`，没有时用 `received_at`；排序、接管点（引用格式第 2 条）与别的人工事件相同。
 
 **命令体共用**（Q-84）
 - 现状：每个 `/v1` 写接口 = HTTP 的检查（§8.1 第 1–9 步）＋幂等执行器（第 10 步：命名锁、目录写锁、余额行预建、开事务前的关单、隔离级别、事务、幂等记录、释放锁、写安全事件）＋**命令体**。命令体已经是“在给定连接、已开的事务里运行”的函数：自己不开、不提交、不回滚事务。
@@ -2049,7 +2068,7 @@ V1 先把三类“不会让任何请求报错、没人看就发现不了”的�
      以后要分操作员与管理员时，加一张账号的角色表、按它断言，角色表本身不用改。
    - **后台发起的库存管理命令**（期初、池切 live、收货、盘点、不可售与报损、更正）：池取正文的 `pool_id`，来源入口是这个池的 `backoffice` 入口（§3、§6.2 第 6 条）；判定与写入同 `/v1` 的对应命令。
    - **后台对平台订单的操作**都写成收件箱里的一条事件（`source` 为 `manual`，去重键里的 `event_key` 用这次提交的幂等键），走 §5.10 的平台事件执行器，操作主体与 `actor_ref` 是这个管理员：
-     人工登记（人工模式下登记平台订单的新订单、待发货、取消、交运，[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md)）；待处理重试（`held` 的单补货或解除停用之后，再做一次 `ready_to_ship`）；映射补上之后继续处理（给找不到平台商品的行定下 SKU，从 `created` 起补做）；退货验收（`return_received`，可售与不可售件数）；关闭平台已取消的待处理单（`held` 单，`cancelled`）。
+     人工登记（人工模式下登记平台订单的新订单、待发货、取消、交运，[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md)）；待处理重试（`held` 的单补货或解除停用之后，再做一次 `ready_to_ship`）；映射补上之后继续处理（给找不到平台商品的行定下 SKU，从 `created` 起补做）；退货验收（`return_received`，可售与不可售件数）；关闭平台已取消的待处理单（`held` 单，`cancelled`）；（0.26）改正事件（已确认之后被拒的交运、取消、退货验收，改好 payload 再交一次同一动作，§5.10“改正事件”）。
      这样人工与自动走同一条管线、同一套去重（原 Inventory 设计 7.2）。写入收件箱与处理在同一个事务里，取不到订单锁时什么也不写；同键同内容原样返回、换内容 409（§5.10“后台的人工操作”）。
    - **后台的运营操作**（§3.2）：设上与解除“自动写平台暂停”、解除读回待核对、记人工核对、确认人工配额已生效、记已知差异、清除已确认单的待处理标记、确认告警、记“继续销售或手动停售”的决定、手动发起对账、授权与断开平台连接、切换模式。都走后台执行器、写 `platform_ops_log`，角色见 §10 第 3 条的角色表。
    - **V1 后台的页面**（覆盖原 Inventory 设计第 10 节的页面；目录与库存的运维操作也在这里）：
@@ -2200,7 +2219,7 @@ Core 健康检查返回的环境标记（`demo` / `production`）必须与网店
    | 全部读接口 | 不要求 |
    | （0.22）平台商品的挂上、改挂、解除（§2.9） | `catalog_admin` |
    | （0.22）改配额与安全库存（§3.1）；平台连接的授权与断开（[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md)） | `stock_admin` |
-   | （0.22）后台对平台订单的操作：人工登记、待处理重试、映射补上后继续处理、退货验收、关闭平台已取消的待处理单（`held` 单）（§8.6 第 2 条） | `stock_operator`、`stock_admin` |
+   | （0.22）后台对平台订单的操作：人工登记、待处理重试、映射补上后继续处理、退货验收、关闭平台已取消的待处理单（`held` 单）、（0.26）改正事件（§8.6 第 2 条） | `stock_operator`、`stock_admin` |
    | （0.22）平台事件处理自动发出的订单命令（§5.10） | 不要求（不带操作者） |
    | （0.22）平台运营：设上与解除“自动写平台暂停”、解除读回待核对、确认人工配额已生效、手动发起对账、切换平台连接的模式（§3.2；逾期时不能从人工切到自动） | `stock_admin` |
    | （0.22）平台运营：记人工核对、记已知差异、清除已确认单的待处理标记（`attention`）、确认告警、记“继续销售或手动停售”的决定（§3.2） | `stock_operator`、`stock_admin` |
@@ -3033,3 +3052,16 @@ Kelvin 2026-11-23 定：改成两个运维凭据（本项目记为 Q-80）。
 
 不改：表结构、收件箱的取值、`platform_ops_log`、角色表、错误码表、任何 `/v1` 接口。
 对调用方的影响：没有（Demo 实例没有平台入口）。
+
+### 0.26（2026-11-30 起草，待 Kelvin 批准）
+
+来源：0.22 的 §5.10 第 6 步只说“管理员提交一条改正后的人工事件”，没定它的形状；CORE-TASK-089、105 都把它留下，`docs/TODO.md` 记为待登记、注明先定形状。本稿是 Kelvin 2026-11-30 批准的工作日计划里的一项。
+
+| # | 发现 | 类型 | 处理 | 改了哪里 |
+| --- | --- | --- | --- | --- |
+| 176 | 已确认之后的交运、取消、退货验收被拒、写了 `attention` 之后，平台数据有误、可以改好再报的，第 6 步要管理员“提交一条改正后的人工事件”，但没定：用哪个接口、动作能不能换、payload 怎么校验、怎么知道它改正的是哪个事件、能不能重复改正、要不要清除标记，也没定被改正过的错数据从另一个来源再到时怎么办 | 未决定 | 后台新接口按平台订单提交，正文指明被改正的事件与改正后的 payload；动作取被改正事件的、不能换；payload 必须带单据 ID（人工模式下才可勾选“平台没有给 ID”）；收件箱加 `corrects_event_row_id` 一列、唯一，一个事件最多改正一次，改正被拒时改正那条改正事件；前提是订单 `committed`、`attention` 未清除、被改正的事件 `result` 为 `attention`、没有别的未处理事件；照常处理、不清除 `attention`；作业遇到与已被改正事件同动作、同内容（去掉平台时间）、带单据 ID 的自动事件记 `ignored`（Q-104） | §5.10 存放的 `platform_events`、第 6 步、新增“改正事件”；§8.6 第 2 条；§10 第 3 条角色表 |
+
+改表结构：`platform_events` 加可空列 `corrects_event_row_id` 与它的唯一索引（向前兼容的扩展；MySQL 唯一索引允许多个 `NULL`），由一条新迁移加。
+不改：`platform_orders` 与订单行、收件箱的取值（`action`、`source`、`result`）、`platform_ops_log`、错误码表（只用已有的 `STATE_CONFLICT`、`INVALID_REQUEST`、`POSSIBLE_DUPLICATE`、`PLATFORM_ORDER_NOT_FOUND`）、任何 `/v1` 接口。
+对调用方的影响：没有（Demo 实例没有平台入口）。
+批准之后登记的任务（按拆分规则，待登记）：迁移加列与唯一索引；平台事件执行器加改正事件与“被改正过的数据再到记 `ignored`”（服务层，依赖 CORE-TASK-105）；后台的改正接口（依赖 CORE-TASK-106）；后台前端平台订单页加“改正”（随 CORE-TASK-141 或另登）。
