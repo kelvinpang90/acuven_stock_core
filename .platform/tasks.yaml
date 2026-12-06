@@ -5667,7 +5667,7 @@ tasks:
   - id: CORE-TASK-157
     title: 后台加按池列出未完成盘点单的接口
     purpose: 按 docs/ADMIN_FRONTEND.md 第 9 节 G8：盘点页丢了 count_id 后找不回未完成的盘点单。在 CORE-TASK-104 的后台盘点模块上补 GET /api/v1/admin/counts?pool_id=&status=，pool_id 必填、按 backoffice 入口判本租户（别的租户的池 404，同 CORE-TASK-104），status 可选；只读、只要求登录，分页、游标与 limit 照 CORE-TASK-100 定的后台列表规则，按 count_id 倒序（最新在前）、游标为 count_id，并把这一条补进后台列表规则的排序键清单；每项的表示同 /v1 盘点单的查看接口。同一路径按查询参数分两种模式：带 count_ref 时是 CORE-TASK-104 的按引用查，参数规则与响应不变，status、after、limit 在这里仍算未知参数 422；不带 count_ref 时是列表，只收 pool_id、status、after、limit，别的参数 422，响应为 items 与 next_cursor。 明确不做：前端；改 /v1 的盘点接口；除了不带 count_ref 的请求改按列表的参数规则判（其中只带 pool_id 的由 422 改为列表）之外，不改 CORE-TASK-104 已定的行为。
-    status: ready
+    status: done
     depends_on:
     - CORE-TASK-104
     acceptance_criteria:
