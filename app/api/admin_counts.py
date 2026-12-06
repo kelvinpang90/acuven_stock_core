@@ -17,10 +17,17 @@ undrained_sku_ids）：有涉及所提交 SKU 的未处理事件 409 INBOX_NOT_D
 为这些 SKU 升序；什么也不写、不保存幂等记录。这只是提醒，不在盘点事务里锁收件箱（§8.3）。
 
 读接口只要求已登录的管理员、不要求角色：
-  盘点单的查看按盘点单所属的池判 backoffice_entry；按 count_ref 的列表另要必填的 pool_id
-  （后台没有凭据入口），按这个池的后台入口找；
+  盘点单的查看按盘点单所属的池判 backoffice_entry；
   余额、流水与池按 backoffice_entry 判池属于本租户；流水的 SKU 不在本租户 404 SKU_NOT_FOUND；
   不变量自查查管理员的租户，不收查询参数，响应同 /v1。
+
+GET /api/v1/admin/counts 按查询参数分两种模式（ADMIN_FRONTEND 第 9 节 G8）：
+  带 count_ref 时是按引用查：参数规则同 /v1，另要必填的 pool_id（后台没有凭据入口），
+  按这个池的后台入口找，counts 为 0 或 1 个（status、after、limit 算未知参数 422）；
+  不带 count_ref 时是列表：只收 pool_id（必填）、status、after、limit，池按 backoffice_entry 判；
+  照后台列表的分页规则（app/services/admin_queries.py），count_id 倒序（最新在前），
+  游标为 count_id，after 按后台 ID 形状校验；status 可选，取 open、confirmed 或 cancelled；
+  每项的表示同 /v1 盘点单的查看接口。参数的 422 先于判池。
 """
 
 import logging
@@ -57,7 +64,7 @@ from app.api.counts import (
     counts_by_ref,
     submission_balance_rows,
 )
-from app.api.errors import ApiError, ok
+from app.api.errors import ApiError, invalid_request, ok
 from app.api.requests import discard_connection, no_body, request_connection, unavailable
 from app.api.stock_queries import (
     POOL_ID,
@@ -69,10 +76,11 @@ from app.api.stock_queries import (
     pool_lookup,
     pool_representation,
 )
+from app.domain.catalog import AFTER, LIMIT, STATUS, InvalidParameter, parse_limit
 from app.domain.requests import STOCK_ADMIN, STOCK_OPERATOR
 from app.services import admin_queries, catalog, counts, invariants
 from app.services.command_context import CommandContext
-from app.services.counts import COUNT, COUNT_NOT_FOUND
+from app.services.counts import CANCELLED, CONFIRMED, COUNT, COUNT_NOT_FOUND, OPEN
 from app.services.stock import SKU, SKU_NOT_FOUND, format_timestamp
 
 INBOX_NOT_DRAINED = "INBOX_NOT_DRAINED"
@@ -86,6 +94,8 @@ POOL_PATH = ADMIN + "/pools/{pool_id}"
 INVARIANTS_PATH = ADMIN + "/ops/invariants"
 
 OPERATOR_OR_ADMIN = frozenset({STOCK_OPERATOR, STOCK_ADMIN})
+COUNT_PAGE_PARAMETERS = (STATUS, AFTER, LIMIT)
+COUNT_STATUSES = frozenset({OPEN, CONFIRMED, CANCELLED})
 
 _log = logging.getLogger("app.api")
 
@@ -271,9 +281,43 @@ def get_count(request: Request, count_id: str, principal: CurrentAdmin) -> JSONR
     return ok(request, found)
 
 
+def _invalid_parameter(parameter: str) -> ApiError:
+    return invalid_request(f"invalid {parameter} parameter", {"parameter": parameter})
+
+
+def _list_count_page(request: Request, principal: AdminPrincipal) -> JSONResponse:
+    values = _parameters(request, (POOL_ID,), COUNT_PAGE_PARAMETERS)
+    pool_id, status, after = values[POOL_ID], values.get(STATUS), values.get(AFTER)
+    if status is not None and status not in COUNT_STATUSES:
+        raise _invalid_parameter(STATUS)
+    if after is not None and not admin_queries.is_admin_id(after):
+        raise _invalid_parameter(AFTER)
+    try:
+        limit = parse_limit(values.get(LIMIT))
+    except InvalidParameter as error:
+        raise _invalid_parameter(error.parameter) from None
+    backoffice_entry(request, principal, pool_id)
+    tenant_id = principal.tenant_id
+    page = _read(
+        request,
+        lambda connection: admin_queries.read_counts(
+            connection, tenant_id, pool_id, status, after, limit
+        ),
+    )
+    items = [counts.count_representation(record.count, record.lines) for record in page.items]
+    return ok(request, {"items": items, "next_cursor": page.next_cursor})
+
+
 @router.get(COUNTS_PATH)
 def list_counts(request: Request, principal: CurrentAdmin) -> JSONResponse:
-    """按这个池的后台入口与 count_ref 查，counts 为 0 或 1 个；参数规则同 /v1，另要 pool_id。"""
+    """带 count_ref 时按这个池的后台入口与 count_ref 查，counts 为 0 或 1 个；参数规则同 /v1，
+    另要 pool_id。
+
+    不带 count_ref 时是列表：这个池的盘点单按 count_id 倒序分页；有第 limit+1 条时
+    next_cursor 为这一页最后一条的 count_id，否则为 null。
+    """
+    if COUNT_REF not in request.query_params:
+        return _list_count_page(request, principal)
     values = count_ref_parameters(request, POOL_ID)
     channel_id = backoffice_entry(request, principal, values[POOL_ID])
     lookup = counts_by_ref(principal.tenant_id, channel_id, values[COUNT_REF])

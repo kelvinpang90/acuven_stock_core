@@ -18,11 +18,12 @@ next_cursor 的原样文本，即上一页最后一条的排序键，按列表�
   平台商品：listing_id 升序，游标为 listing_id；
   平台订单：platform_order_row_id 倒序（最新在前），游标为 platform_order_row_id；
   人工核对：checked_until 倒序、再按 manual_check_id 倒序，游标为 checked_until 的
-  RFC 3339 微秒 Z 文本加竖线再加 manual_check_id。
+  RFC 3339 微秒 Z 文本加竖线再加 manual_check_id；
+  盘点单：count_id 倒序（最新在前），游标为 count_id。
 
 read_* 都按租户过滤（read_channel_entry 与各“所属租户”的查询除外：它们判跨租户），
 不管事务的结束：调用方在自己的连接上读完再结束事务；都是普通读，不加锁。
-池列表、库存总览、平台订单详情与人工核对列表
+池列表、库存总览、平台订单详情、人工核对列表与盘点单列表
 在一个 REPEATABLE READ、READ ONLY 的读快照里读完
 （同 /v1 订单库存查询），
 调用时连接上没有打开的事务。池属于本租户与后台入口由调用方先判（backoffice_entry）。
@@ -40,7 +41,14 @@ from app.domain.catalog import ACTIVE
 from app.domain.channels import PLATFORM
 from app.domain.platform_events import LINES, PLATFORM_ITEM_ID, PLATFORM_MODEL_ID
 from app.models.catalog import Sku
-from app.models.inventory import QUANTITIES, SalesChannel, StockBalance, StockPool
+from app.models.inventory import (
+    QUANTITIES,
+    SalesChannel,
+    StockBalance,
+    StockCount,
+    StockCountLine,
+    StockPool,
+)
 from app.models.platform import (
     DEFAULT_SAFETY_STOCK,
     AllocationChange,
@@ -53,6 +61,7 @@ from app.models.platform import (
 )
 from app.models.platform_ops import ManualCheck, PlatformConnection
 from app.services.allocations import is_valid_id
+from app.services.counts import CountLineRecord, CountRecord
 from app.services.listings import ListingRecord, listing_owner, read_listing
 from app.services.manual_checks import (
     MANUAL_CHECK_COLUMNS,
@@ -698,6 +707,61 @@ def read_manual_checks(
     records = [manual_check_record(row) for row in connection.execute(statement).mappings()]
     overdue = _manual_check_overdue(connection, tenant_id, channel_id)
     return ManualCheckList(_page(records, limit, manual_check_cursor), overdue)
+
+
+# --- 盘点单 ---
+
+
+@dataclass(frozen=True)
+class AdminCountRecord:
+    count: CountRecord
+    lines: tuple[CountLineRecord, ...]  # 按 sku_id 升序
+
+
+_COUNT_COLUMNS = _columns(StockCount, CountRecord)
+_COUNT_LINE_COLUMNS = _columns(StockCountLine, CountLineRecord)
+
+
+def read_counts(
+    connection: Connection,
+    tenant_id: str,
+    pool_id: str,
+    status: str | None,
+    after: str | None,
+    limit: int,
+) -> Page[AdminCountRecord]:
+    """这个池的盘点单连同各自的盘点行，按 count_id 倒序（最新在前）、严格小于 after；
+    status 为 None 时不按它筛。在一个读快照里读完。
+
+    池属于本租户由调用方先判；after 是已校验过形状的 count_id，没带为 None。
+    """
+    _begin_snapshot(connection)
+    statement = select(*_COUNT_COLUMNS).where(
+        StockCount.tenant_id == tenant_id, StockCount.pool_id == pool_id
+    )
+    if status is not None:
+        statement = statement.where(StockCount.status == status)
+    if after is not None:
+        statement = statement.where(StockCount.count_id < after)
+    statement = statement.order_by(StockCount.count_id.desc()).limit(limit + 1)
+    records = [CountRecord(**row) for row in connection.execute(statement).mappings()]
+    page = _page(records, limit, lambda record: record.count_id)
+    lines: dict[str, list[CountLineRecord]] = {}
+    if page.items:
+        rows = connection.execute(
+            select(StockCountLine.count_id, *_COUNT_LINE_COLUMNS)
+            .where(
+                StockCountLine.tenant_id == tenant_id,
+                StockCountLine.count_id.in_([count.count_id for count in page.items]),
+            )
+            .order_by(StockCountLine.count_id, StockCountLine.sku_id)
+        ).mappings()
+        for row in rows:
+            values = dict(row)
+            count_id = values.pop("count_id")
+            lines.setdefault(count_id, []).append(CountLineRecord(**values))
+    items = [AdminCountRecord(count, tuple(lines.get(count.count_id, ()))) for count in page.items]
+    return Page(items, page.next_cursor)
 
 
 # --- 盘点前的收件箱检查 ---
