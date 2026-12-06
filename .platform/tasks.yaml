@@ -5687,3 +5687,98 @@ tasks:
     - format.check
     creates_branch: true
     creates_pull_request: true
+  - id: CORE-TASK-158
+    title: 收件箱加改正事件指向原事件的一列，一个事件最多被改正一次，只有人工行能带
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.26 的 5.10 存放里 platform_events 一行与“改正事件”（第 14 节第 176 条、docs/OPEN_QUESTIONS.md 的 Q-104）的表结构部分。只加列与约束，不写读写它的服务。 迁移 alembic/versions/20261207_0020_platform_event_corrections.py（revision 0020，down_revision 0019，即 CORE-TASK-110 的迁移），模型改 app/models/platform.py 的 PlatformEvent（该模块已在 app/models/__init__.py 与 alembic/env.py 里 import，不用改那两处）。列类型、命名约定与复合外键写法同 CORE-TASK-093。 platform_events 加列 corrects_event_row_id（与 event_row_id 同类型，可空、默认空）：改正事件指向它改正的那个收件箱行。约束：一，唯一约束 (tenant_id, event_row_id)，供下面的复合外键引用（event_row_id 本来就是主键，加它不挡任何现有数据）；二，唯一约束 (tenant_id, corrects_event_row_id)，一个事件最多被改正一次（MySQL 唯一索引允许多个 NULL，别的行不受影响）；三，复合外键 (tenant_id, corrects_event_row_id) 到 platform_events (tenant_id, event_row_id)，照契约 10 第 1 条的租户约定，指向的只能是同租户的收件箱行；四，检查约束：corrects_event_row_id 为空或 source 为 manual（自动来源不会是改正事件，补的）；五，检查约束：corrects_event_row_id 不等于 event_row_id（补的）。约定名超过 MySQL 64 个字符的显式命名，约束名互不为子串（测试按子串认约束，同 CORE-TASK-093）。被指向的行须属于同一订单、动作相同、result 为 attention，这几条跨行，写不成 CHECK，由服务判（CORE-TASK-160）。 downgrade 反向：先删外键，再删两条唯一约束、两条检查约束与这一列。 明确不做：改正事件的规则、服务与接口（CORE-TASK-159、160、161）；改 purge_tenant（它关掉外键检查再删，自引用外键不挡）。
+    status: ready
+    depends_on:
+    - CORE-TASK-110
+    acceptance_criteria:
+    - 新增 alembic/versions/20261207_0020_platform_event_corrections.py（down_revision 0019）与 tests/integration/test_platform_event_corrections_schema.py，只改 allowed_change_paths 里的其余文件；upgrade 后 alembic check 无差异；降到 0019 再升回 head 照常（production 测试库，finally 里升回 head）
+    - test_platform_event_corrections_schema 对每条新约束各插入一行违反的数据，被预期的那条拒绝：两行人工行指向同一个事件、指向不存在的事件行、指向别的租户的事件行、自动来源的行带这一列、指向自己；人工行指向同租户的另一个收件箱行能写入；只用 db 夹具（事务回滚）
+    - 已有的 platform_events 行在升级后这一列为空，新插入的行不给时为空
+    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+    - alembic/versions/20261207_0020_platform_event_corrections.py
+    - app/models/platform.py
+    - tests/integration/test_platform_event_corrections_schema.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-159
+    title: 改正事件的规则写成纯函数：能否改正的判定，与再到的同一份数据是否已被改正
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”（第 14 节第 176 条、Q-104）的规则部分。加在 app/domain/platform_events.py（纯模块，不 import 别的），单元测试写在新文件 tests/unit/test_platform_event_corrections.py。 一，常量：CORRECTABLE_ACTIONS 为 shipped、cancelled、return_received；改正事件前提的 details.reason：NOT_COMMITTED 为 not_committed、ATTENTION_CLEARED 为 attention_cleared、NOT_CORRECTABLE 为 not_correctable、ALREADY_CORRECTED 为 already_corrected（events_pending 要查库，由服务沿用已有的判法，不在这里）。 二，correction_conflict(*, stage, attention, target_found, target_action, target_result, corrected_by) 按契约“改正事件”前提表的先后，返回第一个不满足的 reason，都满足为 None：stage 不是 committed 为 not_committed；attention 为空为 attention_cleared；target_found 为假（被改正的事件不存在或不属于这个订单）、target_result 不是 attention、或 target_action 不在 CORRECTABLE_ACTIONS 为 not_correctable；corrected_by 非空（已有改正事件指向它）为 already_corrected。stage 不在 STAGES 抛 ValueError。target_found 为假时 target_action 与 target_result 为空，不看它们。 三，repeats_corrected(action, payload, corrected) 判自动来源再到的已确认后事件是不是被改正过的同一份数据：payload 与 corrected 的每一项都是收件箱存的 JSON 对象（Mapping，不经 parse_payload：被改正的事件可能是人工“平台没有给 ID”的行，按自动的规则解析不了）；action 在 CORRECTABLE_ACTIONS、payload 带这个动作的单据 ID（shipped 的 package_id、cancelled 的 refund_id、return_received 的 return_id，键在且值不为 null），且 corrected 里有一项在两边都去掉 platform_time 键之后与它相等（字典相等：行的顺序、件数、单据 ID 都要相同）时为真；别的动作、不带单据 ID 的为假（契约：不带单据 ID 的分不出是不是另一个包裹，照常进待处理）。 明确不做：查库、写收件箱、调 Core 命令（CORE-TASK-160）；改 parse_payload 与已有的函数。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+    - 只改 app/domain/platform_events.py 并新增 tests/unit/test_platform_event_corrections.py；测试用 ast 读 app/domain/platform_events.py 的 import，只有标准库里不做 I/O 的模块
+    - correction_conflict：五种情形各一条用例（含都满足为 None）；几种同时不满足时按 not_committed、attention_cleared、not_correctable、already_corrected 的先后报第一个；target_result 为 applied、ignored、held，target_action 为 created、ready_to_ship 各判为 not_correctable；未知 stage 抛 ValueError
+    - repeats_corrected：带包裹 ID 的交运与被改正的那份只差 platform_time 时为真；件数、行的顺序或包裹 ID 不同为假；不带单据 ID 为假（即使与被改正的那份完全相同）；被改正的那份是人工“平台没有给 ID”的取消时为假；退款取消与退货验收各一条为真的用例；created、ready_to_ship 为假；corrected 为空为假
+    - 已有的 tests/unit/test_platform_events.py 一字不改、照常通过
+    - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+    allowed_change_paths:
+    - app/domain/platform_events.py
+    - tests/unit/test_platform_event_corrections.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-160
+    title: 平台事件执行器加改正事件，自动来源再到被改正过的同一份数据时记为忽略
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”与第 6 步“已确认之后”（第 14 节第 176 条、Q-104）的服务层。改 app/services/platform_events.py，集成测试写在新文件 tests/integration/test_platform_events_correction.py。 一，新函数 process_correction(engine, *, tenant_id, platform_order_row_id, corrects_event_row_id, payload, manual_key, request_hash, credential_id, actor_ref, actor_role, no_platform_id, confirm_possible_duplicate, reservation_ttl_seconds)，返回 ManualResult；参数类型不对（两个勾选项不是布尔、字符串参数为空等）是调用方的缺陷，抛 ValueError；被拒抛 ManualRejected，什么也没写；数据库错误与程序异常整笔回滚后原样抛出。先后：1. 照 CORE-TASK-107 的 process_held_operation 第 1、2 步：在没有打开事务的连接上普通读平台订单行，不存在或属于别的租户 404 PLATFORM_ORDER_NOT_FOUND（取锁之前判），读完结束事务，再用它的入口与平台订单号取订单锁，取不到 503 UNAVAILABLE。2. 锁下按提交键去重（同 105 的 _replay：同摘要 replayed、不再处理，不同 409 IDEMPOTENCY_CONFLICT）。3. 锁下普通读订单的 stage 与 attention、被改正的事件（按 tenant_id 与 event_row_id 读，再看它的 channel_id 与 platform_order_id 是不是这个订单）与指向它的改正行，用 CORE-TASK-159 的 correction_conflict 判，有 reason 时 409 STATE_CONFLICT，details 为 {"reason"} 再加：not_committed 带 stage，not_correctable 带 event_row_id（请求里的 corrects_event_row_id），already_corrected 带 corrected_by（指向它的那个改正事件的 event_row_id）；之后这个订单有任何未处理事件 409 events_pending（不豁免 blocked，同人工登记）。不判 auto_events_exist（契约 5.10 引用格式第 3 条）。4. 动作取被改正事件的；payload 用 parse_payload(动作, payload, manual_no_id=no_platform_id 且动作为 cancelled) 校验，不合格 422 INVALID_REQUEST、details 为 {"field": "payload"}（接口层不知道动作，payload 的格式只能在这里判，补的）；cancelled 不带 lines 422、field 为 lines（契约：取消要带各行的件数）；单据 ID 与“平台没有给 ID”照 105 的 _check_document_id 按 committed 判（缺单据 ID 422、field 为那个键；勾选时又带了 ID 422；勾选而连接不是人工模式 422、field 为 no_platform_id）；勾选且没确认时照 105 判可能重复 409 POSSIBLE_DUPLICATE。这一步在第 3 步之后：先判状态，再判内容（补的）。5. 之后照 process_manual_event 的第 7、8 步（共用 _run_manual：预建、开事务写收件箱行、撞唯一约束时重读、重新解析与重做最多一次、再不成 503）：收件箱行 source 为 manual，action 为被改正事件的动作，payload 为这次提交的，platform_line_id 为空串，event_key 与 manual_key 为提交键，corrects_event_row_id 为被改正的事件（给共用的写收件箱行的部分加这个可选字段，人工登记与待处理单的三种操作不传、照旧为空）。处理走 _decide，与同一动作的人工事件相同：执行身份为 credential_id、操作者为 actor_ref 与 actor_role，no_platform_id 照传（m 加数字的编号照 105 在订单锁下数，改正事件也算这个订单的人工事件）；结果照 CORE-TASK-089 记 applied、ignored 或 attention。改正事件不清除订单的 attention 与 attention_code；改正事件也被拒时照 089 写这一行的 result_code、订单上的仍只记第一个原因。 二，被改正过的数据从另一个来源再到：_decide 在 committed 订单上处理 source 为 webhook 或 pull 的 shipped、cancelled、return_received 时，调 _apply_after_commit 之前，在订单锁与已开的事务里读这个订单同一动作、已被改正（有收件箱行的 corrects_event_row_id 指向它）的事件存的 payload，与这一行存的 payload 一起交给 CORE-TASK-159 的 repeats_corrected；为真时这一行记 ignored、result_code 为空，不调 Core、不改订单与订单行。manual 行不做这一判（后台的提交按提交键与前提判，补的）。 明确不做：接口（CORE-TASK-161）；清除已确认单的待处理标记与记已知差异（CORE-TASK-153）；前端。
+    status: ready
+    depends_on:
+    - CORE-TASK-158
+    - CORE-TASK-159
+    acceptance_criteria:
+    - 只改 allowed_change_paths；集成测试写在 tests/integration/test_platform_events_correction.py，数据用 platform_fixtures 建、每个测试用自己的租户并在 finally 里 purge_tenant；为造出已清除待处理标记的订单，测试可以直接把 platform_orders 的 attention 与 attention_code 改为空
+    - 自动交运缺包裹 ID 记 attention 后，带包裹 ID 的改正事件 applied、Core 有对应的发货单与流水，收件箱行 source 为 manual、corrects_event_row_id 指向原事件，订单的 attention 与 attention_code 不变；交运件数超过未发件数被 Core 拒绝后，用同一个包裹 ID、改对件数的改正事件 applied；同样的做法对退款取消与退货验收各一条
+    - 改正事件被 Core 拒绝时这一行记 attention，再改正指向这条改正事件能生效；再指向原事件 409 already_corrected、details 的 corrected_by 为第一条改正事件；订单已有 webhook 事件时照样可以改正
+    - 前提：unpaid 的订单 409 not_committed、details 带 stage；attention 已清空 409 attention_cleared；被改正的事件 result 为 applied、属于别的订单、是 created 或不存在各 409 not_correctable；订单有未处理的 webhook 事件 409 events_pending；几种都写一条断言什么也没写
+    - 内容：payload 不合格 422 field 为 payload；交运缺包裹 ID 422 field 为 package_id；cancelled 不带 lines 422 field 为 lines；自动模式下勾选平台没有给 ID 422 field 为 no_platform_id；人工模式下勾选时生成 m 加数字的引用，与已有没 ID 的同一动作件数相同、时间相近时 409 POSSIBLE_DUPLICATE，确认后照常处理
+    - 再到：被改正的 webhook 交运，同一份数据换了 event_key 与平台时间经 pull 再到时记 ignored、Core 的流水与订单不变；不带包裹 ID 的同一份数据再到照常记 attention；件数不同的照常处理
+    - 同一提交键同内容再交 replayed、不再处理，换内容 409 IDEMPOTENCY_CONFLICT；另一个连接持有订单锁时 503、什么也不写；人工登记、待处理单三种操作与 process_order 的已有集成测试照常通过
+    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+    - app/services/platform_events.py
+    - tests/integration/test_platform_events_correction.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-161
+    title: 后台的平台订单改正事件接口，订单详情的每个事件带上它改正的是哪一个
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”的接口、8.6 第 2 条与 10 第 3 条角色表（第 14 节第 176 条、Q-104）的接口层。 一，POST /api/v1/admin/platform-orders/{platform_order_row_id}/corrections，加在 CORE-TASK-106 建的 app/api/admin_platform_orders.py（已在 app/main.py 按开关挂上，本任务不改 main）。请求体 {"corrects_event_row_id", "payload", "no_platform_id", "confirm_possible_duplicate"}，后两项可省略、默认假；corrects_event_row_id 的形状照 is_admin_id 判，payload 须为 JSON 对象，两个勾选项须为布尔，有不认识的键或形状不对 422（与人工登记的请求体同一套规则；payload 的内容由服务按动作判）。检查顺序与响应同 CORE-TASK-106 的人工登记与 CORE-TASK-108 的三种操作：require_admin_csrf → Idempotency-Key → 角色 stock_operator 与 stock_admin、断言 stock_admin → 本租户的平台订单（行 ID 格式不对 422；别的租户的或不存在的 404 PLATFORM_ORDER_NOT_FOUND，两种只差 request_id，前者经 CORE-TASK-099 的 admin_not_found 记 cross_tenant）；request_hash 用 request_digest，路径参数为 {"platform_order_row_id", "operation": "correct"}、正文为原始请求体；不写幂等记录；同键重放带 Idempotency-Replayed；IDEMPOTENCY_CONFLICT 记 idempotency_conflict 安全事件（operation 为 correct）。调 CORE-TASK-160 的 process_correction，credential_id 为管理员的主体、actor_ref 为账号 ID、actor_role 为断言的角色、提交键作 manual_key；ManualRejected 照 106 的 _rejection 原样返回状态、错误码与 details。成功 200 的 data 同 106（event_row_id、result、result_code、platform_order）。 二，平台订单详情（GET 与写接口响应里的 platform_order）的每个事件加 corrects_event_row_id（不是改正事件为 null），加在事件表示的最后一个键：app/services/admin_queries.py 的 PlatformEventRecord 与读事件的查询加这一列，接口的事件表示照加；后台页面据此把改正事件与原事件连起来、标“已改正”。 明确不做：服务层（CORE-TASK-160）；清除待处理标记与记已知差异；前端。
+    status: ready
+    depends_on:
+    - CORE-TASK-160
+    acceptance_criteria:
+    - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_platform_order_corrections_api.py，用后台开关为真的生产应用、真实登录，数据用 platform_fixtures 建、finally 里 purge_tenant；tests/integration/test_admin_platform_orders_api.py 只在 EVENT_KEYS 末尾加 corrects_event_row_id，别的一字不改、照常通过
+    - 自动交运缺包裹 ID 记 attention 后经接口改正 200，data 的 result 为 applied，platform_order 的事件里改正事件的 corrects_event_row_id 为原事件、别的事件为 null；流水上的操作主体为管理员、actor_ref 为账号 ID、actor_role 为 stock_admin
+    - 同键同内容重放 200 带 Idempotency-Replayed、不再处理；对不同订单用同一提交键 409 IDEMPOTENCY_CONFLICT 并多一条安全事件
+    - 没有会话 401、CSRF 不符 403、缺提交键 400、行 ID 格式不对 422、请求体有不认识的键或 corrects_event_row_id 形状不对 422、别的租户的平台订单 404（多一条 cross_tenant），都不写收件箱
+    - CORE-TASK-160 的被拒情形经接口各挑一条得到同样的状态、错误码与 details：409 already_corrected、409 not_committed、422 payload 不合格、409 POSSIBLE_DUPLICATE
+    - 后台开关为假的生产应用上这个路径是 404
+    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+    - app/api/admin_platform_orders.py
+    - app/services/admin_queries.py
+    - tests/integration/test_admin_platform_orders_api.py
+    - tests/integration/test_admin_platform_order_corrections_api.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
