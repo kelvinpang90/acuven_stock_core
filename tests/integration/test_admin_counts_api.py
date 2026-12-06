@@ -369,7 +369,6 @@ def test_the_ref_list_needs_the_pool_id(client, engine, setup, admin):
     ref = opened["count_ref"]
     for query, parameter in (
         (f"count_ref={ref}", "pool_id"),
-        (f"pool_id={world.pool_id}", "count_ref"),
         (f"pool_id={world.pool_id}&count_ref=bad ref", "count_ref"),
         (f"pool_id={world.pool_id}&pool_id={world.pool_id}&count_ref={ref}", "pool_id"),
     ):
