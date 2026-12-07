@@ -5782,3 +5782,53 @@ tasks:
     - format.check
     creates_branch: true
     creates_pull_request: true
+  - id: CORE-TASK-162
+    title: 后台加从平台读规格列表的接口，每个规格带上它在这个入口挂着的平台商品
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 第 9 节 G7、契约 docs/CONTRACT_V1.md 的 8.6 第 2 条平台商品页（从平台拉规格列表逐行确认）与 docs/PLATFORM_CHANNELS.md 第 9、10 节（适配器的读规格列表动作、只在事务外调用、出站脱敏）；CORE-TASK-102 写明这一项留给第 4 组，第 4 组没有登记。本任务只读，不改任何数据。 一，GET /api/v1/admin/connections/{channel_id}/models，加在 CORE-TASK-116 建的 app/api/admin_connections.py（已在 app/main.py 按开关挂上，本任务不改 main）。只要求登录（CORE-TASK-099 的读依赖）；不收查询参数，带了 422。下面各项按先后只报第一个，都在调平台之前判、什么也不写：channel_id 格式按 is_admin_id，不合格 422；入口不存在 404 NOT_FOUND，属于别的租户经 admin_not_found 记 cross_tenant 后同样 404；不是 platform 入口 422 INVALID_REQUEST（这四项同 CORE-TASK-116 断开接口的预检，inactive 的 platform 入口也可以读）；连接的 status 不是 active 时 409 STATE_CONFLICT（details 为 {"reason": "connection_not_active", "status"}，status 为连接当前的值）；capabilities 的 read_models 不是 available 时 409 STATE_CONFLICT（{"reason": "capability_unavailable"}）；主密钥未配置 503 UNAVAILABLE（{"reason": "token_key_missing"}）；没有这个平台的适配器 503 UNAVAILABLE（{"reason": "adapter_missing"}）；access 令牌解不开 409 STATE_CONFLICT（{"reason": "token_unreadable"}）。读连接行（status、capabilities、access 密文、platform、platform_shop_id）的查询加在 app/services/admin_queries.py。 二，调平台：服务函数加在 app/services/platform_connections.py，收适配器、主密钥、tenant_id、channel_id、platform_shop_id 与 access 密文，用 CORE-TASK-111 的 decrypt_token（kind 为 access）解出令牌，再调 adapter.list_models(ShopAuth(platform_shop_id, 令牌))，返回 PlatformModel 列表；它不碰数据库，解不开与平台的异常原样往外抛，由接口转成响应。调平台之前先结束读事务（照本模块读接口读完回滚的写法），调平台时本请求的连接上没有打开的事务（设计第 10 节）。平台的异常：AuthRevoked 与 AuthFailed 得 409 STATE_CONFLICT（{"reason": "platform_auth_failed"}）；RateLimited 得 503 UNAVAILABLE（{"reason": "platform_rate_limited", "retry_after_seconds"}）；Unknown 得 503 UNAVAILABLE（{"reason": "platform_unknown"}）；Rejected 与其余 PlatformError 得 503 UNAVAILABLE（{"reason": "platform_rejected", "platform_code"}，platform_code 为平台错误码、没有为 null）。进程日志只经 CORE-TASK-112 的 describe_error 记一行。本接口不改连接状态、不写 platform_ops_log、不记告警（补的：读接口不写；授权失效由刷新令牌与补拉作业发现并改状态，CORE-TASK-115、118）。 三，成功 200，data 为 channel_id、platform 与 items，不分页（V1 的 SKU 少于 100 个，适配器一次给全）。拿到平台的列表之后，再用本请求的连接普通读这个入口的全部平台商品（不论 active 与否，查询加在 app/services/admin_queries.py），按 platform_item_id 与 platform_model_id 这一对对上（sku_listings 上这一对在一个入口里唯一）。items 按 platform_item_id、再按 platform_model_id 升序（按字符的码点比）；平台给的同一对 ID 重复时只留第一条；每项为 platform_item_id、platform_model_id、name（适配器给的原样）与 listing：这个入口上同一对 ID 的平台商品，表示同 CORE-TASK-084（解除过的 status 为 inactive），没有为 null。页面据此逐行确认：没挂的行带着这两个 ID 去挂上。 明确不做：前端；把平台的规格存进库；列出 Core 里有而平台上没有的平台商品；真实适配器；改连接状态与告警。
+    status: ready
+    depends_on:
+    - CORE-TASK-116
+    - CORE-TASK-155
+    - CORE-TASK-102
+    acceptance_criteria:
+    - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_connection_models_api.py，用后台开关为真的生产应用、真实登录与模拟适配器，数据用 platform_fixtures 建（连接为 active、令牌用主密钥加密）、finally 里 purge_tenant
+    - 成功一条，模拟平台上三个规格：一个挂着、一个解除过、一个没挂，items 按两个 ID 升序，listing 依次为 active 的表示、inactive 的表示与 null；别的入口上同一对 ID 的平台商品不算；测试里包一层适配器记下收到的 ShopAuth，店铺 ID 是这个入口的、令牌是解回的原文；带查询参数 422
+    - 调平台之前的拒绝各一条，状态码、错误码与 details 如 purpose 所写，且适配器都没有被调用：未登录 401、channel_id 格式不对、入口不存在、别的租户（多一条 cross_tenant）、backoffice 入口、连接为 not_connected 与 auth_failed、read_models 不是 available、主密钥未配置、没有适配器、access 密文被改过
+    - 平台的五种失败各一条（AuthRevoked、AuthFailed、RateLimited、Unknown、Rejected），状态码与 details 如 purpose 所写；每种之后连接行、platform_ops_log 与 platform_alerts 都没有变化；响应体与 assertLogs 收到的日志里都没有访问令牌
+    - 后台开关为假的生产应用上这个路径是 404
+    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+    - app/api/admin_connections.py
+    - app/services/platform_connections.py
+    - app/services/admin_queries.py
+    - tests/integration/test_admin_connection_models_api.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-163
+    title: 后台加平台运营日志的列表接口，按主键倒序，可按操作类型筛
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 第 9 节 G9（Kelvin 2026-12-07 定做）与契约 docs/CONTRACT_V1.md 的 3.2 platform_ops_log：后台的运营操作与作业对连接状态的改动都记在这张只追加的表里，现在只能进库查。在 CORE-TASK-109 的 app/api/admin_platform_ops.py 上补 GET /api/v1/admin/platform-ops-log?action=&after=&limit=（模块已在 app/main.py 按开关挂上，本任务不改 main），读查询加在 app/services/admin_queries.py。只读、只要求登录，只列管理员租户的行；按主键 id 倒序（最新在前），分页、游标与 limit 照 CORE-TASK-100 定的后台列表规则，游标为 id 的十进制文本、after 的判法同配额变更记录（app/domain/catalog.py 的 parse_cursor），并把这一条补进后台列表规则的排序键清单；action 可选，取 app/models/platform_ops.py 的 OPS_ACTIONS 之一，不合格 422（补的：十六种操作记在一处，页面要能只看一种）；各参数最多出现一次、别的查询参数 422（照本模块 _parameters 的写法）。每项为 id（整数）、action、object_type、object_id、before、after（JSON 原样输出，为空输出 null）、reason、actor_ref、actor_role、request_id、created_at（app/api/catalog.py 的 RFC 3339 微秒 Z 格式）；不输出 tenant_id 与 credential_id（同配额变更记录）。前后值照契约 3.2 只有各动作白名单里的键，不含令牌、平台应用凭据与顾客资料，所以原样输出。响应为 items 与 next_cursor。 明确不做：前端；按对象或时间筛；改任何写这张表的命令。
+    status: ready
+    depends_on:
+    - CORE-TASK-109
+    acceptance_criteria:
+    - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_ops_log_api.py，用后台开关为真的生产应用、真实登录，数据用 platform_fixtures 建、finally 里 purge_tenant；日志行有一条经已有的记人工核对接口写出，其余直接插入
+    - 按 id 倒序；limit 为 2 时翻页正确，恰好 limit 条时 next_cursor 为 null；每项的键恰好如 purpose 所写，没有 tenant_id 与 credential_id；before 与 after 为空的行输出 null；作业写的行（actor_ref、actor_role、request_id 为空）照常列出
+    - 带 action 时只给这一种；action 不在十六种里、after 不合格、limit 不合格、未知参数、同一参数给两次各 422
+    - 只列管理员租户的行，别的租户的行不出现；未登录 401；后台开关为假的生产应用上该路径是 404
+    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+    - app/api/admin_platform_ops.py
+    - app/services/admin_queries.py
+    - tests/integration/test_admin_ops_log_api.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
