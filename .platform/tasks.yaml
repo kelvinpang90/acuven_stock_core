@@ -5269,7 +5269,7 @@ tasks:
   - id: CORE-TASK-142
     title: 后台平台订单人工登记页：按动作填写、复核后提交，可能重复时核对再交
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.4 节（人工登记）、PLATFORM_CHANNELS 第 6.2 节第 2、4 条，契约 5.10 的引用格式与后台的人工操作。调 CORE-TASK-106 的 POST platform-orders/events；入口取 GET pools，平台商品取 GET listings?channel_id=。 新页面 pages/platformOrders/RegisterPage.tsx（/admin/platform-orders/register）与 pages/platformOrders/RegisterReview.tsx（只读的复核）。动作：新订单、待发货、取消、交运、退货验收；交运、已确认后的取消与退货要填包裹、退款或退货 ID，或勾选平台没有给 ID；payload 的拼法照 CORE-TASK-106 引用的 parse_payload。 复核返回修改不换键；作废清空草稿；草稿只在内存、离开页面有草稿时提示；POSSIBLE_DUPLICATE 显示可能重复的单据、勾选已核对后作为新提交再交；成功后跳到详情页。常驻提示只填编号与件数、不填顾客资料。 上线后人工点检（不挡合并）：填一单到复核页再作废（不提交）。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.4 节（人工登记）、PLATFORM_CHANNELS 第 6.2 节第 2、4 条，契约 5.10 的引用格式与后台的人工操作。调 CORE-TASK-106 的 POST platform-orders/events；入口取 GET pools，平台商品取 GET listings?channel_id=。 新页面 pages/platformOrders/RegisterPage.tsx（/admin/platform-orders/register）与 pages/platformOrders/RegisterReview.tsx（只读的复核）。动作：新订单、待发货、取消、交运、退货验收；交运、已确认后的取消与退货要填包裹、退款或退货 ID，或勾选平台没有给 ID；payload 的拼法照 CORE-TASK-106 引用的 parse_payload；发生时间作为 payload 的 platform_time 提交成带 Z 的 UTC 文本（设计 0.4 第 4.4 节的例外：输入框按 UTC+8 理解，页面换成 UTC），不用带偏移的写法。 复核返回修改不换键；作废清空草稿；草稿只在内存、离开页面有草稿时提示；POSSIBLE_DUPLICATE 显示可能重复的单据、勾选已核对后作为新提交再交；成功后跳到详情页。常驻提示只填编号与件数、不填顾客资料。 上线后人工点检（不挡合并）：填一单到复核页再作废（不提交）。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
     status: ready
     depends_on:
       - CORE-TASK-141
@@ -5831,5 +5831,100 @@ tasks:
     - tests.unit
     - lint.check
     - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-164
+    title: 后台平台订单详情加改正事件：事件上的改正与已改正标记，改正表单与复核
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.4（Kelvin 2026-12-07 批准） 第 2.5 节，契约 5.10 的改正事件。调 CORE-TASK-161 的 POST platform-orders/{platform_order_row_id}/corrections；订单详情的每个事件带 corrects_event_row_id（不是改正事件为 null）。 一，详情页 pages/platformOrders/PlatformOrderPage.tsx：事件按 corrects_event_row_id 连起来，改正事件那一行写改正第 n 条（n 是被改正的事件在本页事件列表里的序号，点了跳到那一行），被改正的事件写已改正并带上改正那一条的结果（applied 已生效、ignored 已忽略、attention 仍被拒），链到那一条；指向的事件不在这张订单的事件里时只显示它的 ID。改正按钮的显示条件：订单 stage 为 committed 且 attention 非空，这个事件 result 为 attention、动作是 shipped、cancelled、return_received 之一、还没有事件指向它；改正事件自己被拒时按钮出现在它上面。条件只决定显示，能不能做由服务端判。api/platformOrders.ts 的事件解析加 corrects_event_row_id。 二，新页面 pages/platformOrders/EventCorrectionPage.tsx（路径为 platform-orders 下订单行 ID 再接 corrections/new，查询串只有 event_row_id）与只读的复核 pages/platformOrders/EventCorrectionReview.tsx。打开时读订单详情、按上面的条件再判一次，不满足不显示表单、写明原因并链回详情。动作取被改正事件的，只显示不能改；字段与人工登记同一动作的相同，payload 用 CORE-TASK-142 的 api/manualEvents.ts 的拼法；预填被改正事件的 payload（表单认不得的键不带过去），发生时间预填 payload 里的 platform_time：没动时原样带回原文，改了的把输入的 UTC+8 时间换成带 Z 的 UTC 文本（设计第 4.4 节的例外）；这个换算写在 api/eventCorrections.ts 里，不依赖 api/manualEvents.ts 对时间的处理。交运的包裹 ID、取消的退款 ID 与各行件数、退货验收的退货 ID 必填；平台没有给 ID 只在这个入口的连接为人工模式时显示（模式用 CORE-TASK-144 的 api/connections.ts 读连接列表）。复核并排显示原 payload 与将提交的 payload、标出改了的项；返回修改不换键，作废清空草稿；常驻提示不填顾客资料。正文为 corrects_event_row_id、payload、no_platform_id、confirm_possible_duplicate。 三，结果：成功后回详情并用响应里的 platform_order 刷新，按 result 给一句（applied、ignored、attention 三种），都另写一句改正不清除这张订单的待处理标记。被拒照设计第 2.5 节的表：STATE_CONFLICT 的 not_committed（写出 stage）、attention_cleared、not_correctable、already_corrected（链到 corrected_by）、events_pending；422 的 field 为 lines、单据 ID 的键或 no_platform_id 时标到字段，为 payload 时显示在表单顶部；POSSIBLE_DUPLICATE 核对后勾选再交、用新键；404 与 503 照设计第 5.4、4.1 节。结果未知只许同键重试。连法、显示条件、预填与正文拼法、被拒的文字都写在新模块 api/eventCorrections.ts 里。 平台订单号与各种单据 ID 只在请求体里，不进路径与查询串。api/manualEvents.ts 只为复用导出已有的函数，不改行为。 明确不做：清除待处理标记与记已知差异（CORE-TASK-147）；人工登记页；后端。 上线后人工点检（不挡合并）：打开一张已确认订单的详情，事件列表照常显示，没有被拒的事件时不出现改正按钮。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表里加一行，不加导航项。
+    status: ready
+    depends_on:
+      - CORE-TASK-148
+      - CORE-TASK-142
+      - CORE-TASK-144
+      - CORE-TASK-147
+      - CORE-TASK-161
+    acceptance_criteria:
+      - api/eventCorrections.ts 的测试：事件的连法（改正事件指向第 n 条；被改正的事件带上改正那一条的结果，三种各一条；指向的事件不在列表里只给 ID）
+      - 改正按钮显示条件的测试：stage 不是 committed、attention 为空、result 不是 attention、动作为 created 或 ready_to_ship、已有事件指向它，各为不显示；改正事件自己被拒时显示在它上面、原事件不显示
+      - 预填与正文的测试：三种动作各一条从 payload 预填再拼回正文；没动发生时间时 platform_time 与原文逐字相同，改了时为带 Z 的 UTC 文本；表单认不得的键不带过去；正文只有 corrects_event_row_id、payload、no_platform_id、confirm_possible_duplicate 四个键
+      - 平台没有给 ID 只在入口为人工模式时可选，判断在纯函数里并有测试；POSSIBLE_DUPLICATE 后再交时 confirm_possible_duplicate 为真且用新键；复核返回修改时提交键不变，有测试
+      - 被拒的文字与落点有测试：五种 STATE_CONFLICT 的 reason 各一条（already_corrected 带到 corrected_by 的链接），422 的 field 为 lines、单据 ID 的键、no_platform_id 与 payload 各一条；结果未知时只许同键重试
+      - 成功的三种 result 各有一句（attention 带结果码原文），三种都带上改正不清除待处理标记的说明，有测试
+      - api/platformOrders.ts 的事件解析带上 corrects_event_row_id，它已有的测试除补这一键外不改、照常通过；api/manualEvents.ts 只导出已有的函数、不改行为，它的测试一字不改、照常通过
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过
+    allowed_change_paths:
+      - frontend/src/api/eventCorrections.ts
+      - frontend/src/api/eventCorrections.test.ts
+      - frontend/src/api/platformOrders.ts
+      - frontend/src/api/platformOrders.test.ts
+      - frontend/src/api/manualEvents.ts
+      - frontend/src/pages/platformOrders/PlatformOrderPage.tsx
+      - frontend/src/pages/platformOrders/EventCorrectionPage.tsx
+      - frontend/src/pages/platformOrders/EventCorrectionReview.tsx
+      - frontend/src/App.tsx
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-165
+    title: 后台从平台读规格列表、逐行确认挂上的页面
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.4（Kelvin 2026-12-07 批准） 第 2.6 节，契约 8.6 第 2 条平台商品页的从平台拉规格列表逐行确认。读调 CORE-TASK-162 的 GET connections/{channel_id}/models（不分页），挂上调 CORE-TASK-102 的 POST listings；入口取 CORE-TASK-100 的 GET pools，SKU 编码取 CORE-TASK-101 的 GET skus 按 ids 读。 新页面 pages/listings/PlatformModelsPage.tsx（路径 listings/from-platform，查询串只有 channel_id），平台商品页 pages/listings/ListingsPage.tsx 加一个到它的入口。 一，读：入口下拉只列启用中的 platform 入口；选好入口、点读取才发请求，带着 channel_id 打开或刷新也不自动读，不轮询、不自动重试，读到的列表只在内存里；channel_id 不是启用中的平台入口时当作没选。 二，每个规格一行：平台商品 ID、规格 ID（减号显示为无规格，提交仍用减号，CORE-TASK-112 的约定）、名称、挂载情况（listing 为 null 未挂；status 为 active 已挂；inactive 已解除；后两种显示 SKU 编码，sku_id 按 ids 换成编码，一次最多 100 个、超过分批；这个调用写在 api/platformModels.ts 里，读入口用前面任务已有的读 GET pools 的函数）。默认只看未挂与已解除的行，可切到全部；按 ID 或名称的过滤只过滤已读到的行，过滤词不进查询串；一个规格都没有时有空状态的说明。 三，逐行确认：未挂与已解除的行各有 SkuPicker 与挂上按钮，原因在页面顶部填一次、各行共用；一行一次 POST listings（入口、这一行的两个 ID 原样、SKU、原因），一行一个提交键；点挂上时把原因连同这一行的内容定下来作为这次提交的正文，之后改顶部的原因不影响它，同键重试用定下来的那一份；成功后这一行就地改成已挂（用响应里的平台商品），不重读平台；不做全部挂上。两个 ID 任一个不合挂上的格式（1 到 64 个字母、数字、点、下划线、冒号、减号）的行不给挂上按钮、写明原因并显示原文，格式检查用 CORE-TASK-137 的 api/listings.ts 里同一个函数，正文也用它的拼法。已挂的行不在这页改，给到平台商品页（按这个入口过滤）的链接。某一行结果未知时除同键重试外，可以读 GET listings 按入口过滤看它是否已挂上。 四，读失败照设计第 2.6 节的表，表格区域换成提示条与重试：STATE_CONFLICT 的 connection_not_active（写出 status，not_connected 是还没授权过，链到连接页）、capability_unavailable（照卖家后台手填，链到挂上表单）、token_unreadable 与 platform_auth_failed（各一句，去连接页重新授权）；UNAVAILABLE 的 platform_rate_limited（按 retry_after_seconds 写约多少秒后再试、到时间之前禁用重试、不自动重发；没有值时只写稍后再试、不禁用）、platform_unknown、platform_rejected（附 platform_code，为 null 时不写）、adapter_missing（这个平台的对接还没上线）、token_key_missing（带 request_id）；不带这些 reason 的 503 照设计第 4.1 节。挂上被拒同平台商品页，LISTING_ALREADY_LINKED 另提示重新读取。 平台商品 ID、规格 ID 与名称只当文本显示，不进路径、查询串与任何存储。解析、挂载情况、能不能挂上、读失败的文字写在新模块 api/platformModels.ts 里；api/listings.ts 只为复用导出已有的函数，不改行为。 明确不做：改挂与解除；把平台的规格存下来；后端。 上线后人工点检（不挡合并）：打开页面选一个入口点读取，看到这个入口没有可用的授权的提示（真实适配器上线之前入口授权不了，读不到规格列表）。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表里加一行，不加导航项。
+    status: ready
+    depends_on:
+      - CORE-TASK-164
+      - CORE-TASK-137
+      - CORE-TASK-162
+    acceptance_criteria:
+      - api/platformModels.ts 的测试：响应解析；每行的挂载情况三种（listing 为 null、active、inactive）；规格 ID 为减号时显示为无规格而提交的正文仍是减号
+      - 能不能挂上的测试：未挂与已解除可以，已挂不可以，两个 ID 任一个不合格式不可以并给出原因；格式检查与正文拼法用 api/listings.ts 的函数
+      - 点挂上时定下原因与这一行的内容：之后改共用的原因，这一行同键重试的正文不变；各行的提交键互不相同；有测试
+      - 读失败各回答到文字与下一步链接的映射有测试：connection_not_active（含 not_connected）、capability_unavailable、token_unreadable、platform_auth_failed、platform_rate_limited（有与没有 retry_after_seconds）、platform_unknown、platform_rejected（platform_code 有与为 null）、adapter_missing、token_key_missing
+      - 查询串只放 channel_id；带着 channel_id 打开不自动读（只有点了读取才发请求，判断在纯函数里）；channel_id 不是启用中的平台入口时当作没选；有测试
+      - 已挂与已解除行的 sku_id 换编码：不超过 100 个一次读、超过分批，有测试
+      - api/listings.ts 只导出已有的函数、不改行为，它的测试一字不改、照常通过
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过
+    allowed_change_paths:
+      - frontend/src/api/platformModels.ts
+      - frontend/src/api/platformModels.test.ts
+      - frontend/src/api/listings.ts
+      - frontend/src/pages/listings/PlatformModelsPage.tsx
+      - frontend/src/pages/listings/ListingsPage.tsx
+      - frontend/src/App.tsx
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-166
+    title: 后台审计页加平台运营日志标签页，可按操作类型筛
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.4（Kelvin 2026-12-07 批准） 第 2.7 节，契约 3.2 的 platform_ops_log。调 CORE-TASK-163 的 GET platform-ops-log（action、after、limit；按主键倒序，最新在前）。只读。 新页面 pages/audit/PlatformOpsPage.tsx（路径 audit/platform-ops），是审计的第四个标签页。 筛选：操作类型下拉（全部加十六种），值放查询串的 action；查询串里的值不在这十六种之内时当作全部，不带 action 发请求。分页照设计第 4.6 节；没有记录时有空状态的说明。 每条显示时间、操作（中文名，悬停显示原码；表里没有的原码原样显示）、对象、原因、actor_ref、actor_role、request_id；before 与 after 按键值对展开并排显示（同 CORE-TASK-146 的 changes），为空的那一边留空；actor_ref、actor_role、request_id 为空的（作业写的行）操作人一栏写作业。 对象：object_type 是平台订单（platform_order）的链到订单详情，是平台入口（channel）的链到连接页，设上与解除自动写平台暂停两种的对象是租户自己、显示本租户，别的显示类型与 ID 原文，两项为空的留空；类型的取值以 CORE-TASK-163 与写这张表的各任务实现后的代码为准。 十六种操作的中文名照设计第 2.7 节的表，写在 api/audit.ts 里：write_pause_set 设上自动写平台暂停、write_pause_cleared 解除自动写平台暂停、review_hold_set 设上读回待核对、review_hold_cleared 解除读回待核对、manual_check_recorded 记人工核对、manual_quota_confirmed 确认人工配额已生效、known_discrepancy_marked 记已知差异、held_order_closed 关闭待处理单、attention_cleared 清除待处理标记、alert_acknowledged 确认告警、incident_decision 继续销售或停售的决定、reconciliation_started 发起对账、connection_authorized 平台授权、connection_disconnected 断开连接、connection_mode_changed 切换人工与自动模式、connection_status_changed 连接状态变化。 明确不做：按对象或时间筛；任何写操作；后端。 上线后人工点检（不挡合并）：打开运营日志标签页，按一种操作类型筛一次、翻一页。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+    status: ready
+    depends_on:
+      - CORE-TASK-165
+      - CORE-TASK-146
+      - CORE-TASK-163
+    acceptance_criteria:
+      - api/audit.ts 的测试补：运营日志记录的解析（before 或 after 为 null 的行；actor_ref、actor_role、request_id 为空的行操作人为作业；object_type 与 object_id 为空的行）
+      - 十六种操作都有中文名，测试逐个核对；表里没有的原码原样显示
+      - action 与查询串互转：只收十六种之一，别的值当作全部、请求不带 action；有测试
+      - 对象的显示有测试：平台订单链到订单详情，平台入口链到连接页，写入暂停两种显示本租户，别的显示类型与 ID
+      - api/audit.ts 已有的测试除新增用例外一字不改、照常通过
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过
+    allowed_change_paths:
+      - frontend/src/api/audit.ts
+      - frontend/src/api/audit.test.ts
+      - frontend/src/pages/audit/PlatformOpsPage.tsx
+      - frontend/src/App.tsx
+      - frontend/src/components/Layout.tsx
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
     creates_branch: true
     creates_pull_request: true
