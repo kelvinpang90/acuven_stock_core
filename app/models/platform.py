@@ -223,6 +223,8 @@ class SkuListing(Base):
         ForeignKeyConstraint(
             ["tenant_id", "credential_id"], ["credentials.tenant_id", "credentials.credential_id"]
         ),
+        # 复合外键 (tenant_id, listing_id) 的引用目标（platform_publishes）。
+        UniqueConstraint("tenant_id", "listing_id"),
         # 按列名的约定名超过 MySQL 的 64 个字符，这里显式命名。
         UniqueConstraint(
             "tenant_id",

@@ -1,5 +1,6 @@
 """平台渠道的运营表：平台连接、自动写平台暂停、人工核对、严重告警、对账与只追加的运营日志
-（契约 3.2 的存放，Q-99、Q-101；租户隔离见第 10 节第 1 条）。
+（契约 3.2 的存放，Q-99、Q-101；租户隔离见第 10 节第 1 条），以及平台授权的 state 与
+只追加的平台库存发布与读回结果（契约 3.2，PLATFORM_CHANNELS 第 2、4 节）。
 
 只有表结构与数据库约束。令牌与连接状态的搭配、checked_until 不晚于数据库当前时间、告警类型的取值、
 运营日志前后值的键白名单与 4 KiB 上限，都由写这些表的服务管，不是数据库约束。
@@ -9,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    CHAR,
     JSON,
     VARBINARY,
     BigInteger,
@@ -19,13 +21,16 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
+from app.domain.channels import PLATFORMS
 from app.models.catalog import EXACT_COLLATION, ID, NOW, STATUS, TABLE_OPTIONS, TIMESTAMP
 from app.models.inventory import CODE32, REF, ZERO
+from app.models.platform import ALLOCATION_RANGE, CODE64
 
 MANUAL = "manual"
 AUTO = "auto"
@@ -66,10 +71,22 @@ OPS_ACTIONS = (
     "connection_status_changed",
 )
 
+PUBLISH = "publish"
+READBACK = "readback"
+PUBLISH_KINDS = (PUBLISH, READBACK)
+# 每种 kind 各自的结果；同名的 failed 两组都有。
+PUBLISH_RESULTS = ("confirmed", "failed", "unknown", "unsupported", "platform_controlled")
+READBACK_RESULTS = ("matched", "mismatched", "failed")
+RESULTS_BY_KIND = {PUBLISH: PUBLISH_RESULTS, READBACK: READBACK_RESULTS}
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    allowed = ", ".join(f"'{value}'" for value in values)
+    return f"{column} IN ({allowed})"
+
 
 def _one_of(column: str, values: tuple[str, ...], name: str | None = None) -> CheckConstraint:
-    allowed = ", ".join(f"'{value}'" for value in values)
-    return CheckConstraint(f"{column} IN ({allowed})", name=name or column)
+    return CheckConstraint(_in(column, values), name=name or column)
 
 
 def _object(column: str, name: str) -> CheckConstraint:
@@ -123,6 +140,9 @@ class PlatformConnection(Base):
     channel_id: Mapped[str] = mapped_column(ID, primary_key=True)
     mode: Mapped[str] = mapped_column(STATUS, server_default=MANUAL)
     mode_changed_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=NOW)
+    # 从人工切到自动时的接管点（PLATFORM_CHANNELS 6.2 第 5 条），切换模式时存下：之后再记的
+    # 人工核对不会把它挪后。契约 3.2 的列表里没有这一列。
+    takeover_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     status: Mapped[str] = mapped_column(STATUS, server_default=NOT_CONNECTED)
     app_profile: Mapped[str] = mapped_column(STATUS, server_default=SELF_SELLER)
     # 能力的名字与可用与否。
@@ -316,3 +336,95 @@ class PlatformOpsLog(Base):
     actor_role: Mapped[str | None] = mapped_column(CODE32)
     request_id: Mapped[str | None] = mapped_column(REF)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=NOW)
+
+
+class PlatformOAuthState(Base):
+    """发起平台授权一次一行（契约 3.2，PLATFORM_CHANNELS 第 2 节）；只存 state 的摘要。
+
+    时间都由服务写，不设默认值；10 分钟过期，清理作业按 expires_at 找过期的行。
+    """
+
+    __tablename__ = "platform_oauth_states"
+    __table_args__ = (
+        _channel_fk(),
+        _credential_fk("credential_id"),
+        # 回调时还不知道租户，摘要全库唯一（同 credential_tokens.token_digest）。
+        UniqueConstraint("state_hash"),
+        # 清理作业。
+        Index("ix_platform_oauth_states_expires_at", "expires_at"),
+        # 约束名互不为子串：测试按约束名的子串认定是哪一条拒绝的。
+        CheckConstraint("REGEXP_LIKE(state_hash, '^[0-9a-f]{64}$', 'c')", name="state_hash"),
+        _one_of("platform", PLATFORMS),
+        CheckConstraint("expires_at > created_at", name="expires_after_created"),
+        TABLE_OPTIONS,
+    )
+
+    oauth_state_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    # state 全文 UTF-8 的 SHA-256 小写十六进制。
+    state_hash: Mapped[str] = mapped_column(CHAR(64, collation=EXACT_COLLATION))
+    # 不另设到 tenants 的外键：两条复合外键都非空、指向同租户的行。
+    tenant_id: Mapped[str] = mapped_column(ID)
+    channel_id: Mapped[str] = mapped_column(ID)
+    platform: Mapped[str] = mapped_column(CODE32)
+    # 发起授权的管理员主体。
+    credential_id: Mapped[str] = mapped_column(ID)
+    # 不加外键：state 很快过期，不该挡住会话表的清理；回调时按它查会话是否仍有效。
+    admin_session_id: Mapped[str] = mapped_column(ID)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+    expires_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+    used_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class PlatformPublish(Base):
+    """只追加，不改不删：写平台库存或读回比对一次一行（契约 3.2，PLATFORM_CHANNELS 第 4 节）。
+
+    平台商品只改状态、不删行，所以指向它的外键不会挡住改挂与解除。
+    """
+
+    __tablename__ = "platform_publishes"
+    __table_args__ = (
+        _channel_fk(),
+        ForeignKeyConstraint(["tenant_id", "sku_id"], ["skus.tenant_id", "skus.sku_id"]),
+        ForeignKeyConstraint(
+            ["tenant_id", "listing_id"], ["sku_listings.tenant_id", "sku_listings.listing_id"]
+        ),
+        # 这个 SKU 在这个入口最近的结果与退避查询；约定名超长，显式命名。
+        Index(
+            "ix_platform_publishes_sku_created_at",
+            "tenant_id",
+            "channel_id",
+            "sku_id",
+            "created_at",
+            "publish_id",
+        ),
+        # 约束名互不为子串：测试按约束名的子串认定是哪一条拒绝的。
+        _one_of("kind", PUBLISH_KINDS),
+        # kind 为未知值时不拦，只由 kind 那条拒绝。
+        CheckConstraint(
+            " AND ".join(
+                f"(kind <> '{kind}' OR {_in('result', results)})"
+                for kind, results in RESULTS_BY_KIND.items()
+            ),
+            name="result_by_kind",
+        ),
+        CheckConstraint(f"target_quantity {ALLOCATION_RANGE}", name="target_quantity"),
+        CheckConstraint(f"platform_quantity {ALLOCATION_RANGE}", name="platform_quantity"),
+        TABLE_OPTIONS,
+    )
+
+    publish_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    # 不另设到 tenants 的外键：几条复合外键都非空、指向同租户的行。
+    tenant_id: Mapped[str] = mapped_column(ID)
+    channel_id: Mapped[str] = mapped_column(ID)
+    sku_id: Mapped[str] = mapped_column(ID)
+    listing_id: Mapped[str] = mapped_column(ID)
+    kind: Mapped[str] = mapped_column(STATUS)
+    # publish 时为写给平台的 Q，readback 时为比对用的 Q。
+    target_quantity: Mapped[int] = mapped_column(Integer)
+    # 平台确认或读到的值。
+    platform_quantity: Mapped[int | None] = mapped_column(Integer)
+    result: Mapped[str] = mapped_column(CODE32)
+    # 只存平台的错误码或异常类名，不存平台返回的原文。
+    error_code: Mapped[str | None] = mapped_column(CODE64)
+    # 由服务写数据库时间。
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP)
