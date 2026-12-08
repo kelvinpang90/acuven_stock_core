@@ -4371,7 +4371,7 @@ tasks:
       四，registry.py 的 build_adapters(settings) 返回 {platform: adapter}；V1 先返回空字典（真实适配器随平台获批的任务加，工作包 P4f、P4g）。之后的接口与作业都从 app.state.platform_adapters 取，测试换成模拟适配器；某个平台没有适配器时怎样表现由用到它的任务写明。
       五，合同测试夹具 tests/unit/platform_contract.py：PlatformContractTests（unittest 的 mixin），子类给出 make_adapter 与“让下一次调用得到某种结果”的钩子；覆盖九个动作各自的成功、明确失败、结果未知、限流、撤权（设计第 10 节）；令牌在查询串里时，用 assertLogs 收到的全部日志与异常的 str 里都没有访问令牌、查询串与请求体；验签失败抛 SignatureInvalid；写库存是绝对值（同一个数连写两次，平台上就是这个数）；子类另给两个钩子：一个让平台上有一个没有规格的商品并返回它的 item_id，一个让平台上有一个含这个商品的订单并返回 platform_order_id；夹具断言 list_models 给它的 model_id 与 read_stock 返回的键都是减号、write_stock 用减号写到的是它，read_order 与 pull_orders 给出的这个订单里它那一行的 platform_model_id 是减号（模拟平台的快照由测试原样设，这一条对它只是照设的给出，对真实适配器才有约束力；webhook 各行的规格 ID 由真实适配器的任务各自测）。tests/unit/test_mock_platform.py 用模拟适配器跑这套夹具；真实适配器以后照同一套跑。
       明确不做：真实平台的适配器（P4f、P4g，等平台获批）；作业与接口（CORE-TASK-115 起）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-083
     acceptance_criteria:
