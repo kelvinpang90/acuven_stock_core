@@ -854,6 +854,69 @@ def test_compose_admin_switch(tmp_path: Path, name: str, line: str, expected: st
     assert config["services"]["core_api"]["environment"]["CORE_ADMIN_ENABLED"] == expected
 
 
+PLATFORM_SECRETS = {
+    "core_token_key": "CORE_TOKEN_KEY_HOST_FILE",
+    "core_telegram_token": "CORE_TELEGRAM_TOKEN_HOST_FILE",
+}
+
+
+def compose_config(checkout: Path) -> dict:
+    script = (
+        '. deploy/instance.sh && docker compose -p "$CORE_COMPOSE_PROJECT" config --format json'
+    )
+    completed = subprocess.run(
+        ["bash", "-c", script],
+        cwd=checkout,
+        env=real_env(),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout)
+
+
+def secret_sources(config: dict) -> dict[str, str]:
+    return {name: value["file"] for name, value in config["secrets"].items()}
+
+
+def service_secrets(config: dict) -> list[str]:
+    """core_api 引用的 secret：短写法是名字，展开后是带 source 的对象。"""
+    entries = config["services"]["core_api"].get("secrets") or []
+    return sorted(entry if isinstance(entry, str) else entry["source"] for entry in entries)
+
+
+@pytest.mark.parametrize("name", INSTANCES)
+def test_compose_platform_secrets_default_to_the_null_device(tmp_path: Path, name: str) -> None:
+    # 契约 8.6 第 6 条：没设宿主机变量时两个 secret 都挂空设备，Core 读出为空即未配置。
+    assert shutil.which("docker"), "docker is not installed"
+    config = compose_config(compose_checkout(tmp_path, name))
+    assert config["name"] == INSTANCES[name]["project"]
+    assert secret_sources(config) == {secret: "/dev/null" for secret in PLATFORM_SECRETS}
+    assert service_secrets(config) == sorted(PLATFORM_SECRETS)
+    environment = config["services"]["core_api"]["environment"]
+    assert "CORE_TELEGRAM_CHAT_ID" in environment
+    assert environment["CORE_TELEGRAM_CHAT_ID"] in ("", None)
+
+
+def test_compose_platform_secrets_from_the_env_file(tmp_path: Path) -> None:
+    # 设了宿主机变量时，secret 的源就是 .env 里的路径；chat_id 原样传进容器。
+    assert shutil.which("docker"), "docker is not installed"
+    host = tmp_path / "secrets"
+    host.mkdir()
+    paths = {secret: host / secret for secret in PLATFORM_SECRETS}
+    for path in paths.values():
+        path.write_text("")
+    lines = [f"{variable}={paths[secret]}" for secret, variable in PLATFORM_SECRETS.items()]
+    lines += ["CORE_ENV=production", f"CORE_DATABASE_URL={DB_URL}", "CORE_TELEGRAM_CHAT_ID=-100123"]
+    env = "".join(f"{line}\n" for line in lines)
+    config = compose_config(make_checkout(tmp_path / "compose_production", env))
+    assert secret_sources(config) == {secret: str(path) for secret, path in paths.items()}
+    assert service_secrets(config) == sorted(PLATFORM_SECRETS)
+    environment = config["services"]["core_api"]["environment"]
+    assert environment["CORE_TELEGRAM_CHAT_ID"] == "-100123"
+
+
 def go_duration_seconds(value: object) -> float:
     """compose 的时长：字符串如 "45s"、"1m30s"，或整数纳秒。"""
     if isinstance(value, int | float):
