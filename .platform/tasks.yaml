@@ -4466,7 +4466,7 @@ tasks:
       四，purge_oauth_states(engine)：删 expires_at 早于数据库时间减 1 天的行（多留一天供排查，补的），一次最多删 1000 行。
       五，作业可以跳过一轮：app/domain/periodic.py 加常量 SKIPPED；app/services/periodic.py 的 run_once 在作业函数返回 SKIPPED 时这一轮既不记正常结束也不记失败（最近一次正常结束的时间与 last_outcome 不变），所以连续跳过会按契约 8.5 stale 第 3 条报出（契约 8.6 第 4 条）；其他返回值照旧算正常结束。
       明确不做：发起授权、回调与断开（CORE-TASK-127）；接口与挂作业（CORE-TASK-116、126）；切换模式（CORE-TASK-120）；Telegram 推送（CORE-TASK-124）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-110
       - CORE-TASK-112
