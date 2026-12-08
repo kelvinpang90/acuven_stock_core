@@ -4325,30 +4325,32 @@ tasks:
   - id: CORE-TASK-111
     title: 平台授权规则写成纯函数：令牌加解密、主密钥、授权 state、能力矩阵、作业锁名与退避
     purpose: >-
-      按 docs/PLATFORM_CHANNELS.md 第 2 节（state、令牌加密、能力矩阵）、第 3 节（补拉退避）、第 4 节（发布失败退避）、第 8 节（告警种类）与契约 docs/CONTRACT_V1.md 0.22 的 8.6 第 4 条（作业锁名）（工作包 P4a 的规则部分）。新模块 app/domain/platform_auth.py，纯函数：不碰数据库、时钟、网络与文件，时间与随机数由调用方传入。单元测试 tests/unit/test_platform_auth.py（unittest）。
+      按 docs/PLATFORM_CHANNELS.md 第 2 节（state、令牌加密、能力矩阵）、第 3 节（补拉退避）、第 4 节（发布失败退避）、第 8 节（告警种类）与契约 docs/CONTRACT_V1.md 0.22 的 8.6 第 4 条（作业锁名）（工作包 P4a 的规则部分）。两个新模块，都是纯函数：不碰数据库、时钟、网络与文件，时间与随机数由调用方传入。app/domain/platform_auth.py 放一与三到八，只用标准库，单元测试 tests/unit/test_platform_auth.py（unittest）。app/domain/platform_cipher.py 只放二：它要加载 cryptography 的编译扩展，Worker 沙箱关闭 Win32k 时加载不了（同 CORE-TASK-096 的 pw_hash），测试放 tests/integration/test_platform_cipher.py（pytest，不需要数据库），由必需 CI 检查 integration 执行。platform_auth.py 不 import platform_cipher 与 cryptography，tests/unit 下的文件都不 import platform_cipher（否则 tests.unit 在沙箱里跑不起来）。
       一，主密钥：parse_master_key(text) 收 secrets 文件的内容：去掉末尾的换行后为空返回 None（未配置）；否则必须是标准 base64、解出恰好 32 字节，返回这 32 字节；其余报 ValueError，消息里不带输入内容。
-      二，令牌加解密（AES-256-GCM，用 cryptography 的 AESGCM）：encrypt_token(key, nonce, plaintext, *, tenant_id, channel_id, kind) 返回 版本字节 0x01、12 字节 nonce、密文与 16 字节标签依次拼成的 bytes；nonce 必须恰好 12 字节（调用方每次用 secrets.token_bytes(12) 新取，设计“每次加密一个新的 12 字节随机数”）；kind 取 access、refresh；关联数据为 tenant_id、channel_id、kind 三项以换行连接的 UTF-8（补的：密文挪到别的入口或别的令牌种类上解不开）；结果长于 4096 字节（CORE-TASK-081 的列宽）报 ValueError。decrypt_token(key, blob, *, tenant_id, channel_id, kind) 解出原文；版本不对、长度不够、标签或关联数据不符都报 TokenDecryptError，消息里不含密文与原文。
+      二，令牌加解密（app/domain/platform_cipher.py；AES-256-GCM，用 cryptography 的 AESGCM，标签不符可以接 cryptography.exceptions 的 InvalidTag）：encrypt_token(key, nonce, plaintext, *, tenant_id, channel_id, kind) 返回 版本字节 0x01、12 字节 nonce、密文与 16 字节标签依次拼成的 bytes；nonce 必须恰好 12 字节（调用方每次用 secrets.token_bytes(12) 新取，设计“每次加密一个新的 12 字节随机数”）；kind 取 access、refresh；关联数据为 tenant_id、channel_id、kind 三项以换行连接的 UTF-8（补的：密文挪到别的入口或别的令牌种类上解不开）；结果长于 4096 字节（CORE-TASK-081 的列宽）报 ValueError。decrypt_token(key, blob, *, tenant_id, channel_id, kind) 解出原文；版本不对、长度不够、标签或关联数据不符都报 TokenDecryptError，消息里不含密文与原文。
       三，授权 state：STATE_TTL 为 10 分钟；derive_state(key, oauth_state_id) 为 HMAC-SHA256（密钥为主密钥，消息为字面量 oauth_state 加换行再加 oauth_state_id 的 UTF-8）的 32 字节结果编成 URL 安全、无填充的 base64 文本（补的：state 由主密钥与行 ID 现算，库里与幂等记录里都只有行 ID 与哈希，不存原文，契约 3.2；oauth_state_id 是新 ID 的随机部分，所以 state 仍不可猜）；state_hash(text) 为 UTF-8 的 SHA-256 小写十六进制；check_state(row, *, platform, now) 判回调时读到的 state 行（row 为 None 或带 platform、expires_at、used_at 的只读对象），按先后只报第一个：没有行 unknown、used_at 非空 used、now 不早于 expires_at expired、platform 不一致 platform_mismatch，否则 ok。
       四，能力矩阵：CAPABILITIES 为 read_models、read_stock、write_stock、read_orders、webhook 五项，取值 available、pending、unavailable；normalize_capabilities(value) 收一个字典：只许这五个键、值只许这三个，缺的键补 unavailable，返回五个键齐全的新字典，不合格报 ValueError。auto_sync_allowed(mode, status, capabilities)：mode 为 auto、status 为 active、write_stock 与 read_orders 都为 available 时为真（设计“缺写库存或缺订单事件时不显示自动同步”；补拉要 read_orders，webhook 不是必需）。pull_allowed(mode, status, capabilities)：auto、active、read_orders 为 available。readback_allowed(mode, status, capabilities)：auto、active、read_stock 为 available。
       五，作业：PLATFORM_JOBS 列出第 4 组的作业名 platform-token-refresh、platform-oauth-state-purge、platform-inbox、platform-order-pull、platform-publish、platform-readback、platform-reconcile、platform-alert-notify；job_lock_name(database, job) 为 database、字面量 platform_job、job 三项以换行连接后 UTF-8 的 SHA-256 小写十六进制（同 CORE-TASK-083 order_lock_name 的拼法，锁名照契约 7.1 带数据库名）；job 不在 PLATFORM_JOBS 里报 ValueError。
       六，退避：backoff_minutes(attempts) 为 min(2 的 attempts 次方, 60)，attempts 为 0 得 1，负数报 ValueError（补拉：1 分钟起翻倍、最长 60 分钟；发布失败的重试照同一条，设计第 4 节只写“退避重试”没写数，是补的）。
       七，告警种类：ALERT_KINDS 为 auth_failed、core_rejected、inbox_stuck、publish_failed、readback_mismatch、over_allocated、reconcile_discrepancy、invariant_violation（设计第 8 节的严重异常；人工核对中发现的冲突由记核对的人当场处理，V1 不自动发告警，登记 PR 列为补的规则）。
       八，作业周期（设计只写“定时”“每隔几秒”等，数是补的，集中写在这里，之后的任务照用）：JOB_INTERVALS 为 platform-token-refresh 5 分钟、platform-oauth-state-purge 1 小时、platform-inbox 5 秒、platform-order-pull 2 分钟、platform-publish 1 分钟、platform-readback 30 分钟、platform-reconcile 1 分钟（每轮先做管理员请求的对账，定时对账每 24 小时一次，见 CORE-TASK-123）、platform-alert-notify 60 秒；REFRESH_AHEAD 为 30 分钟（访问令牌到期前这么久就刷新）。之后的任务只用这里的值。
-      另：pyproject.toml 的 dependencies 显式加一行 cryptography（下界 42）。它现在随 pymysql[rsa] 间接装上，本模块直接 import，显式列出免得以后换驱动时丢了；不新装依赖。
+      另：pyproject.toml 的 dependencies 显式加一行 cryptography（下界 42）。它现在随 pymysql[rsa] 间接装上，platform_cipher 直接 import，显式列出免得以后换驱动时丢了；不新装依赖。
       明确不做：读文件、读写数据库、调平台（CORE-TASK-114、115）。
     status: ready
     depends_on: []
     acceptance_criteria:
-      - 新增 app/domain/platform_auth.py 与 tests/unit/test_platform_auth.py，pyproject.toml 只加 cryptography 这一行；测试用 ast 读模块的 import，只有标准库里不做 I/O 的模块（base64、hashlib、dataclasses、datetime、typing 之类）、cryptography 的 AESGCM 与 app.domain 里的纯模块
-      - 加解密往返得原文；同一明文用两个 nonce 得不同密文；改密文任一字节、换 tenant_id、channel_id 或 kind、换密钥都报 TokenDecryptError，消息里没有密文与原文；nonce 不是 12 字节、kind 不认识报 ValueError
+      - 新增 app/domain/platform_auth.py、app/domain/platform_cipher.py 与两个测试文件，pyproject.toml 只加 cryptography 这一行；tests/unit/test_platform_auth.py 用 ast 读 platform_auth 的 import，只有标准库里不做 I/O 的模块（base64、hashlib、hmac、dataclasses、datetime、typing 之类）与 app.domain 里的纯模块，没有 cryptography 与 platform_cipher；tests/integration/test_platform_cipher.py 用 ast 读 platform_cipher 的 import，只有标准库里不做 I/O 的模块与 cryptography 的 AESGCM、InvalidTag
+      - tests/integration/test_platform_cipher.py（由必需 CI 检查 integration 执行）：加解密往返得原文；同一明文用两个 nonce 得不同密文；改密文任一字节、换 tenant_id、channel_id 或 kind、换密钥都报 TokenDecryptError，消息里没有密文与原文；nonce 不是 12 字节、kind 不认识报 ValueError；结果恰好 4096 字节通过、4097 字节报 ValueError
       - 主密钥：32 字节的 base64 带或不带末尾换行都解出同样的 32 字节；空串与只有换行返回 None；31 字节、33 字节与非 base64 报 ValueError，消息里不含输入
       - derive_state 同密钥同行 ID 得同一文本、换密钥或换行 ID 得不同文本、长 43 且只有 URL 安全字符；check_state 的五种结果各一条用例；恰好在 expires_at 那一刻为 expired；同时已用过且已过期时报 used
       - 能力矩阵：缺键补 unavailable；多余的键与非法的值报 ValueError；auto_sync_allowed、pull_allowed、readback_allowed 的每个条件各有一条只违反它的用例，全满足为真
       - job_lock_name 长 64、同输入同输出、作业名不认识报 ValueError；backoff_minutes 对 0、1、5、6、10 分别得 1、2、32、60、60
-      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；单元测试由必需 CI 检查 unit、tests/integration/test_platform_cipher.py 由 integration 执行并通过
     allowed_change_paths:
       - app/domain/platform_auth.py
+      - app/domain/platform_cipher.py
       - tests/unit/test_platform_auth.py
+      - tests/integration/test_platform_cipher.py
       - pyproject.toml
     allowed_commands:
       - tests.unit
