@@ -223,7 +223,7 @@ def listed(db: Connection) -> tuple[Shop, str, str]:
     return shop, sku_id, add_listing(db, shop, sku_id)
 
 
-def publish_insert(shop: Shop, sku_id: str, listing_id: str, **overrides: object) -> Executable:
+def publish_insert(shop: Shop, sku_id: str, listing_id: str, /, **overrides: object) -> Executable:
     """默认是一次平台确认了的发布：写给平台 5，平台确认 5。"""
     values = {
         "publish_id": new_id("ppb"),
