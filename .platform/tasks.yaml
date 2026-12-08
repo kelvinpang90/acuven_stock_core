@@ -4433,7 +4433,7 @@ tasks:
       三，app/main.py 的 create_app 只在后台开关为真时调它：不合格照现有的启动核对拒绝启动（退出码非 0、标准错误一行原因、不带内容）；结果放在 app.state.platform_secrets；开关为假时不读文件，app.state.platform_secrets 三项都为 None（Demo 不受影响）。未配置不拒绝启动（人工模式的 V1a 用不到平台令牌）：用到主密钥的授权与刷新、用到 Telegram 的推送由各自的任务写明未配置时的表现。启动时进程日志记一行主密钥与告警推送各自是否已配置，不记内容。
       四，docker-compose.yml：顶层 secrets 加 core_token_key 与 core_telegram_token，file 分别取 CORE_TOKEN_KEY_HOST_FILE 与 CORE_TELEGRAM_TOKEN_HOST_FILE（.env 的值），都写成带默认值的 compose 变量，默认取 Linux 的空设备（在 Linux 上文件型 secret 的源不存在会让容器创建失败；默认挂空设备，Demo 与还没配密钥的生产都照常起来，读出为空即未配置）；core_api 引用这两个 secret；environment 加 CORE_TELEGRAM_CHAT_ID（取 .env，默认空）。注释写明：宿主机文件归容器用户、权限 0400，不为了读文件把容器改回 root（compose 的文件型 secret 是绑定挂载，uid、gid、mode 只在 swarm 下生效）。.env.example 的这三项由登记 PR 写好，本任务不改。
       明确不做：用到主密钥与 Telegram 的服务（CORE-TASK-115、124）；部署脚本与运行手册（建宿主机文件是运维步骤）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-111
       - CORE-TASK-109
