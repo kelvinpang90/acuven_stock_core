@@ -16,6 +16,8 @@ dependencies = [
     # 纯 Python 的 MySQL 驱动；[rsa] 带上 cryptography：共享 infra_mysql 是 8.0，
     # 新建账号默认 caching_sha2_password，不走 TLS 时首次认证要 RSA 交换密码（与 acuven-shop 相同）。
     "pymysql[rsa]>=1.1",
+    # 平台令牌的 AES-256-GCM（app/domain/platform_cipher.py）直接用；现随 pymysql[rsa] 装上，显式列出。
+    "cryptography>=42",
 ]
 
 [project.optional-dependencies]
