@@ -4404,7 +4404,7 @@ tasks:
       二，drop_before_takeover(events, takeover_at)：takeover_at 为空时原样返回；否则丢掉 platform_time 早于 takeover_at 的动作，等于的保留（设计 6.2 第 5 条：平台记录的时间早于接管点的事件不再处理，适配器拆动作时就丢掉）。
       三，pull_window(cursor, takeover_at, now, *, lag, max_span)：补拉区间的起点为 cursor；cursor 为空时取 takeover_at；两者都空时取 now 减 12 小时（人工核对的逾期上限，契约 3.2；补的）。终点为 now 减 lag（默认 1 分钟，免得拉到平台还没写完的更新，补的）；区间长于 max_span（默认 24 小时）时终点截到起点加 max_span，剩下的下一轮再拉。返回 (起点, 终点, truncated)，truncated 表示被 max_span 截短；起点不早于终点时返回 None。时间都是不带时区的 UTC datetime，带时区的报 ValueError。
       明确不做：调平台、写收件箱、推游标（CORE-TASK-118）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-112
     acceptance_criteria:
