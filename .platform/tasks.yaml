@@ -4336,7 +4336,7 @@ tasks:
       八，作业周期（设计只写“定时”“每隔几秒”等，数是补的，集中写在这里，之后的任务照用）：JOB_INTERVALS 为 platform-token-refresh 5 分钟、platform-oauth-state-purge 1 小时、platform-inbox 5 秒、platform-order-pull 2 分钟、platform-publish 1 分钟、platform-readback 30 分钟、platform-reconcile 1 分钟（每轮先做管理员请求的对账，定时对账每 24 小时一次，见 CORE-TASK-123）、platform-alert-notify 60 秒；REFRESH_AHEAD 为 30 分钟（访问令牌到期前这么久就刷新）。之后的任务只用这里的值。
       另：pyproject.toml 的 dependencies 显式加一行 cryptography（下界 42）。它现在随 pymysql[rsa] 间接装上，platform_cipher 直接 import，显式列出免得以后换驱动时丢了；不新装依赖。
       明确不做：读文件、读写数据库、调平台（CORE-TASK-114、115）。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 新增 app/domain/platform_auth.py、app/domain/platform_cipher.py 与两个测试文件，pyproject.toml 只加 cryptography 这一行；tests/unit/test_platform_auth.py 用 ast 读 platform_auth 的 import，只有标准库里不做 I/O 的模块（base64、hashlib、hmac、dataclasses、datetime、typing 之类）与 app.domain 里的纯模块，没有 cryptography 与 platform_cipher；tests/integration/test_platform_cipher.py 用 ast 读 platform_cipher 的 import，只有标准库里不做 I/O 的模块与 cryptography 的 AESGCM、InvalidTag
