@@ -43,6 +43,7 @@ from app.domain.environment import DEMO, PRODUCTION, admin_enabled_error, health
 from app.domain.periodic import periodic_status
 from app.services.instance import instance_check_error
 from app.services.periodic import PeriodicTask, stop_all
+from app.services.platform_config import UNCONFIGURED, load_platform_secrets
 from app.services.reservations import sweep_expired_reservations
 from app.services.security_events import purge_expired_security_events
 
@@ -87,6 +88,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     admin_error = admin_enabled_error(settings.env, settings.admin_enabled)
     if admin_error is not None:
         _refuse_to_start(admin_error)
+    # 平台令牌的 secrets 文件只在后台开关为真时读（契约 8.6 第 6 条）；不合格拒绝启动，
+    # 未配置照常启动，用到它们的功能各自处理。开关为假时不碰文件，三项都为 None。
+    platform_secrets = UNCONFIGURED
+    if settings.admin_enabled:
+        try:
+            platform_secrets = load_platform_secrets(settings)
+        except ValueError as exc:
+            # 消息只写键名，不带文件内容。
+            _refuse_to_start(str(exc))
     # 连接串必填（契约 0.11）；建好引擎之后、构造应用之前做启动核对。
     if not settings.database_url:
         _refuse_to_start(f"CORE_DATABASE_URL is empty; CORE_ENV is {settings.env}")
@@ -100,6 +110,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _refuse_to_start(error)
     # 有效期只在启动时读，进程日志记下当前值（契约 5.6）。
     _log.info("reservation ttl: %d seconds", settings.reservation_ttl_seconds)
+    # 只记是否已配置，不记内容。
+    _log.info(
+        "platform token key configured: %s; telegram alerts configured: %s",
+        platform_secrets.token_key is not None,
+        platform_secrets.telegram_token is not None,
+    )
 
     def make_periodic_tasks() -> dict[str, PeriodicTask]:
         return {
@@ -166,6 +182,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.reservation_ttl_seconds = settings.reservation_ttl_seconds
     # 后台开关：之后的后台登录、后台接口与平台任务按它挂路由与作业；/v1 仍只看 CORE_ENV。
     app.state.admin_enabled = settings.admin_enabled
+    # 平台授权、令牌刷新与告警推送从这里取主密钥与 Telegram 配置；未配置的项为 None。
+    app.state.platform_secrets = platform_secrets
     # 进入 lifespan 时设置。
     app.state.security_event_purge = None
     app.state.reservation_expiry = None
