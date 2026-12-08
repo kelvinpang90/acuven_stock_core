@@ -4540,7 +4540,7 @@ tasks:
     acceptance_criteria:
       - tests/integration/test_admin_connections_api.py：列表的每个字段如 purpose 所写、没有令牌字段、别的租户的入口不出现、inbox_backlog 与 oldest_pending_received_at 跟未处理事件一致；未登录 401
       - 同一文件：发起授权成功 201，库里与幂等记录里都没有 state 原文；同键同正文重放得同样的响应、不多写 state 行；未登录、CSRF 不符、缺 Idempotency-Key、正文有键、入口不存在、别的租户（同时记了 cross_tenant）、不是 platform、主密钥未配置、没有适配器各一条，状态码与错误码如 purpose 所写，被拒的都不写 state
-      - 同一文件：跳转接口对发起的会话 303 到模拟平台的授权页、地址里的 state 的哈希等于库里那一行的；换一个会话、用过的、没有适配器各 303 到 /admin/connections?oauth=failed，过期的 303 到 /admin/connections?oauth=expired，这几种的 Location 里都没有 state、响应带不缓存与不发 Referer 两个头（同 ok 的）、state 行的 used_at 不变；未登录 401
+      - 同一文件：跳转接口对发起的会话 303 到模拟平台的授权页、地址里的 state 的哈希等于库里那一行的；换一个会话、state 行不存在、用过的、主密钥未配置、没有适配器各 303 到 /admin/connections?oauth=failed，过期的 303 到 /admin/connections?oauth=expired，这几种的 Location 里都没有 state、响应带不缓存与不发 Referer 两个头（同 ok 的）、state 行的 used_at 不变；未登录 401
       - 同一文件：断开成功一条（含 inactive 的入口、主密钥未配置时也能断开）、已断开再断开 409 一条；同键同正文重放得同样的响应
       - 后台开关为假时这些路由都不挂（404）
       - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
@@ -5320,7 +5320,7 @@ tasks:
   - id: CORE-TASK-144
     title: 后台平台连接页：授权、断开、切换人工与自动模式，授权回跳后的提示
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节连接一行，PRODUCTION_RUNBOOK 第 1.7 节，PLATFORM_CHANNELS 第 2 节与第 6.2 节第 5 条。调 CORE-TASK-116 的 GET connections、POST authorize、disconnect，CORE-TASK-155 的 POST mode。 新页面 pages/connections/ConnectionsPage.tsx（/admin/connections）。授权成功后用 location.assign 整页跳到 redirect_path；带 oauth 参数（authorized、failed、expired）打开时显示提示并用 history.replaceState 去掉参数（跳转接口出错时也 303 回这里带上 oauth，CORE-TASK-116 的四，所以按钮旁不用另写错误页的提示）。 切到自动前逐项勾选运行手册第 1.7 节的前两步再提交；MANUAL_CHECK_OVERDUE 与 STATE_CONFLICT 的 manual_events_after_check 各给下一步；成功后显示 takeover_at 并提示马上手动发起一次对账（链到对账页）。断开与切换用确认对话框。 上线后人工点检（不挡合并）：页面显示两个入口的模式与状态。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节连接一行，PRODUCTION_RUNBOOK 第 1.7 节，PLATFORM_CHANNELS 第 2 节与第 6.2 节第 5 条。调 CORE-TASK-116 的 GET connections、POST authorize、disconnect，CORE-TASK-155 的 POST mode。 新页面 pages/connections/ConnectionsPage.tsx（/admin/connections）。授权成功后用 location.assign 整页跳到 redirect_path；带 oauth 参数（authorized、failed、expired）打开时显示提示并用 history.replaceState 去掉参数（设计 0.5：跳转接口出错时也 303 回这里带上 oauth，CORE-TASK-116 的四，所以按钮旁不用另写错误页的提示）。 切到自动前逐项勾选运行手册第 1.7 节的前两步再提交；MANUAL_CHECK_OVERDUE 与 STATE_CONFLICT 的 manual_events_after_check 各给下一步；成功后显示 takeover_at 并提示马上手动发起一次对账（链到对账页）。断开与切换用确认对话框。 上线后人工点检（不挡合并）：页面显示两个入口的模式与状态。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
     status: ready
     depends_on:
       - CORE-TASK-143
