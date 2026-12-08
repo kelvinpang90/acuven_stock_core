@@ -24,6 +24,10 @@
 
 - **领域规则写成纯函数**，放 `app/domain/`：不 import FastAPI、SQLAlchemy 或任何做 I/O 的库，测试放 `tests/unit/`，用标准库 `unittest`。
   这样它们能在 Worker 的 MXC 沙箱里跑（`tests.unit`）。要数据库或 TestClient 的测试放 `tests/integration/`，只在 CI 的 `integration` job 跑。
+  例外：要加载编译扩展或 OpenSSL 的领域规则（标准库的 `hashlib.scrypt`、第三方的 `cryptography` 等）在沙箱里跑不了：沙箱关闭 Win32k，这些扩展加载不了
+  （`hashlib` 的 SHA-2 与 `hmac` 有解释器内置的实现，不受影响）。这类规则单独放一个模块，测试放 `tests/integration/`（pytest，不需要数据库），
+  由必需检查 `integration` 执行；`tests/unit/` 下的文件和它们导入的模块都不 import 它，否则 `tests.unit` 在沙箱里失败
+  （先例：CORE-TASK-096 的 `pw_hash`、CORE-TASK-111 的 `platform_cipher`）。
 - **一笔命令一个数据库事务**：余额、订单行累计、预留、流水、幂等记录、outbox 同库同事务提交；多 SKU 按 `(pool_id, sku_id)` 升序加锁（契约 §8.1、§12.1）。
 - **流水只追加**：不 UPDATE、不 DELETE 流水；纠错走 `CORRECTION`。
 - **Demo 与生产**：`CORE_ENV` 只在启动时读；Demo 专用能力（如每日重置）必须在 `CORE_ENV=production` 时不可达（契约 §6.1）。
