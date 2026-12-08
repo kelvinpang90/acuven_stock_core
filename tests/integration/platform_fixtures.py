@@ -2,7 +2,7 @@
 
 create_world 直接插行建一个租户：地点、live 的池（切 live 的主体是 system 主体）、
 一个 platform 入口（连同连接行与租户的写入暂停行）与一个 backoffice 入口，提交。
-SKU、平台商品与配额行由各自的函数另建、提交。
+SKU、平台商品与配额行由各自的函数另建、提交；连接的加密令牌由 store_tokens 写。
 
 测试结束时在 finally 里 purge_tenant 删掉这个租户的全部行：
 池行上 went_live_credential_id 指向 credentials 的外键是 use_alter 的，
@@ -11,13 +11,16 @@ SKU、平台商品与配额行由各自的函数另建、提交。
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+from secrets import token_bytes
 
-from sqlalchemy import Connection, Engine, insert, text
+from sqlalchemy import Connection, Engine, insert, text, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.domain.ids import new_id
+from app.domain.platform_auth import AVAILABLE, CAPABILITIES
+from app.domain.platform_cipher import ACCESS, NONCE_BYTES, REFRESH, encrypt_token
 from app.models.catalog import Product, Sku, Tenant
 from app.models.inventory import Location, SalesChannel, StockBalance, StockPool
 from app.models.platform import ChannelAllocation, PoolAllocation, SkuListing
@@ -174,6 +177,58 @@ def add_platform_channel(
             connection_status=connection_status,
             status=status,
         )
+
+
+def store_tokens(
+    engine: Engine,
+    world: PlatformWorld,
+    key: bytes,
+    *,
+    access_token: str,
+    refresh_token: str,
+    expires_in: timedelta,
+    capabilities: dict[str, str] | None = None,
+    channel_id: str | None = None,
+) -> bytes:
+    """把这个入口（默认 world 的 platform 入口）的连接直接写成 active，
+    两个令牌用主密钥加密存下，access 在数据库时间加 expires_in 时到期（可为负，即已到期），
+    提交；返回 refresh 密文。capabilities 不给时五项都是 available。
+    """
+    channel_id = channel_id or world.channel_id
+    if capabilities is None:
+        capabilities = {name: AVAILABLE for name in CAPABILITIES}
+
+    def sealed(token: str, kind: str) -> bytes:
+        return encrypt_token(
+            key,
+            token_bytes(NONCE_BYTES),
+            token,
+            tenant_id=world.tenant_id,
+            channel_id=channel_id,
+            kind=kind,
+        )
+
+    refresh = sealed(refresh_token, REFRESH)
+    seconds = int(expires_in.total_seconds())
+    with engine.begin() as db:
+        db.execute(
+            update(PlatformConnection)
+            .where(
+                PlatformConnection.tenant_id == world.tenant_id,
+                PlatformConnection.channel_id == channel_id,
+            )
+            .values(
+                status=ACTIVE,
+                capabilities=capabilities,
+                access_token_ciphertext=sealed(access_token, ACCESS),
+                access_token_expires_at=text(
+                    "CURRENT_TIMESTAMP(6) + INTERVAL :seconds SECOND"
+                ).bindparams(seconds=seconds),
+                refresh_token_ciphertext=refresh,
+                refresh_token_expires_at=None,
+            )
+        )
+    return refresh
 
 
 def add_admin(engine: Engine, world: PlatformWorld) -> str:

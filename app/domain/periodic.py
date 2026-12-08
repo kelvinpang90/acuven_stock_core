@@ -9,6 +9,10 @@ from collections.abc import Iterable
 SUCCEEDED = "succeeded"
 FAILED = "failed"
 
+# 作业函数返回它表示跳过了这一轮（例如取不到作业锁，契约 8.6 第 4 条）：
+# 既不算正常结束也不算失败，连续跳过按下面第 3 条报出 stale。
+SKIPPED = "skipped"
+
 # periodic.status 的取值。
 OK = "ok"
 STALE = "stale"

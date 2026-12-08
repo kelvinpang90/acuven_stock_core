@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from app.domain.periodic import FAILED, SUCCEEDED, is_stale
+from app.domain.periodic import FAILED, SKIPPED, SUCCEEDED, is_stale
 
 DEFAULT_FIRST_DELAY = 60.0
 DEFAULT_INTERVAL = 24 * 60 * 60.0
@@ -83,13 +83,18 @@ class PeriodicTask:
         return self._thread.is_alive()
 
     def run_once(self) -> None:
-        """跑一次函数并记下结果；抛出的异常记进程日志，不往外抛。"""
+        """跑一次函数并记下结果；抛出的异常记进程日志，不往外抛。
+
+        函数返回 SKIPPED 时这一轮什么也不记（契约 8.6 第 4 条）；其他返回值都算正常结束。
+        """
         try:
-            self.function()
+            result = self.function()
         except Exception:
             _log.exception("periodic task %s failed", self.name)
             self._record(FAILED)
         else:
+            if isinstance(result, str) and result == SKIPPED:
+                return
             self._record(SUCCEEDED)
 
     def state(self, now: float | None = None) -> TaskState:
