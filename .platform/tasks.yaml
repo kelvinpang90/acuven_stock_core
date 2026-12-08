@@ -4301,7 +4301,7 @@ tasks:
       二，platform_connections 加列 takeover_at（DATETIME 微秒精度，可空，默认空）：从人工切到自动时的接管点（PLATFORM_CHANNELS 6.2 第 5 条），值的取法由切换模式的任务（CORE-TASK-120）定、由它写，补拉与 webhook 的任务读；本任务只建列。契约 3.2 的列表没有它，是补的：切到自动之后如果有人再记一次人工核对，按“最近一次核对”现算的接管点会被挪后，所以在切换时存下。
       downgrade 反向：删这一列与两张表。
       明确不做：授权、发布、读回的服务（CORE-TASK-115、121、122）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-095
       - CORE-TASK-081
