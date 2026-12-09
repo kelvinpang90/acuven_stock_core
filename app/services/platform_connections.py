@@ -11,13 +11,24 @@
   refresh 密文仍是刚才读到的那一份时才写，否则什么也不写（这期间被断开或已有更新的令牌）。
 - purge_oauth_states：清理过期满 1 天的授权 state（多留一天供排查，补的）。
 
+授权与断开（CORE-TASK-127；契约 §8.6 第 2、3、4 条）：
+- start_authorization：发起授权，给 run_admin 用的命令体；写一行 platform_oauth_states，
+  只存 oauth_state_id 与 state 的哈希，响应里没有 state 原文。
+- authorize_redirect：只许发起的那个会话拿到带 state 的平台授权页地址；只读。
+- complete_authorization：回调。state 行用过即作废；事务外换令牌，拿到就用单独的短事务存下，
+  同一事务写 connection_authorized。
+- disconnect_connection：断开，给 run_admin 用的命令体；清空令牌、作废未完成的授权，
+  写 connection_disconnected。不去平台撤销授权。
+发起授权与跳转都不改连接、不写运营日志。
+
 平台只经 app/platforms/base.py 的协议调用，且都在数据库事务之外（设计第 10 节）。
 日志与告警里不带令牌与平台返回的原文，异常只经 describe_error 记类名与错误码。
 """
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from secrets import token_bytes
 from typing import Any
 
@@ -34,15 +45,25 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.errors import ApiError
+from app.domain.channels import PLATFORM
+from app.domain.ids import new_id
 from app.domain.periodic import SKIPPED
 from app.domain.platform_auth import (
     ACTIVE,
     AVAILABLE,
     CAPABILITIES,
     REFRESH_AHEAD,
+    STATE_EXPIRED,
+    STATE_OK,
+    STATE_TTL,
+    STATE_USED,
     TOKEN_REFRESH_JOB,
+    check_state,
+    derive_state,
     job_lock_name,
     normalize_capabilities,
+    state_hash,
 )
 from app.domain.platform_cipher import (
     ACCESS,
@@ -52,15 +73,23 @@ from app.domain.platform_cipher import (
     decrypt_token,
     encrypt_token,
 )
+from app.domain.requests import STOCK_ADMIN, Actor
 from app.domain.service_auth import SYSTEM
+from app.models.admin_auth import AdminAccount, AdminSession
 from app.models.catalog import NOW
 from app.models.inventory import SalesChannel
-from app.models.platform_ops import PlatformConnection, PlatformOpsLog
+from app.models.platform_ops import (
+    NOT_CONNECTED,
+    PlatformConnection,
+    PlatformOAuthState,
+    PlatformOpsLog,
+)
 from app.models.service_auth import Credential
 from app.platforms.base import (
     AuthFailed,
     AuthRevoked,
     PlatformAdapter,
+    PlatformError,
     RateLimited,
     Rejected,
     TokenGrant,
@@ -68,14 +97,34 @@ from app.platforms.base import (
     describe_error,
 )
 from app.services import platform_alerts
+from app.services.idempotency import CommandResult, Execution
 from app.services.platform_config import PlatformSecrets
+from app.services.stock import format_timestamp  # 同 app/api/catalog.py 的时间格式
 
 AUTH_FAILED = "auth_failed"
 REVOKED = "revoked"
 FAILED_STATUSES = (AUTH_FAILED, REVOKED)
 
 CONNECTION_STATUS_CHANGED = "connection_status_changed"
+CONNECTION_AUTHORIZED = "connection_authorized"
+CONNECTION_DISCONNECTED = "connection_disconnected"
 CHANNEL = "channel"
+
+OAUTH_STATE_ID_PREFIX = "oas"
+
+STATE_CONFLICT = "STATE_CONFLICT"
+CHANNEL_NOT_ACTIVE = "channel_not_active"
+
+# authorize_redirect 的结果；used 与 expired 同 check_state 的。
+REDIRECT_OK = STATE_OK
+NOT_FOUND = "not_found"
+TOKEN_KEY_MISSING = "token_key_missing"
+ADAPTER_MISSING = "adapter_missing"
+
+# complete_authorization 的结果。
+AUTHORIZED = "authorized"
+FAILED = "failed"
+EXPIRED = STATE_EXPIRED
 
 # 一次清理最多删的授权 state 行数。
 PURGE_BATCH_SIZE = 1000
@@ -267,15 +316,20 @@ def _fail(engine: Engine, due: _Due, status: str) -> None:
     )
 
 
-def _encrypt(key: bytes, due: _Due, token: str, kind: str) -> bytes:
+def _seal(key: bytes, tenant_id: str, channel_id: str, token: str, kind: str) -> bytes:
+    """用一个新 nonce 加密一个令牌。"""
     return encrypt_token(
         key,
         token_bytes(NONCE_BYTES),
         token,
-        tenant_id=due.tenant_id,
-        channel_id=due.channel_id,
+        tenant_id=tenant_id,
+        channel_id=channel_id,
         kind=kind,
     )
+
+
+def _encrypt(key: bytes, due: _Due, token: str, kind: str) -> bytes:
+    return _seal(key, due.tenant_id, due.channel_id, token, kind)
 
 
 def _store_grant(engine: Engine, key: bytes, due: _Due, grant: TokenGrant) -> bytes | None:
@@ -485,3 +539,445 @@ def purge_oauth_states(engine: Engine) -> int:
         deleted = connection.execute(_PURGE_STATES, {"batch_size": PURGE_BATCH_SIZE}).rowcount
     _log.info("purged %d platform oauth states expired over 1 day", deleted)
     return deleted
+
+
+# --- 授权与断开共用 ---
+
+
+def _log_values(channel_id: str, status: str, mode: str, capabilities: Any) -> dict[str, Any]:
+    """运营日志前后值的四个键；不含令牌、code 与 state。"""
+    return {
+        "channel_id": channel_id,
+        "status": status,
+        "mode": mode,
+        "capabilities": capabilities,
+    }
+
+
+def _context_actor(execution: Execution) -> Actor:
+    """后台执行器总带操作者（账号 ID 与断言的角色）。"""
+    actor = execution.context.actor
+    if actor is None:
+        raise RuntimeError("a platform connection command needs the actor")
+    return actor
+
+
+def _session_key(admin_session_id: int | str) -> str:
+    """会话 ID 存进 platform_oauth_states 的写法（列是字符串，会话表的主键是整数）。"""
+    return str(admin_session_id)
+
+
+def _session_account(connection: Connection, tenant_id: str, admin_session_id: str) -> str | None:
+    """按会话 ID 普通读：会话属于这个租户、未撤销、未过期（按数据库时间）、账号未停用时
+    返回管理员账号 ID，否则为 None。有效条件同 app/services/admin_auth.py 的 resolve_session。
+    """
+    if not admin_session_id.isdigit():
+        return None
+    statement = (
+        select(AdminAccount.admin_account_id)
+        .select_from(AdminSession)
+        .join(
+            AdminAccount,
+            (AdminAccount.tenant_id == AdminSession.tenant_id)
+            & (AdminAccount.admin_account_id == AdminSession.admin_account_id),
+        )
+        .where(
+            AdminSession.id == int(admin_session_id),
+            AdminSession.tenant_id == tenant_id,
+            AdminSession.revoked_at.is_(None),
+            AdminSession.expires_at > _DB_NOW,
+            AdminAccount.disabled_at.is_(None),
+        )
+    )
+    return connection.execute(statement).scalar_one_or_none()
+
+
+# --- 发起授权 ---
+
+
+def _share_channel(execution: Execution, channel_id: str):
+    """FOR SHARE 读本租户的这个入口行；不存在或属于别的租户为 None。"""
+    statement = (
+        select(SalesChannel.kind, SalesChannel.status, SalesChannel.platform)
+        .where(
+            SalesChannel.tenant_id == execution.context.tenant_id,
+            SalesChannel.channel_id == channel_id,
+        )
+        .with_for_update(read=True)
+    )
+    return execution.connection.execute(statement).first()
+
+
+def start_authorization(
+    execution: Execution, *, channel_id: str, key: bytes, admin_session_id: int | str
+) -> CommandResult:
+    """发起授权（给 run_admin 用的命令体）：201，data 为 oauth_state_id 与 expires_at。
+
+    入口不再是本租户 active 的 platform 入口时 409 STATE_CONFLICT
+    （{"reason": "channel_not_active"}）。主密钥与适配器由接口在调执行器之前判。
+    库里只存 state 的哈希；响应（因而幂等记录）里没有 state 原文。不改连接、不写运营日志。
+    """
+    channel = _share_channel(execution, channel_id)
+    if channel is None or channel.kind != PLATFORM or channel.status != ACTIVE:
+        details = {"reason": CHANNEL_NOT_ACTIVE}
+        raise ApiError(
+            409, STATE_CONFLICT, "the channel is not an active platform channel", details=details
+        )
+    connection = execution.connection
+    context = execution.context
+    now = connection.execute(select(_DB_NOW)).scalar_one()
+    expires_at = now + STATE_TTL
+    oauth_state_id = new_id(OAUTH_STATE_ID_PREFIX)
+    connection.execute(
+        insert(PlatformOAuthState).values(
+            oauth_state_id=oauth_state_id,
+            state_hash=state_hash(derive_state(key, oauth_state_id)),
+            tenant_id=context.tenant_id,
+            channel_id=channel_id,
+            platform=channel.platform,
+            credential_id=context.credential_id,
+            admin_session_id=_session_key(admin_session_id),
+            created_at=now,
+            expires_at=expires_at,
+        )
+    )
+    data = {"oauth_state_id": oauth_state_id, "expires_at": format_timestamp(expires_at)}
+    return CommandResult(data, 201)
+
+
+@dataclass(frozen=True)
+class AuthorizeRedirect:
+    """跳转的结果：ok 时 url 为平台授权页地址（带 state，不进日志），否则为 None。"""
+
+    result: str
+    url: str | None = field(default=None, repr=False)
+
+
+def authorize_redirect(
+    connection: Connection,
+    adapters: Mapping[str, PlatformAdapter],
+    key: bytes | None,
+    *,
+    tenant_id: str,
+    admin_session_id: int | str,
+    oauth_state_id: str,
+) -> AuthorizeRedirect:
+    """发起的那个会话拿平台授权页地址；普通读，不改 state 行，不提交。
+
+    按先后只给第一个结果：行不存在、属于别的租户、或不是这个会话发起的为 not_found；
+    用过为 used，过期为 expired；主密钥未配置为 token_key_missing；
+    没有行上那个平台的适配器为 adapter_missing；否则为 ok 与地址。
+    """
+    statement = select(
+        PlatformOAuthState.tenant_id,
+        PlatformOAuthState.admin_session_id,
+        PlatformOAuthState.platform,
+        PlatformOAuthState.expires_at,
+        PlatformOAuthState.used_at,
+        _DB_NOW.label("now"),
+    ).where(PlatformOAuthState.oauth_state_id == oauth_state_id)
+    row = connection.execute(statement).first()
+    if (
+        row is None
+        or row.tenant_id != tenant_id
+        or row.admin_session_id != _session_key(admin_session_id)
+    ):
+        return AuthorizeRedirect(NOT_FOUND)
+    checked = check_state(row, platform=row.platform, now=row.now)
+    if checked in (STATE_USED, STATE_EXPIRED):
+        return AuthorizeRedirect(checked)
+    if key is None:
+        return AuthorizeRedirect(TOKEN_KEY_MISSING)
+    adapter = adapters.get(row.platform)
+    if adapter is None:
+        return AuthorizeRedirect(ADAPTER_MISSING)
+    return AuthorizeRedirect(REDIRECT_OK, adapter.authorize_url(derive_state(key, oauth_state_id)))
+
+
+# --- 授权回调 ---
+
+
+@dataclass(frozen=True)
+class _Pending:
+    """第 1 步读到、可以去换令牌的授权。"""
+
+    tenant_id: str
+    channel_id: str
+    platform_shop_id: str
+    credential_id: str
+    account_id: str
+    created_at: datetime
+
+
+def _claim_state(
+    engine: Engine, *, platform: str, state: str, code: str | None, usable: bool
+) -> tuple[str, _Pending | None]:
+    """第 1 步：短事务 FOR UPDATE 读 state 行，没用过的设上 used_at；返回 (结果, 授权)。
+
+    结果为 expired、failed，或 ok（这时授权非空）。usable 为主密钥与适配器都在。
+    """
+    if not isinstance(state, str) or not state:
+        return FAILED, None
+    statement = (
+        select(
+            PlatformOAuthState.oauth_state_id,
+            PlatformOAuthState.tenant_id,
+            PlatformOAuthState.channel_id,
+            PlatformOAuthState.platform,
+            PlatformOAuthState.credential_id,
+            PlatformOAuthState.admin_session_id,
+            PlatformOAuthState.created_at,
+            PlatformOAuthState.expires_at,
+            PlatformOAuthState.used_at,
+            _DB_NOW.label("now"),
+        )
+        .where(PlatformOAuthState.state_hash == state_hash(state))
+        .with_for_update()
+    )
+    with engine.begin() as connection:
+        row = connection.execute(statement).first()
+        if row is not None and row.used_at is None:
+            # 用过即作废，不论之后结果如何。
+            connection.execute(
+                update(PlatformOAuthState)
+                .where(PlatformOAuthState.oauth_state_id == row.oauth_state_id)
+                .values(used_at=NOW)
+            )
+        checked = check_state(row, platform=platform, now=row.now if row is not None else None)
+        if checked == STATE_EXPIRED:
+            return EXPIRED, None
+        if checked != STATE_OK:
+            return FAILED, None
+        account_id = _session_account(connection, row.tenant_id, row.admin_session_id)
+        if account_id is None or code is None or not usable:
+            return FAILED, None
+        shop_id = connection.execute(
+            select(SalesChannel.platform_shop_id).where(
+                SalesChannel.tenant_id == row.tenant_id,
+                SalesChannel.channel_id == row.channel_id,
+            )
+        ).scalar_one_or_none()
+    if shop_id is None:
+        return FAILED, None
+    return STATE_OK, _Pending(
+        tenant_id=row.tenant_id,
+        channel_id=row.channel_id,
+        platform_shop_id=shop_id,
+        credential_id=row.credential_id,
+        account_id=account_id,
+        created_at=row.created_at,
+    )
+
+
+def _exchange(
+    adapter: PlatformAdapter, pending: _Pending, code: str, extra: Mapping[str, str]
+) -> tuple[TokenGrant, dict[str, str]] | None:
+    """第 2 步（事务外）：换令牌并 normalize 能力；任何不合格为 None。"""
+    try:
+        grant = adapter.exchange_code(code, extra)
+    except PlatformError as exc:
+        _log.warning(
+            "platform authorization %s/%s: %s",
+            pending.tenant_id,
+            pending.channel_id,
+            describe_error(exc),
+        )
+        return None
+    if grant.shop_id != pending.platform_shop_id:
+        _log.warning(
+            "platform authorization %s/%s: shop id mismatch", pending.tenant_id, pending.channel_id
+        )
+        return None
+    try:
+        capabilities = normalize_capabilities(dict(grant.capabilities))
+    except (TypeError, ValueError) as exc:
+        _log.warning(
+            "platform authorization %s/%s: invalid capabilities (%s)",
+            pending.tenant_id,
+            pending.channel_id,
+            type(exc).__name__,
+        )
+        return None
+    return grant, capabilities
+
+
+def _disconnected_since(connection: Connection, pending: _Pending) -> bool:
+    """这个入口在发起授权之后（含同一时刻）有 connection_disconnected 的日志。"""
+    statement = (
+        select(PlatformOpsLog.id)
+        .where(
+            PlatformOpsLog.tenant_id == pending.tenant_id,
+            PlatformOpsLog.action == CONNECTION_DISCONNECTED,
+            PlatformOpsLog.object_type == CHANNEL,
+            PlatformOpsLog.object_id == pending.channel_id,
+            PlatformOpsLog.created_at >= pending.created_at,
+        )
+        .limit(1)
+    )
+    return connection.execute(statement).first() is not None
+
+
+def _store_authorization(
+    engine: Engine,
+    key: bytes,
+    pending: _Pending,
+    grant: TokenGrant,
+    capabilities: dict[str, str],
+    request_id: str,
+) -> bool:
+    """第 3 步：单独的短事务存下令牌并写 connection_authorized，返回是否存了。
+
+    入口已不是 active 的 platform 入口，或发起授权之后被断开过时什么也不写。
+    """
+    tenant_id, channel_id = pending.tenant_id, pending.channel_id
+    access = _seal(key, tenant_id, channel_id, grant.access_token, ACCESS)
+    refresh = _seal(key, tenant_id, channel_id, grant.refresh_token, REFRESH)
+    with engine.begin() as connection:
+        channel = connection.execute(
+            select(SalesChannel.kind, SalesChannel.status)
+            .where(SalesChannel.tenant_id == tenant_id, SalesChannel.channel_id == channel_id)
+            .with_for_update()
+        ).first()
+        row = _lock_connection(connection, tenant_id, channel_id)
+        if channel is None or channel.kind != PLATFORM or channel.status != ACTIVE:
+            return False
+        if row is None or _disconnected_since(connection, pending):
+            return False
+        connection.execute(
+            update(PlatformConnection)
+            .where(*_connection_where(tenant_id, channel_id))
+            .values(
+                access_token_ciphertext=access,
+                access_token_expires_at=grant.access_expires_at,
+                refresh_token_ciphertext=refresh,
+                refresh_token_expires_at=grant.refresh_expires_at,
+                status=ACTIVE,
+                capabilities=capabilities,
+                last_refreshed_at=NOW,
+                updated_at=NOW,
+            )
+        )
+        connection.execute(
+            insert(PlatformOpsLog).values(
+                tenant_id=tenant_id,
+                action=CONNECTION_AUTHORIZED,
+                object_type=CHANNEL,
+                object_id=channel_id,
+                before=_log_values(channel_id, row.status, row.mode, row.capabilities),
+                after=_log_values(channel_id, ACTIVE, row.mode, capabilities),
+                reason=None,
+                credential_id=pending.credential_id,
+                actor_ref=pending.account_id,
+                actor_role=STOCK_ADMIN,
+                request_id=request_id,
+            )
+        )
+    return True
+
+
+def complete_authorization(
+    engine: Engine,
+    adapters: Mapping[str, PlatformAdapter],
+    secrets: PlatformSecrets,
+    *,
+    platform: str,
+    code: str | None,
+    state: str,
+    extra: Mapping[str, str],
+    request_id: str,
+) -> str:
+    """授权回调：返回 authorized、failed 或 expired（只给回调跳转用）。
+
+    第 1 步短事务认领 state 行（用过即作废）并判 state、发起的会话、code、主密钥与适配器；
+    第 2 步事务外换令牌，判店铺 ID 与能力矩阵；第 3 步单独的短事务立即存下令牌
+    （契约 §8.6 第 4 条）。失败都不改连接；日志只记结果与 describe_error。
+    """
+    key = secrets.token_key
+    adapter = adapters.get(platform)
+    usable = key is not None and adapter is not None
+    claimed, pending = _claim_state(
+        engine, platform=platform, state=state, code=code, usable=usable
+    )
+    if pending is None:
+        _log.info("platform authorization callback for %s: %s", platform, claimed)
+        return claimed
+    exchanged = _exchange(adapter, pending, code, extra)
+    if exchanged is None:
+        return FAILED
+    grant, capabilities = exchanged
+    if not _store_authorization(engine, key, pending, grant, capabilities, request_id):
+        _log.info(
+            "platform authorization %s/%s: channel changed meanwhile, tokens dropped",
+            pending.tenant_id,
+            pending.channel_id,
+        )
+        return FAILED
+    _log.info("platform authorization %s/%s: authorized", pending.tenant_id, pending.channel_id)
+    return AUTHORIZED
+
+
+# --- 断开 ---
+
+
+@dataclass(frozen=True)
+class DisconnectBody:
+    """接口校验过的断开正文。"""
+
+    channel_id: str
+    reason: str | None
+
+
+def disconnect_connection(execution: Execution, body: DisconnectBody) -> CommandResult:
+    """断开连接（给 run_admin 用的命令体）：200，data 为运营日志里的断开之后的值。
+
+    入口 inactive 的也可以断开。已是 not_connected 时 409 STATE_CONFLICT
+    （{"reason": "not_connected"}）。清空令牌、status 改为 not_connected、能力改为空对象，
+    mode 不变；这个入口未用的授权 state 都设上 used_at。不去平台撤销授权。
+    """
+    connection = execution.connection
+    context = execution.context
+    channel_id = body.channel_id
+    row = _lock_connection(connection, context.tenant_id, channel_id)
+    if row is None or row.status == NOT_CONNECTED:
+        details = {"reason": NOT_CONNECTED}
+        raise ApiError(409, STATE_CONFLICT, "the channel is not connected", details=details)
+    connection.execute(
+        update(PlatformConnection)
+        .where(*_connection_where(context.tenant_id, channel_id))
+        .values(
+            access_token_ciphertext=None,
+            access_token_expires_at=None,
+            refresh_token_ciphertext=None,
+            refresh_token_expires_at=None,
+            status=NOT_CONNECTED,
+            capabilities={},
+            updated_at=NOW,
+        )
+    )
+    connection.execute(
+        update(PlatformOAuthState)
+        .where(
+            PlatformOAuthState.tenant_id == context.tenant_id,
+            PlatformOAuthState.channel_id == channel_id,
+            PlatformOAuthState.used_at.is_(None),
+        )
+        .values(used_at=NOW)
+    )
+    actor = _context_actor(execution)
+    after = _log_values(channel_id, NOT_CONNECTED, row.mode, {})
+    connection.execute(
+        insert(PlatformOpsLog).values(
+            tenant_id=context.tenant_id,
+            action=CONNECTION_DISCONNECTED,
+            object_type=CHANNEL,
+            object_id=channel_id,
+            before=_log_values(channel_id, row.status, row.mode, row.capabilities),
+            after=after,
+            reason=body.reason,
+            credential_id=context.credential_id,
+            actor_ref=actor.ref,
+            actor_role=actor.role,
+            request_id=context.request_id,
+        )
+    )
+    return CommandResult(after)
