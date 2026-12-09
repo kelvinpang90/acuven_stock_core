@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api import (
     admin_allocations,
     admin_catalog,
+    admin_connections,
     admin_counts,
     admin_listings,
     admin_platform_ops,
@@ -41,6 +42,7 @@ from app.config import Settings
 from app.db import make_engine
 from app.domain.environment import DEMO, PRODUCTION, admin_enabled_error, health_payload
 from app.domain.periodic import periodic_status
+from app.platforms.registry import build_adapters
 from app.services.instance import instance_check_error
 from app.services.periodic import PeriodicTask, stop_all
 from app.services.platform_config import UNCONFIGURED, load_platform_secrets
@@ -184,6 +186,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.admin_enabled = settings.admin_enabled
     # 平台授权、令牌刷新与告警推送从这里取主密钥与 Telegram 配置；未配置的项为 None。
     app.state.platform_secrets = platform_secrets
+    # 平台的接口与作业从这里取适配器（测试换成模拟平台）；开关为假时为空字典。
+    app.state.platform_adapters = build_adapters(settings) if settings.admin_enabled else {}
     # 进入 lifespan 时设置。
     app.state.security_event_purge = None
     app.state.reservation_expiry = None
@@ -215,6 +219,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(admin_session.router)
         app.include_router(admin_allocations.router)
         app.include_router(admin_catalog.router)
+        app.include_router(admin_connections.router)
         app.include_router(admin_counts.router)
         app.include_router(admin_listings.router)
         app.include_router(admin_platform_ops.router)

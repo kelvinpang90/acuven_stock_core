@@ -1,4 +1,4 @@
-"""后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单、人工核对
+"""后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单、人工核对、平台连接
 与盘点前的收件箱检查（契约 §8.6 第 2 条、§3.1、§3.2、§2.9、§5.10、§8.3 的
 INBOX_NOT_DRAINED，0.22），
 以及之后的后台接口共用的 ID 形状校验与列表分页规则。
@@ -34,7 +34,7 @@ from dataclasses import dataclass, fields
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Connection, and_, func, or_, select, text, tuple_
+from sqlalchemy import Connection, and_, case, func, or_, select, text, tuple_
 
 from app.domain.allocations import manual_check_overdue
 from app.domain.catalog import ACTIVE
@@ -460,21 +460,23 @@ def read_listings(
 
 @dataclass(frozen=True)
 class ChannelEntry:
-    """一个入口所属的租户、种类与状态（不按租户过滤，供接口判跨租户）。"""
+    """一个入口所属的租户、种类、状态与平台（不按租户过滤，供接口判跨租户）。"""
 
     tenant_id: str
     kind: str
     status: str
+    platform: str | None = None  # 只有 platform 入口才有
 
 
 def read_channel_entry(connection: Connection, channel_id: str) -> ChannelEntry | None:
     """这个入口（不存在为 None）；不按租户过滤。"""
+    columns = (SalesChannel.tenant_id, SalesChannel.kind, SalesChannel.status)
     row = connection.execute(
-        select(SalesChannel.tenant_id, SalesChannel.kind, SalesChannel.status).where(
-            SalesChannel.channel_id == channel_id
-        )
+        select(*columns, SalesChannel.platform).where(SalesChannel.channel_id == channel_id)
     ).first()
-    return None if row is None else ChannelEntry(row.tenant_id, row.kind, row.status)
+    if row is None:
+        return None
+    return ChannelEntry(row.tenant_id, row.kind, row.status, row.platform)
 
 
 # 列表的 attention 取这个值时列出 attention 非空的订单。
@@ -707,6 +709,100 @@ def read_manual_checks(
     records = [manual_check_record(row) for row in connection.execute(statement).mappings()]
     overdue = _manual_check_overdue(connection, tenant_id, channel_id)
     return ManualCheckList(_page(records, limit, manual_check_cursor), overdue)
+
+
+# --- 平台连接 ---
+
+
+@dataclass(frozen=True)
+class ConnectionRecord:
+    """一个 platform 入口的连接行连同入口的列与收件箱积压；不含令牌，只有是否存着令牌。"""
+
+    channel_id: str
+    platform: str
+    platform_shop_id: str
+    channel_status: str
+    mode: str
+    mode_changed_at: datetime
+    takeover_at: datetime | None
+    status: str
+    app_profile: str
+    capabilities: Any  # 库里存的原样，由接口 normalize
+    has_token: bool
+    access_expires_at: datetime | None
+    refresh_expires_at: datetime | None
+    last_refreshed_at: datetime | None
+    last_synced_at: datetime | None
+    pull_cursor: datetime | None
+    inbox_backlog: int  # 这个入口 applied_at 为空的收件箱事件数
+    oldest_pending_received_at: datetime | None  # 其中最早的 received_at
+
+
+def read_connections(
+    connection: Connection, tenant_id: str, channel_id: str | None = None
+) -> list[ConnectionRecord]:
+    """本租户全部 platform 入口（不论 active 与否）的连接，按 channel_id 升序；
+    channel_id 不为 None 时只读这一个入口。
+
+    一条语句读完（积压是同一语句里的分组子查询），不用另开读快照：
+    断开命令在执行器的事务里用它读断开之后的表示。令牌列只判是否为空，不读出来。
+    """
+    backlog = (
+        select(
+            PlatformEvent.channel_id,
+            func.count().label("inbox_backlog"),
+            func.min(PlatformEvent.received_at).label("oldest_pending_received_at"),
+        )
+        .where(PlatformEvent.tenant_id == tenant_id, PlatformEvent.applied_at.is_(None))
+        .group_by(PlatformEvent.channel_id)
+        .subquery()
+    )
+    has_token = or_(
+        PlatformConnection.access_token_ciphertext.is_not(None),
+        PlatformConnection.refresh_token_ciphertext.is_not(None),
+    )
+    statement = (
+        select(
+            SalesChannel.channel_id,
+            SalesChannel.platform,
+            SalesChannel.platform_shop_id,
+            SalesChannel.status.label("channel_status"),
+            PlatformConnection.mode,
+            PlatformConnection.mode_changed_at,
+            PlatformConnection.takeover_at,
+            PlatformConnection.status,
+            PlatformConnection.app_profile,
+            PlatformConnection.capabilities,
+            case((has_token, 1), else_=0).label("has_token"),
+            PlatformConnection.access_token_expires_at.label("access_expires_at"),
+            PlatformConnection.refresh_token_expires_at.label("refresh_expires_at"),
+            PlatformConnection.last_refreshed_at,
+            PlatformConnection.last_synced_at,
+            PlatformConnection.pull_cursor,
+            func.coalesce(backlog.c.inbox_backlog, 0).label("inbox_backlog"),
+            backlog.c.oldest_pending_received_at,
+        )
+        .select_from(SalesChannel)
+        .join(
+            PlatformConnection,
+            and_(
+                PlatformConnection.tenant_id == SalesChannel.tenant_id,
+                PlatformConnection.channel_id == SalesChannel.channel_id,
+            ),
+        )
+        .outerjoin(backlog, backlog.c.channel_id == SalesChannel.channel_id)
+        .where(SalesChannel.tenant_id == tenant_id, SalesChannel.kind == PLATFORM)
+    )
+    if channel_id is not None:
+        statement = statement.where(SalesChannel.channel_id == channel_id)
+    statement = statement.order_by(SalesChannel.channel_id)
+    records = []
+    for row in connection.execute(statement).mappings():
+        values = dict(row)
+        values["has_token"] = bool(values["has_token"])
+        values["inbox_backlog"] = int(values["inbox_backlog"])
+        records.append(ConnectionRecord(**values))
+    return records
 
 
 # --- 盘点单 ---
