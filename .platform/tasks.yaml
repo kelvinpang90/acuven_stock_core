@@ -4506,7 +4506,7 @@ tasks:
       第 3 步，平台返回令牌后立即用一个单独的短事务存下（契约 8.6 第 4 条）：FOR UPDATE 入口行与连接行；入口已不是 active 的 platform 入口，或这个入口在 state 的 created_at 之后有 connection_disconnected 的日志（发起授权之后被停用或断开了）时不存、得 failed（补的）；否则 access 与 refresh 各用一个新 nonce 加密，写两列密文与到期时间、status 改为 active、capabilities、last_refreshed_at；同一事务写一条 platform_ops_log（action connection_authorized，object_type channel、object_id 为 channel_id，before 与 after 为 channel_id、status、mode、capabilities 四个键，credential_id 为 state 行上的管理员主体，actor_ref 为这个会话的管理员账号 ID，actor_role 为 stock_admin，request_id 为本次回调的）；得 authorized。
       三，disconnect_connection(execution, body)：给 run_admin 用的命令体（正文 channel_id 与 reason，已由接口校验）。事务里 FOR UPDATE 连接行（入口 inactive 的也可以断开，免得停用的入口留着令牌）；status 已是 not_connected 时 409 STATE_CONFLICT（{"reason": "not_connected"}），active、auth_failed、revoked 都可以断开；清空两列密文与到期时间、status 改为 not_connected、capabilities 改为空对象，mode 不变，并把这个入口 used_at 为空的 platform_oauth_states 都设上 used_at（未完成的授权作废）；写 platform_ops_log（connection_disconnected，键同上，reason 为正文的，操作主体列取上下文）。不去平台撤销授权（平台未必提供，运行手册写明到卖家后台撤销）。
       明确不做：接口（CORE-TASK-116、126）；切换模式（CORE-TASK-120）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-115
       - CORE-TASK-099
