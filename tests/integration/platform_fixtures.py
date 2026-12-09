@@ -231,6 +231,24 @@ def store_tokens(
     return refresh
 
 
+def set_takeover(
+    engine: Engine,
+    world: PlatformWorld,
+    takeover_at: datetime | None,
+    channel_id: str | None = None,
+) -> None:
+    """把这个入口（默认 world 的 platform 入口）连接的接管点直接改成 takeover_at，提交。"""
+    with engine.begin() as db:
+        db.execute(
+            update(PlatformConnection)
+            .where(
+                PlatformConnection.tenant_id == world.tenant_id,
+                PlatformConnection.channel_id == (channel_id or world.channel_id),
+            )
+            .values(takeover_at=takeover_at)
+        )
+
+
 def add_admin(engine: Engine, world: PlatformWorld) -> str:
     """这个租户的一个 admin 主体（后台登记的收件箱行记它），提交；返回 credential_id。"""
     credential_id = new_id("cred")
