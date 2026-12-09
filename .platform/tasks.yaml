@@ -4565,7 +4565,7 @@ tasks:
       一，GET /api/v1/platforms/{platform}/oauth/callback：公网路由，不要求登录（会话 cookie 是 SameSite=Strict，不随平台的跳转带来，会话的绑定在 CORE-TASK-115 的服务里按 state 行上的会话 ID 查）；platform 只收 shopee、tiktok_shop，其余 404。查询参数 state 必须恰好一个、1 到 512 个字符，不合格直接得 failed、不进服务（这时没有可作废的行）。code 恰好一个、1 到 512 个字符时传给服务；缺、多于一个或超长时传 None（服务得 failed 并作废 state）。其余查询参数作为 extra 传给服务（平台可能在回调里带店铺 ID）：按查询串里的先后取前 10 个不同的参数名（error 之类也算在内），同名的只取第一个值；名或第一个值超过 512 个字符的，这个参数名整个丢掉、不计入 10 个。调 complete_authorization（没有这个平台的适配器时它得 failed 并作废 state，见 CORE-TASK-127）；一律 303 跳到 /admin/connections?oauth=<结果>（authorized、failed、expired），响应不带 code、state 与 extra，带 Cache-Control: no-store 与 Referrer-Policy: no-referrer；数据库不可用回 503（不跳转；第 1 步之后出的错，state 可能已作废，管理员重新发起授权即可）。进程日志只记平台与结果，不记查询串。
       二，作业：create_app 在后台开关为真时建两个定时任务放进 periodic_tasks：platform-token-refresh（周期取 CORE-TASK-111 的 JOB_INTERVALS，调 refresh_tokens，数据库名照现有锁名的取法）与 platform-oauth-state-purge（调 purge_oauth_states）；lifespan 与现有任务一起启动、一起并行停止，就绪检查列出它们。开关为假时不建、就绪检查不列。
       明确不做：webhook（CORE-TASK-119）；其余平台作业（CORE-TASK-119、122、125）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-116
     acceptance_criteria:
