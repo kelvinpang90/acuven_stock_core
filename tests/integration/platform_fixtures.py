@@ -4,6 +4,7 @@ create_world 直接插行建一个租户：地点、live 的池（切 live 的�
 一个 platform 入口（连同连接行与租户的写入暂停行）与一个 backoffice 入口，提交。
 SKU、平台商品与配额行由各自的函数另建、提交；连接的加密令牌由 store_tokens 写。
 发布要的对账、写入暂停、改挂与解除待核对也由各自的函数直接造数（不经后台命令的判定）。
+要过不变量自查的余额用 receive_stock 照流水加（set_allocation 的 stock_balance 不写流水）。
 
 测试结束时在 finally 里 purge_tenant 删掉这个租户的全部行：
 池行上 went_live_credential_id 指向 credentials 的外键是 use_alter 的，
@@ -24,7 +25,7 @@ from app.domain.ids import new_id
 from app.domain.platform_auth import AVAILABLE, CAPABILITIES
 from app.domain.platform_cipher import ACCESS, NONCE_BYTES, REFRESH, encrypt_token
 from app.models.catalog import NOW, CatalogChange, Product, Sku, Tenant
-from app.models.inventory import Location, SalesChannel, StockBalance, StockPool
+from app.models.inventory import LedgerEntry, Location, SalesChannel, StockBalance, StockPool
 from app.models.platform import ChannelAllocation, PlatformOrder, PoolAllocation, SkuListing
 from app.models.platform_ops import (
     PlatformConnection,
@@ -439,13 +440,73 @@ def set_allocation(
         )
 
 
+def receive_stock(engine: Engine, world: PlatformWorld, sku_id: str, quantity: int) -> None:
+    """照一条 RECEIPT 流水给这个 SKU 的余额行（须已建，如经 set_allocation）加 quantity 件，
+    流水与余额行同一事务改、版本加一，不变量自查第 1 项照样对得上，提交。
+    """
+    where = (
+        StockBalance.tenant_id == world.tenant_id,
+        StockBalance.pool_id == world.pool_id,
+        StockBalance.sku_id == sku_id,
+    )
+    with engine.begin() as db:
+        row = db.execute(
+            select(
+                StockBalance.stock_balance,
+                StockBalance.reserved,
+                StockBalance.unavailable,
+                StockBalance.paid_pending_dispatch,
+                StockBalance.balance_version,
+            )
+            .where(*where)
+            .with_for_update()
+        ).one()
+        version = row.balance_version + 1
+        db.execute(
+            insert(LedgerEntry).values(
+                entry_id=new_id("led"),
+                tenant_id=world.tenant_id,
+                pool_id=world.pool_id,
+                sku_id=sku_id,
+                entry_type="RECEIPT",
+                stock_balance_delta=quantity,
+                reserved_delta=0,
+                unavailable_delta=0,
+                paid_pending_dispatch_delta=0,
+                stock_balance_after=row.stock_balance + quantity,
+                reserved_after=row.reserved,
+                unavailable_after=row.unavailable,
+                paid_pending_dispatch_after=row.paid_pending_dispatch,
+                balance_version_after=version,
+                command_id=new_id("cmd"),
+                credential_id=world.system_credential_id,
+                occurred_at=NOW,
+            )
+        )
+        db.execute(
+            update(StockBalance)
+            .where(*where)
+            .values(
+                stock_balance=row.stock_balance + quantity,
+                balance_version=version,
+                updated_at=NOW,
+            )
+        )
+
+
 def add_reconciliation_run(
-    engine: Engine, world: PlatformWorld, *, started_at=NOW, finished: bool = True
+    engine: Engine,
+    world: PlatformWorld,
+    *,
+    started_at=NOW,
+    finished: bool = True,
+    trigger: str = "scheduled",
+    credential_id: str | None = None,
 ) -> str:
-    """这个租户的一次定时对账，提交；返回 run_id。
+    """这个租户的一次对账（默认定时的），提交；返回 run_id。
 
     started_at 可以是 SQL 表达式（默认数据库时间）；finished 为真时 finished_at 取数据库时间、
-    差异数为 0，否则两者为空（还没跑完）。
+    差异数为 0，否则两者为空（还没跑完）。trigger 为 manual 时要给发起的 credential_id。
     """
     run_id = new_id("rec")
     with engine.begin() as db:
@@ -453,8 +514,8 @@ def add_reconciliation_run(
             insert(ReconciliationRun).values(
                 run_id=run_id,
                 tenant_id=world.tenant_id,
-                trigger="scheduled",
-                credential_id=None,
+                trigger=trigger,
+                credential_id=credential_id,
                 started_at=started_at,
                 finished_at=NOW if finished else None,
                 discrepancy_count=0 if finished else None,
