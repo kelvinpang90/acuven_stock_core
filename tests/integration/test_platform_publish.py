@@ -226,8 +226,11 @@ def new_order_id() -> str:
 def sell(
     engine: Engine, world: PlatformWorld, platform: MockPlatform, item: Listed, quantity: int
 ) -> str:
-    """平台上新卖出 quantity 件：一张 2 分钟前下单的新订单，平台自己扣掉展示量；返回订单号。"""
-    at = db_now(engine) - timedelta(minutes=2)
+    """平台上新卖出 quantity 件：一张 30 秒前下单的新订单，平台自己扣掉展示量；返回订单号。
+
+    要晚于上一轮补拉推到的游标（数据库时间减 1 分钟），否则补拉拉不到它。
+    """
+    at = db_now(engine) - timedelta(seconds=30)
     order_id = new_order_id()
     platform.set_order(
         OrderSnapshot(
