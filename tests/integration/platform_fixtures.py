@@ -3,6 +3,7 @@
 create_world 直接插行建一个租户：地点、live 的池（切 live 的主体是 system 主体）、
 一个 platform 入口（连同连接行与租户的写入暂停行）与一个 backoffice 入口，提交。
 SKU、平台商品与配额行由各自的函数另建、提交；连接的加密令牌由 store_tokens 写。
+发布要的对账、写入暂停、改挂与解除待核对也由各自的函数直接造数（不经后台命令的判定）。
 
 测试结束时在 finally 里 purge_tenant 删掉这个租户的全部行：
 池行上 went_live_credential_id 指向 credentials 的外键是 use_alter 的，
@@ -14,17 +15,23 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from secrets import token_bytes
 
-from sqlalchemy import Connection, Engine, insert, text, update
+from sqlalchemy import Connection, Engine, insert, select, text, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.domain.catalog import LISTING_RELINKED
 from app.domain.ids import new_id
 from app.domain.platform_auth import AVAILABLE, CAPABILITIES
 from app.domain.platform_cipher import ACCESS, NONCE_BYTES, REFRESH, encrypt_token
-from app.models.catalog import Product, Sku, Tenant
+from app.models.catalog import NOW, CatalogChange, Product, Sku, Tenant
 from app.models.inventory import Location, SalesChannel, StockBalance, StockPool
 from app.models.platform import ChannelAllocation, PlatformOrder, PoolAllocation, SkuListing
-from app.models.platform_ops import PlatformConnection, PlatformWritePause
+from app.models.platform_ops import (
+    PlatformConnection,
+    PlatformOpsLog,
+    PlatformWritePause,
+    ReconciliationRun,
+)
 from app.models.service_auth import Credential
 
 ACTIVE = "active"
@@ -430,6 +437,134 @@ def set_allocation(
             )
             .on_duplicate_key_update(**values)
         )
+
+
+def add_reconciliation_run(
+    engine: Engine, world: PlatformWorld, *, started_at=NOW, finished: bool = True
+) -> str:
+    """这个租户的一次定时对账，提交；返回 run_id。
+
+    started_at 可以是 SQL 表达式（默认数据库时间）；finished 为真时 finished_at 取数据库时间、
+    差异数为 0，否则两者为空（还没跑完）。
+    """
+    run_id = new_id("rec")
+    with engine.begin() as db:
+        db.execute(
+            insert(ReconciliationRun).values(
+                run_id=run_id,
+                tenant_id=world.tenant_id,
+                trigger="scheduled",
+                credential_id=None,
+                started_at=started_at,
+                finished_at=NOW if finished else None,
+                discrepancy_count=0 if finished else None,
+            )
+        )
+    return run_id
+
+
+def set_write_pause(engine: Engine, world: PlatformWorld, paused: bool) -> None:
+    """直接设上或解除这个租户的自动写平台暂停（设上与解除各记 system 主体），提交。"""
+    if paused:
+        values = {
+            "paused": True,
+            "set_credential_id": world.system_credential_id,
+            "set_at": NOW,
+            "set_reason": "restore",
+        }
+    else:
+        values = {
+            "paused": False,
+            "cleared_credential_id": world.system_credential_id,
+            "cleared_at": NOW,
+            "cleared_reason": "checked",
+        }
+    with engine.begin() as db:
+        db.execute(
+            update(PlatformWritePause)
+            .where(PlatformWritePause.tenant_id == world.tenant_id)
+            .values(updated_at=NOW, **values)
+        )
+
+
+def relink_listing(engine: Engine, world: PlatformWorld, listing_id: str, sku_id: str) -> None:
+    """把这条平台商品直接改挂到 sku_id：行的 sku_id 改掉、版本加一，并照改挂命令的形状
+    追加一条 catalog_changes（object_type listing），提交。不做改挂命令的判定。
+    """
+    with engine.begin() as db:
+        listing = db.execute(
+            select(SkuListing.sku_id, SkuListing.version).where(
+                SkuListing.tenant_id == world.tenant_id, SkuListing.listing_id == listing_id
+            )
+        ).one()
+        product_id = db.execute(
+            select(Sku.product_id).where(Sku.tenant_id == world.tenant_id, Sku.sku_id == sku_id)
+        ).scalar_one()
+        version = listing.version + 1
+        db.execute(
+            update(SkuListing)
+            .where(SkuListing.tenant_id == world.tenant_id, SkuListing.listing_id == listing_id)
+            .values(sku_id=sku_id, version=version, updated_at=NOW)
+        )
+        db.execute(
+            insert(CatalogChange).values(
+                tenant_id=world.tenant_id,
+                event_type=LISTING_RELINKED,
+                object_type="listing",
+                object_id=listing_id,
+                product_id=product_id,
+                version=version,
+                changes={"sku_id": {"before": listing.sku_id, "after": sku_id}},
+                credential_id=world.system_credential_id,
+                actor_ref="admin-1",
+                actor_role="catalog_admin",
+                reason="relink",
+                request_id=new_id("req"),
+                idempotency_key=new_id("idem"),
+            )
+        )
+
+
+def clear_review_hold(
+    engine: Engine,
+    world: PlatformWorld,
+    sku_id: str,
+    *,
+    log: bool = True,
+    channel_id: str | None = None,
+) -> None:
+    """直接解除这个 SKU 在这个入口（默认 world 的 platform 入口）的待核对，提交。
+
+    log 为真时同一事务追加一条 review_hold_cleared 运营日志，形状照 CORE-TASK-121 写的：
+    object_type sku、object_id 为 sku_id、after 里的 channel_id 为这个入口。
+    """
+    channel_id = channel_id or world.channel_id
+    with engine.begin() as db:
+        db.execute(
+            update(ChannelAllocation)
+            .where(
+                ChannelAllocation.tenant_id == world.tenant_id,
+                ChannelAllocation.channel_id == channel_id,
+                ChannelAllocation.sku_id == sku_id,
+            )
+            .values(review_hold=False, review_reason=None, review_since=None, updated_at=NOW)
+        )
+        if log:
+            db.execute(
+                insert(PlatformOpsLog).values(
+                    tenant_id=world.tenant_id,
+                    action="review_hold_cleared",
+                    object_type="sku",
+                    object_id=sku_id,
+                    before={"channel_id": channel_id, "review_hold": True},
+                    after={"channel_id": channel_id, "review_hold": False},
+                    reason="checked",
+                    credential_id=world.system_credential_id,
+                    actor_ref=None,
+                    actor_role=None,
+                    request_id=None,
+                )
+            )
 
 
 _TENANT_TABLES = text(
