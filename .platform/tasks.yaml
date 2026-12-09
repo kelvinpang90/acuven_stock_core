@@ -4817,7 +4817,7 @@ tasks:
       三，正文：第一行固定为 Core 平台告警（与巡检那条链路区分，设计第 8 节），之后每行一项：告警种类、入口的 platform 与 channel_id、sku_id、平台订单的 order_ref、detail（按 CORE-TASK-115 的规则只有 ID、件数与错误码，整个对象写成紧凑的 JSON）、是否已超时、alert_id；不含令牌、平台返回的原文与顾客资料；超过 1000 个字符截断。
       四，build_sender(secrets)：telegram_token 与 telegram_chat_id 都有时返回 TelegramSender，否则返回 None。
       明确不做：挂作业与告警的后台接口（CORE-TASK-125）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-115
       - CORE-TASK-114
