@@ -49,6 +49,8 @@ TOKEN_REFRESH = "platform-token-refresh"
 STATE_PURGE = "platform-oauth-state-purge"
 INBOX = "platform-inbox"
 ORDER_PULL = "platform-order-pull"
+PUBLISH = "platform-publish"
+READBACK = "platform-readback"
 BASE_TASKS = ["reservation-expiry", "security-event-purge"]
 
 
@@ -340,8 +342,11 @@ def test_the_switch_on_lists_the_platform_jobs_and_runs_them_with_the_app(engine
     app = production_app(engine, admin_enabled=True)
     try:
         client = TestClient(app, base_url=BASE_URL)
-        # 收件箱与补拉两个作业由 CORE-TASK-119 挂上（另见 test_platform_jobs）。
-        expected = sorted([*BASE_TASKS, TOKEN_REFRESH, STATE_PURGE, INBOX, ORDER_PULL])
+        # 收件箱与补拉两个作业由 CORE-TASK-119 挂上，发布与读回由 CORE-TASK-122 挂上
+        # （另见 test_platform_jobs）。
+        expected = sorted(
+            [*BASE_TASKS, TOKEN_REFRESH, STATE_PURGE, INBOX, ORDER_PULL, PUBLISH, READBACK]
+        )
         assert task_names(client) == expected
         # 与现有任务一起启动、一起停止（首次等 60 秒，测试里不会自己跑）。
         with client:

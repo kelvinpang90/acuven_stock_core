@@ -1,8 +1,12 @@
-"""库存发布的服务（docs/PLATFORM_CHANNELS.md 第 4 节只写绝对值、什么时候写、发布前先补拉、
-逐个 SKU 记结果，第 5 节自动写平台暂停与待核对；契约 0.22 §3.1、§3.2，工作包 P4d 的发布部分）。
+"""库存发布与读回的服务（docs/PLATFORM_CHANNELS.md 第 4 节只写绝对值、什么时候写、发布前先补拉、
+逐个 SKU 记结果、读回比对，第 5 节自动写平台暂停与待核对；契约 0.22 §3.1、§3.2，工作包 P4d）。
 
 - PublishRunner.run_round：作业 platform-publish 的一轮。在专用连接上取作业锁，取不到返回
-  SKIPPED（用法同 platform_connections.refresh_tokens）；挂作业由 CORE-TASK-122 做。
+  SKIPPED（用法同 platform_connections.refresh_tokens）。
+- readback：读回比对一个入口上的一些 SKU，返回每个 SKU 的 matched、mismatched、failed 或
+  skipped（对账 CORE-TASK-123 也用它）。
+- ReadbackRunner.run_round：作业 platform-readback 的一轮。不取作业锁（只读平台，设上待核对
+  在行锁下做、是幂等的；补的）；写入暂停设上时照常读与比对。
 
 什么时候写（不建队列表，每轮从现状算出，补的）。对象是“SKU × 入口”上的一条平台商品，前提：
 入口的连接 auto_sync_allowed；这个租户已有一次 started_at 晚于入口 mode_changed_at、跑完了的对账
@@ -32,14 +36,29 @@ platform_publishes，created_at 取锁内读到的数据库时间（改配额要
 Unknown 先读回这一个规格，等于写的值记 confirmed，否则或读失败记 unknown；RateLimited 记
 unknown、这个入口这一轮停下；AuthRevoked、AuthFailed 按 mark_connection_failed 改状态并告警、
 这个入口这一轮停下。一个“SKU × 入口”最近连续 ALERT_AFTER 条 publish 都是 failed 或 unknown 时
-记 publish_failed 告警（record_alert 去重）。
+记 publish_failed 告警（record_alert 去重）。每个入口写完之后，对这一轮记了 confirmed 的 SKU
+调一次 readback（写入后读回）。
 
-不做：读回比对与设上待核对、挂作业（CORE-TASK-122）；解除写入暂停与待核对的后台操作。
+读回比对（设计第 4 节“写入之后、以及定时”）。只比“可比”的：这个 SKU 在这个入口的平台商品
+上次落定的发布是 confirmed，没有上面的触发，也不在退避中（补的：还没写过去的新 Q 不算平台
+不符，等发布作业先写过去）。先补拉到当前时刻并处理订单（同发布；不是 pulled 或有锁忙这次
+不比），再逐个 SKU 短事务 FOR SHARE pool_allocations 行 → channel_allocations 行读 Q、在同一
+事务里重新判可比，读完即提交；事务外一次 read_stock 读这些平台商品。读平台失败记 failed；
+相同记 matched；不同时复核一次（再补拉、处理、读 Q、判可比、读平台；补的，缩小两次读之间的
+销售带来的误报），仍不同才记 mismatched 并设上待核对，复核时相同记 matched，已不可比就不比。
+每次比对追加一行 kind 为 readback 的 platform_publishes（target_quantity 为比对用的 Q）。
+设上待核对与这一行同一事务：FOR UPDATE 配额行，review_hold 为假时设上（原因
+readback_mismatch、时间为数据库时间），写 review_hold_set 运营日志（租户的 system 主体）并记
+readback_mismatch 告警；已设上的不改原因与时间、不再告警。不用 Q 覆盖平台，也不把平台读数
+当成新的实物。access 令牌解不开、读平台时 AuthRevoked 或 AuthFailed 都按 mark_connection_failed
+处理，这次不比。
+
+不做：解除写入暂停与待核对的后台操作。
 日志与告警里不带令牌与平台返回的原文，异常只经 describe_error 记类名与错误码。
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -54,6 +73,7 @@ from sqlalchemy import (
     literal_column,
     select,
     text,
+    update,
 )
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -69,9 +89,10 @@ from app.domain.platform_auth import (
     auto_sync_allowed,
     backoff_minutes,
     job_lock_name,
+    readback_allowed,
 )
 from app.domain.platform_cipher import ACCESS, TokenDecryptError, decrypt_token
-from app.models.catalog import CatalogChange
+from app.models.catalog import NOW, CatalogChange
 from app.models.inventory import SalesChannel
 from app.models.platform import (
     AllocationChange,
@@ -82,6 +103,7 @@ from app.models.platform import (
 )
 from app.models.platform_ops import (
     PUBLISH,
+    READBACK,
     PlatformConnection,
     PlatformOpsLog,
     PlatformPublish,
@@ -104,7 +126,12 @@ from app.platforms.base import (
 )
 from app.services.platform_alerts import record_alert
 from app.services.platform_config import PlatformSecrets
-from app.services.platform_connections import AUTH_FAILED, REVOKED, mark_connection_failed
+from app.services.platform_connections import (
+    AUTH_FAILED,
+    REVOKED,
+    _system_principal,
+    mark_connection_failed,
+)
 from app.services.platform_events import LOCK_BUSY, process_order
 from app.services.platform_pull import PULLED, pull_channel
 
@@ -113,6 +140,15 @@ FAILED = "failed"
 UNKNOWN = "unknown"
 SETTLED_RESULTS = (CONFIRMED, UNSUPPORTED, PLATFORM_CONTROLLED)
 FAILING_RESULTS = (FAILED, UNKNOWN)
+
+# readback 的结果（契约 3.2，另有 FAILED）；readback 返回的 SKIPPED 为这次不比，不记行。
+MATCHED = "matched"
+MISMATCHED = "mismatched"
+# 读到的结果里没有这个规格、或件数不在范围里时 failed 行的错误码（补的）。
+STOCK_MISSING = "stock_missing"
+# 待核对的原因、告警类型与运营日志的动作。
+READBACK_MISMATCH = "readback_mismatch"
+REVIEW_HOLD_SET = "review_hold_set"
 
 PUBLISH_ID_PREFIX = "pub"
 PUBLISH_FAILED = "publish_failed"
@@ -152,13 +188,20 @@ class _Channel:
     refresh_token_ciphertext: bytes | None
     paused: bool
 
+    def _capabilities(self) -> dict:
+        return self.capabilities if isinstance(self.capabilities, dict) else {}
+
     def allowed(self) -> bool:
-        capabilities = self.capabilities if isinstance(self.capabilities, dict) else {}
-        return auto_sync_allowed(self.mode, self.status, capabilities)
+        return auto_sync_allowed(self.mode, self.status, self._capabilities())
+
+    def readable(self) -> bool:
+        return readback_allowed(self.mode, self.status, self._capabilities())
 
 
-def _channels(engine: Engine) -> list[_Channel]:
-    """active 的 platform 入口连同连接行与写入暂停，按租户、入口升序；没有暂停行算未暂停。"""
+def _channels(engine: Engine, *where) -> list[_Channel]:
+    """active 的 platform 入口（另加 where）连同连接行与写入暂停，按租户、入口升序；
+    没有暂停行算未暂停。
+    """
     statement = (
         select(
             SalesChannel.tenant_id,
@@ -183,12 +226,19 @@ def _channels(engine: Engine) -> list[_Channel]:
             ),
         )
         .outerjoin(PlatformWritePause, PlatformWritePause.tenant_id == SalesChannel.tenant_id)
-        .where(SalesChannel.kind == PLATFORM, SalesChannel.status == ACTIVE)
+        .where(SalesChannel.kind == PLATFORM, SalesChannel.status == ACTIVE, *where)
         .order_by(SalesChannel.tenant_id, SalesChannel.channel_id)
     )
     with engine.connect() as connection:
         rows = connection.execute(statement).all()
     return [_Channel(*row[:-1], paused=bool(row[-1])) for row in rows]
+
+
+def _channel(engine: Engine, tenant_id: str, channel_id: str) -> _Channel | None:
+    channels = _channels(
+        engine, SalesChannel.tenant_id == tenant_id, SalesChannel.channel_id == channel_id
+    )
+    return channels[0] if channels else None
 
 
 def _db_now(connection: Connection) -> datetime:
@@ -310,34 +360,69 @@ def _triggered(
     )
 
 
-def _due(connection: Connection, channel: _Channel, target: _Target, now: datetime) -> bool:
-    """不在退避中、且有触发。"""
-    where = _publishes_of(channel.tenant_id, target.listing_id)
-    settled_at = connection.execute(
-        select(func.max(PlatformPublish.created_at)).where(
-            *where, PlatformPublish.result.in_(SETTLED_RESULTS)
+def _settled(connection: Connection, channel: _Channel, target: _Target):
+    """上次落定的发布（created_at 与 result）；没有为 None。"""
+    return connection.execute(
+        select(PlatformPublish.created_at, PlatformPublish.result)
+        .where(
+            *_publishes_of(channel.tenant_id, target.listing_id),
+            PlatformPublish.result.in_(SETTLED_RESULTS),
         )
-    ).scalar_one()
+        .order_by(PlatformPublish.created_at.desc(), PlatformPublish.publish_id.desc())
+        .limit(1)
+    ).first()
+
+
+def _backing_off(
+    connection: Connection,
+    channel: _Channel,
+    target: _Target,
+    settled_at: datetime | None,
+    now: datetime,
+) -> bool:
+    """上次落定的发布之后有失败或结果未知，且还在退避中。"""
     after = () if settled_at is None else (PlatformPublish.created_at > settled_at,)
     failures = (
         connection.execute(
             select(PlatformPublish.created_at)
-            .where(*where, *after, PlatformPublish.result.in_(FAILING_RESULTS))
+            .where(
+                *_publishes_of(channel.tenant_id, target.listing_id),
+                *after,
+                PlatformPublish.result.in_(FAILING_RESULTS),
+            )
             .order_by(PlatformPublish.created_at.desc(), PlatformPublish.publish_id.desc())
         )
         .scalars()
         .all()
     )
-    if failures:
-        wait = timedelta(minutes=backoff_minutes(len(failures) - 1))
-        if now < failures[0] + wait:
-            return False
+    if not failures:
+        return False
+    wait = timedelta(minutes=backoff_minutes(len(failures) - 1))
+    return now < failures[0] + wait
+
+
+def _due(connection: Connection, channel: _Channel, target: _Target, now: datetime) -> bool:
+    """不在退避中、且有触发。"""
+    settled = _settled(connection, channel, target)
+    settled_at = None if settled is None else settled.created_at
+    if _backing_off(connection, channel, target, settled_at, now):
+        return False
     return _triggered(connection, channel, target, settled_at)
 
 
-def _due_targets(engine: Engine, channel: _Channel) -> list[_Target]:
-    """这个入口要写的平台商品，按 sku_id 升序；对账还没跑完时为空（普通读）。"""
-    statement = (
+def _comparable(connection: Connection, channel: _Channel, target: _Target, now: datetime) -> bool:
+    """可以读回比对：上次落定的发布是 confirmed，没有触发，也不在退避中。"""
+    settled = _settled(connection, channel, target)
+    if settled is None or settled.result != CONFIRMED:
+        return False
+    if _backing_off(connection, channel, target, settled.created_at, now):
+        return False
+    return not _triggered(connection, channel, target, settled.created_at)
+
+
+def _listings(channel: _Channel, *where):
+    """这个入口 active 的平台商品（有配额行，另加 where），按 sku_id 升序。"""
+    return (
         select(
             SkuListing.sku_id,
             SkuListing.listing_id,
@@ -356,10 +441,15 @@ def _due_targets(engine: Engine, channel: _Channel) -> list[_Target]:
             SkuListing.tenant_id == channel.tenant_id,
             SkuListing.channel_id == channel.channel_id,
             SkuListing.status == ACTIVE,
-            ChannelAllocation.review_hold.is_(False),
+            *where,
         )
         .order_by(SkuListing.sku_id, SkuListing.listing_id)
     )
+
+
+def _due_targets(engine: Engine, channel: _Channel) -> list[_Target]:
+    """这个入口要写的平台商品，按 sku_id 升序；对账还没跑完时为空（普通读）。"""
+    statement = _listings(channel, ChannelAllocation.review_hold.is_(False))
     with engine.connect() as connection:
         if not _reconciled(connection, channel):
             return []
@@ -368,7 +458,16 @@ def _due_targets(engine: Engine, channel: _Channel) -> list[_Target]:
         return [target for target in targets if _due(connection, channel, target, now)]
 
 
-# --- 发布前先处理完订单 ---
+def _comparable_skus(engine: Engine, channel: _Channel) -> list[str]:
+    """这个入口可以读回比对的 SKU，按 sku_id 升序（普通读；readback 在锁内再判一次）。"""
+    with engine.connect() as connection:
+        now = _db_now(connection)
+        targets = [_Target(*row) for row in connection.execute(_listings(channel))]
+        comparable = [t.sku_id for t in targets if _comparable(connection, channel, t, now)]
+    return list(dict.fromkeys(comparable))
+
+
+# --- 发布与读回前先处理完订单 ---
 
 
 def _settle_orders(engine: Engine, channel: _Channel, settings: Settings) -> bool:
@@ -396,12 +495,34 @@ def _settle_orders(engine: Engine, channel: _Channel, settings: Settings) -> boo
         )
         if result.reason == LOCK_BUSY:
             _log.info(
-                "publish %s/%s skipped: an order is being processed elsewhere",
+                "%s/%s skipped: an order is being processed elsewhere",
                 channel.tenant_id,
                 channel.channel_id,
             )
             return False
     return True
+
+
+def _caught_up(
+    engine: Engine,
+    adapters: Mapping[str, PlatformAdapter],
+    secrets: PlatformSecrets,
+    settings: Settings,
+    channel: _Channel,
+) -> bool:
+    """补拉这个入口到当前时刻，再处理有未处理事件的订单；不是 pulled 或有锁忙返回假。"""
+    pulled = pull_channel(
+        engine, adapters, secrets, channel.tenant_id, channel.channel_id, to_now=True
+    )
+    if pulled != PULLED:
+        _log.info(
+            "%s/%s skipped: pull to now was %s",
+            channel.tenant_id,
+            channel.channel_id,
+            pulled,
+        )
+        return False
+    return _settle_orders(engine, channel, settings)
 
 
 # --- 写一个平台商品 ---
@@ -581,8 +702,11 @@ def _publish_one(
     auth: ShopAuth,
     channel: _Channel,
     target: _Target,
+    confirmed_skus: list[str],
 ) -> str:
-    """读 Q、事务外写平台、记结果；返回 _NEXT、_STOP 或 _PAUSED。"""
+    """读 Q、事务外写平台、记结果；返回 _NEXT、_STOP 或 _PAUSED。
+    记了 confirmed 时把 sku_id 加进 confirmed_skus（写入后读回用）。
+    """
     read = _read_quota(engine, channel, target)
     if not isinstance(read, _Read):
         return read
@@ -600,6 +724,8 @@ def _publish_one(
         result, found = _read_back(adapter, auth, target, quantity)
         error_code = None if result == CONFIRMED else _error_code(exc)
         _record(engine, channel, target, read, result, found, error_code)
+        if result == CONFIRMED:
+            confirmed_skus.append(target.sku_id)
         return _NEXT
     except RateLimited as exc:
         # 限流按店铺算：这个入口这一轮停下（补的）。
@@ -622,7 +748,269 @@ def _publish_one(
     confirmed = _quantity(written.confirmed_quantity)
     platform_quantity = quantity if confirmed is None else confirmed
     _record(engine, channel, target, read, written.outcome, platform_quantity)
+    if written.outcome == CONFIRMED:
+        confirmed_skus.append(target.sku_id)
     return _NEXT
+
+
+# --- 读回比对 ---
+
+
+@dataclass(frozen=True)
+class _Compare:
+    """锁内读到的一个 SKU：它当前 active 的平台商品与比对用的 Q。"""
+
+    target: _Target
+    read: _Read
+
+
+@dataclass(frozen=True)
+class _Seen:
+    """读平台的结果：quantity 为读到的件数，读失败为 None、error_code 为错误码。"""
+
+    compare: _Compare
+    quantity: int | None
+    error_code: str | None
+
+
+def _read_for_compare(engine: Engine, channel: _Channel, sku_id: str) -> _Compare | None:
+    """短事务：FOR SHARE pool_allocations 行 → channel_allocations 行，读这个 SKU 在这个入口
+    active 的平台商品与数据库时间，同一事务里重新判可比，读完即提交；不比时为 None。
+    """
+    tenant_id = channel.tenant_id
+    with engine.begin() as connection:
+        connection.execute(
+            select(PoolAllocation.sku_id)
+            .where(
+                PoolAllocation.tenant_id == tenant_id,
+                PoolAllocation.pool_id == channel.pool_id,
+                PoolAllocation.sku_id == sku_id,
+            )
+            .with_for_update(read=True)
+        ).all()
+        quota = connection.execute(
+            select(ChannelAllocation.quota)
+            .where(
+                ChannelAllocation.tenant_id == tenant_id,
+                ChannelAllocation.channel_id == channel.channel_id,
+                ChannelAllocation.sku_id == sku_id,
+            )
+            .with_for_update(read=True)
+        ).scalar_one_or_none()
+        row = connection.execute(
+            select(
+                SkuListing.sku_id,
+                SkuListing.listing_id,
+                SkuListing.platform_item_id,
+                SkuListing.platform_model_id,
+            )
+            .where(
+                SkuListing.tenant_id == tenant_id,
+                SkuListing.channel_id == channel.channel_id,
+                SkuListing.sku_id == sku_id,
+                SkuListing.status == ACTIVE,
+            )
+            .order_by(SkuListing.listing_id)
+            .limit(1)
+        ).first()
+        if quota is None or row is None:
+            return None
+        target = _Target(*row)
+        read_at = _db_now(connection)
+        if not _comparable(connection, channel, target, read_at):
+            return None
+    return _Compare(target, _Read(quota, read_at))
+
+
+def _read_platform(
+    engine: Engine,
+    adapter: PlatformAdapter,
+    auth: ShopAuth,
+    channel: _Channel,
+    compares: list[_Compare],
+) -> list[_Seen] | None:
+    """事务外一次读这些平台商品；授权失效按 mark_connection_failed 处理，返回 None。"""
+    models = [(c.target.platform_item_id, c.target.platform_model_id) for c in compares]
+    try:
+        stock = adapter.read_stock(auth, models)
+    except PlatformError as exc:
+        _log.warning(
+            "readback %s/%s: %s", channel.tenant_id, channel.channel_id, describe_error(exc)
+        )
+        if isinstance(exc, AuthRevoked):
+            _fail(engine, channel, REVOKED)
+            return None
+        if isinstance(exc, AuthFailed):
+            _fail(engine, channel, AUTH_FAILED)
+            return None
+        return [_Seen(compare, None, _error_code(exc)) for compare in compares]
+    seen = []
+    for compare, model in zip(compares, models, strict=True):
+        quantity = _quantity(stock.get(model))
+        seen.append(_Seen(compare, quantity, STOCK_MISSING if quantity is None else None))
+    return seen
+
+
+def _readback_pass(
+    engine: Engine,
+    adapters: Mapping[str, PlatformAdapter],
+    secrets: PlatformSecrets,
+    settings: Settings,
+    adapter: PlatformAdapter,
+    auth: ShopAuth,
+    channel: _Channel,
+    sku_ids: list[str],
+) -> list[_Seen] | None:
+    """补拉并处理订单，逐个读 Q 并重新判可比，再读平台；补拉没成、有锁忙或授权失效为 None。"""
+    if not _caught_up(engine, adapters, secrets, settings, channel):
+        return None
+    compares = [
+        compare
+        for compare in (_read_for_compare(engine, channel, sku_id) for sku_id in sku_ids)
+        if compare is not None
+    ]
+    if not compares:
+        return []
+    return _read_platform(engine, adapter, auth, channel, compares)
+
+
+def _set_review_hold(connection: Connection, channel: _Channel, seen: _Seen) -> None:
+    """在调用方的事务里 FOR UPDATE 配额行，review_hold 为假时设上待核对，写 review_hold_set
+    运营日志并记 readback_mismatch 告警；已设上的不改、不再告警。
+    """
+    sku_id = seen.compare.target.sku_id
+    where = (
+        ChannelAllocation.tenant_id == channel.tenant_id,
+        ChannelAllocation.channel_id == channel.channel_id,
+        ChannelAllocation.sku_id == sku_id,
+    )
+    row = connection.execute(
+        select(ChannelAllocation.review_hold, ChannelAllocation.review_reason)
+        .where(*where)
+        .with_for_update()
+    ).first()
+    if row is None or row.review_hold:
+        return
+    connection.execute(
+        update(ChannelAllocation)
+        .where(*where)
+        .values(
+            review_hold=True,
+            review_reason=READBACK_MISMATCH,
+            review_since=NOW,
+            updated_at=NOW,
+        )
+    )
+    before = {
+        "channel_id": channel.channel_id,
+        "sku_id": sku_id,
+        "review_hold": False,
+        "review_reason": row.review_reason,
+    }
+    connection.execute(
+        insert(PlatformOpsLog).values(
+            tenant_id=channel.tenant_id,
+            action=REVIEW_HOLD_SET,
+            object_type=SKU,
+            object_id=sku_id,
+            before=before,
+            after=before | {"review_hold": True, "review_reason": READBACK_MISMATCH},
+            reason=None,
+            credential_id=_system_principal(connection, channel.tenant_id),
+            actor_ref=None,
+            actor_role=None,
+            request_id=None,
+        )
+    )
+    record_alert(
+        connection,
+        tenant_id=channel.tenant_id,
+        kind=READBACK_MISMATCH,
+        channel_id=channel.channel_id,
+        sku_id=sku_id,
+        detail={"quota": seen.compare.read.quota, "platform_quantity": seen.quantity},
+    )
+
+
+def _compared(seen: _Seen) -> str:
+    """读失败为 FAILED，读到的与 Q 相同为 MATCHED，否则为 MISMATCHED。"""
+    if seen.quantity is None:
+        return FAILED
+    return MATCHED if seen.quantity == seen.compare.read.quota else MISMATCHED
+
+
+def _record_readback(engine: Engine, channel: _Channel, seen: _Seen, result: str) -> None:
+    """短事务追加一行 readback（created_at 为锁内读到的数据库时间）；mismatched 时同一事务
+    设上待核对。
+    """
+    compare = seen.compare
+    with engine.begin() as connection:
+        connection.execute(
+            insert(PlatformPublish).values(
+                publish_id=new_id(PUBLISH_ID_PREFIX),
+                tenant_id=channel.tenant_id,
+                channel_id=channel.channel_id,
+                sku_id=compare.target.sku_id,
+                listing_id=compare.target.listing_id,
+                kind=READBACK,
+                target_quantity=compare.read.quota,
+                platform_quantity=seen.quantity,
+                result=result,
+                error_code=seen.error_code,
+                created_at=compare.read.read_at,
+            )
+        )
+        if result == MISMATCHED:
+            _set_review_hold(connection, channel, seen)
+
+
+def readback(
+    engine: Engine,
+    adapters: Mapping[str, PlatformAdapter],
+    secrets: PlatformSecrets,
+    tenant_id: str,
+    channel_id: str,
+    skus: Iterable[str],
+    *,
+    settings: Settings,
+) -> dict[str, str]:
+    """读回比对这个入口上的这些 SKU；返回每个 SKU 的 MATCHED、MISMATCHED、FAILED 或 SKIPPED。
+
+    入口不是 active 的 platform 入口、没有适配器、主密钥未配置或 access 令牌解不开时全为
+    SKIPPED。预留有效期取 settings（处理订单要用）。
+    """
+    results = dict.fromkeys(skus, SKIPPED)
+    key = secrets.token_key
+    channel = _channel(engine, tenant_id, channel_id)
+    if not results or key is None or channel is None:
+        return results
+    adapter = adapters.get(channel.platform)
+    if adapter is None:
+        return results
+    auth = _shop_auth(engine, key, channel)
+    if auth is None:
+        return results
+
+    def run_pass(sku_ids: list[str]) -> list[_Seen]:
+        seen = _readback_pass(engine, adapters, secrets, settings, adapter, auth, channel, sku_ids)
+        return seen or []
+
+    differing: list[str] = []
+    for seen in run_pass(sorted(results)):
+        result = _compared(seen)
+        if result == MISMATCHED:
+            # 两次读之间的销售可能让两边差几件：先复核，不记这一次。
+            differing.append(seen.compare.target.sku_id)
+            continue
+        results[seen.compare.target.sku_id] = result
+        _record_readback(engine, channel, seen, result)
+    if not differing:
+        return results
+    for seen in run_pass(differing):
+        result = _compared(seen)
+        results[seen.compare.target.sku_id] = result
+        _record_readback(engine, channel, seen, result)
+    return results
 
 
 # --- 一个入口 ---
@@ -649,31 +1037,34 @@ def _publish_channel(
     targets = _due_targets(engine, channel)
     if not targets:
         return True
-    pulled = pull_channel(
-        engine, adapters, secrets, channel.tenant_id, channel.channel_id, to_now=True
-    )
-    if pulled != PULLED:
-        _log.info(
-            "publish %s/%s skipped: pull to now was %s",
-            channel.tenant_id,
-            channel.channel_id,
-            pulled,
-        )
-        return True
-    if not _settle_orders(engine, channel, settings):
+    if not _caught_up(engine, adapters, secrets, settings, channel):
         return True
     auth = _shop_auth(engine, key, channel)
     if auth is None:
         return True
+    confirmed_skus: list[str] = []
+    unpaused = True
     for target in targets:
-        step = _publish_one(engine, adapter, auth, channel, target)
+        step = _publish_one(engine, adapter, auth, channel, target, confirmed_skus)
         if step == _PAUSED:
             _log.info("publish %s stopped: platform writes paused", channel.tenant_id)
-            return False
+            unpaused = False
+            break
         if step == _STOP:
             _log.info("publish %s/%s stopped for this round", channel.tenant_id, channel.channel_id)
             break
-    return True
+    # 写入后读回：读与比对不受写入暂停影响。
+    if confirmed_skus:
+        readback(
+            engine,
+            adapters,
+            secrets,
+            channel.tenant_id,
+            channel.channel_id,
+            confirmed_skus,
+            settings=settings,
+        )
+    return unpaused
 
 
 def _publish(
@@ -750,3 +1141,33 @@ class PublishRunner:
         finally:
             lock.close()
         return None
+
+
+class ReadbackRunner:
+    """作业 platform-readback；不取作业锁、不记状态，每轮从现状算出可比的 SKU。"""
+
+    def run_round(
+        self,
+        engine: Engine,
+        adapters: Mapping[str, PlatformAdapter],
+        secrets: PlatformSecrets,
+        settings: Settings,
+    ) -> None:
+        """对每个满足 readback_allowed、有适配器的入口读回比对可比的 SKU；写入暂停不挡。"""
+        if secrets.token_key is None:
+            _log.info("readback skipped: token key is not configured")
+            return
+        for channel in _channels(engine):
+            if not channel.readable() or channel.platform not in adapters:
+                continue
+            skus = _comparable_skus(engine, channel)
+            if skus:
+                readback(
+                    engine,
+                    adapters,
+                    secrets,
+                    channel.tenant_id,
+                    channel.channel_id,
+                    skus,
+                    settings=settings,
+                )

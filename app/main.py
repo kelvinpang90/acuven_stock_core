@@ -48,6 +48,8 @@ from app.domain.platform_auth import (
     JOB_INTERVALS,
     OAUTH_STATE_PURGE_JOB,
     ORDER_PULL_JOB,
+    PUBLISH_JOB,
+    READBACK_JOB,
     TOKEN_REFRESH_JOB,
 )
 from app.platforms.registry import build_adapters
@@ -56,6 +58,7 @@ from app.services.periodic import PeriodicTask, stop_all
 from app.services.platform_config import UNCONFIGURED, load_platform_secrets
 from app.services.platform_connections import purge_oauth_states, refresh_tokens
 from app.services.platform_intake import InboxRunner
+from app.services.platform_publish import PublishRunner, ReadbackRunner
 from app.services.platform_pull import PullRunner
 from app.services.reservations import sweep_expired_reservations
 from app.services.security_events import purge_expired_security_events
@@ -102,6 +105,28 @@ def _purge_oauth_states(engine: Engine) -> None:
 def _pull_platform_orders(app: FastAPI, engine: Engine, runner: PullRunner) -> None:
     """作业 platform-order-pull 的一轮：适配器与主密钥在运行时从 app.state 取。"""
     runner.run_round(engine, app.state.platform_adapters, app.state.platform_secrets)
+
+
+def _publish_platform_stock(
+    app: FastAPI, engine: Engine, runner: PublishRunner, settings: Settings
+) -> str | None:
+    """作业 platform-publish 的一轮：取作业锁，锁名里的数据库名取法同令牌刷新；
+    返回 SKIPPED 时这一轮不记结果。
+    """
+    return runner.run_round(
+        engine,
+        app.state.platform_adapters,
+        app.state.platform_secrets,
+        settings,
+        database=engine.url.database or "",
+    )
+
+
+def _read_back_platform_stock(
+    app: FastAPI, engine: Engine, runner: ReadbackRunner, settings: Settings
+) -> None:
+    """作业 platform-readback 的一轮：适配器与主密钥在运行时从 app.state 取。"""
+    runner.run_round(engine, app.state.platform_adapters, app.state.platform_secrets, settings)
 
 
 def _optional_timestamp(value: datetime | None) -> str | None:
@@ -156,6 +181,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # 跳过集合与退避 memo（契约 8.6 第 4 条）。
     inbox_runner = InboxRunner()
     pull_runner = PullRunner()
+    # 发布与读回不记状态，各一个 Runner 只为同样的写法。
+    publish_runner = PublishRunner()
+    readback_runner = ReadbackRunner()
 
     def make_periodic_tasks() -> dict[str, PeriodicTask]:
         tasks = {
@@ -190,6 +218,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ORDER_PULL_JOB,
                 lambda: _pull_platform_orders(app, engine, pull_runner),
                 interval=JOB_INTERVALS[ORDER_PULL_JOB].total_seconds(),
+            )
+            tasks[PUBLISH_JOB] = PeriodicTask(
+                PUBLISH_JOB,
+                lambda: _publish_platform_stock(app, engine, publish_runner, settings),
+                interval=JOB_INTERVALS[PUBLISH_JOB].total_seconds(),
+            )
+            tasks[READBACK_JOB] = PeriodicTask(
+                READBACK_JOB,
+                lambda: _read_back_platform_stock(app, engine, readback_runner, settings),
+                interval=JOB_INTERVALS[READBACK_JOB].total_seconds(),
             )
         return tasks
 
