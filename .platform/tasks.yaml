@@ -5625,7 +5625,7 @@ tasks:
       按 docs/PLATFORM_CHANNELS.md 6.2 第 5 条与契约 docs/CONTRACT_V1.md 0.22 的 10 第 3 条的角色表（切换模式要 stock_admin）；命令体是 CORE-TASK-120 的 switch_mode（设计预审报 TOO_LARGE 后从 120 拆出，补的）。
       POST /api/v1/admin/connections/{channel_id}/mode，加在 app/api/admin_connections.py：经 run_admin（operation platform_connections.mode，角色 stock_admin，上下文的入口与池为空）；正文 mode（manual 或 auto）与 reason（同 reason 惯例），多出来的键或 null 422；入口的预检做 CORE-TASK-116 三里的格式、不存在、别的租户与不是 platform 入口四项；切到 auto 时入口还须 active（否则 422 INVALID_REQUEST），切到 manual 时 inactive 的也可以；不判主密钥与适配器（切换用不到）；200。
       明确不做：命令体（CORE-TASK-120）；前端（CORE-TASK-144）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-120
       - CORE-TASK-116
