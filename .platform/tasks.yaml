@@ -4655,7 +4655,7 @@ tasks:
       一，POST /api/v1/platforms/{platform}/webhook，加在 CORE-TASK-126 的 app/api/platforms.py：公网，不要求登录、不查 CSRF；platform 只收 shopee、tiktok_shop，其余 404；请求体超过 128 KiB 回 413（同后台的上限），读原始字节交给 handle_webhook（CORE-TASK-117），不先按 JSON 解析（验签用原文）；not_found 404、rejected 401、ignored、acknowledged、accepted 都回 200，正文 {"status": "ok"}（平台要求的应答形状随真实适配器的任务再定）；数据库错误回 503。响应不回显请求的任何内容；进程日志只记平台与结果，不记请求头与正文（签名与订单内容不进日志）。
       二，作业：create_app 在后台开关为真时再建两个定时任务：platform-inbox（调 InboxRunner.run_round）与 platform-order-pull（调 PullRunner.run_round），周期取 CORE-TASK-111 的 JOB_INTERVALS，两个 Runner 对象各建一个、跨轮保留（内存里的跳过集合与 memo 在里面）；lifespan 与现有任务一起启动、并行停止，就绪检查列出它们。开关为假时不建、不列。
       明确不做：切换模式（CORE-TASK-120）；发布与对账的作业（CORE-TASK-122、125）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-126
       - CORE-TASK-118
