@@ -43,12 +43,20 @@ from app.config import Settings
 from app.db import make_engine
 from app.domain.environment import DEMO, PRODUCTION, admin_enabled_error, health_payload
 from app.domain.periodic import periodic_status
-from app.domain.platform_auth import JOB_INTERVALS, OAUTH_STATE_PURGE_JOB, TOKEN_REFRESH_JOB
+from app.domain.platform_auth import (
+    INBOX_JOB,
+    JOB_INTERVALS,
+    OAUTH_STATE_PURGE_JOB,
+    ORDER_PULL_JOB,
+    TOKEN_REFRESH_JOB,
+)
 from app.platforms.registry import build_adapters
 from app.services.instance import instance_check_error
 from app.services.periodic import PeriodicTask, stop_all
 from app.services.platform_config import UNCONFIGURED, load_platform_secrets
 from app.services.platform_connections import purge_oauth_states, refresh_tokens
+from app.services.platform_intake import InboxRunner
+from app.services.platform_pull import PullRunner
 from app.services.reservations import sweep_expired_reservations
 from app.services.security_events import purge_expired_security_events
 
@@ -89,6 +97,11 @@ def _refresh_platform_tokens(app: FastAPI, engine: Engine) -> str | None:
 def _purge_oauth_states(engine: Engine) -> None:
     """作业 platform-oauth-state-purge 的一轮：删过期满 1 天的授权 state。"""
     purge_oauth_states(engine)
+
+
+def _pull_platform_orders(app: FastAPI, engine: Engine, runner: PullRunner) -> None:
+    """作业 platform-order-pull 的一轮：适配器与主密钥在运行时从 app.state 取。"""
+    runner.run_round(engine, app.state.platform_adapters, app.state.platform_secrets)
 
 
 def _optional_timestamp(value: datetime | None) -> str | None:
@@ -139,6 +152,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         platform_secrets.telegram_token is not None,
     )
 
+    # 收件箱与补拉作业各一个 Runner，跨轮（也跨 lifespan 换上的新任务）保留内存里的
+    # 跳过集合与退避 memo（契约 8.6 第 4 条）。
+    inbox_runner = InboxRunner()
+    pull_runner = PullRunner()
+
     def make_periodic_tasks() -> dict[str, PeriodicTask]:
         tasks = {
             SECURITY_EVENT_PURGE: PeriodicTask(
@@ -162,6 +180,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 OAUTH_STATE_PURGE_JOB,
                 lambda: _purge_oauth_states(engine),
                 interval=JOB_INTERVALS[OAUTH_STATE_PURGE_JOB].total_seconds(),
+            )
+            tasks[INBOX_JOB] = PeriodicTask(
+                INBOX_JOB,
+                lambda: inbox_runner.run_round(engine, settings),
+                interval=JOB_INTERVALS[INBOX_JOB].total_seconds(),
+            )
+            tasks[ORDER_PULL_JOB] = PeriodicTask(
+                ORDER_PULL_JOB,
+                lambda: _pull_platform_orders(app, engine, pull_runner),
+                interval=JOB_INTERVALS[ORDER_PULL_JOB].total_seconds(),
             )
         return tasks
 
@@ -257,7 +285,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(admin_platform_ops.router)
         app.include_router(admin_platform_orders.router)
         app.include_router(admin_stock.router)
-        # 平台授权回调（契约 8.6 第 3 条），公网、不要求登录。
+        # 平台授权回调与 webhook（契约 8.6 第 3 条），公网、不要求登录。
         app.include_router(platforms.router)
 
     @app.get("/healthz")
