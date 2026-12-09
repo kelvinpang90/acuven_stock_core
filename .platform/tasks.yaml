@@ -4594,7 +4594,7 @@ tasks:
       三，被拒告警：每轮在处理之后扫一遍 applied_at 在数据库时间减 24 小时之内、满足下面之一的事件：result 为 held 或 attention 且 result_code 不在普通原因表里；或 result_code 为 defect（CORE-TASK-088、089 的重新判定成功时 result 为 applied、result_code 为 defect，设计第 8 节把引用冲突类的缺陷列为严重异常）。这个订单已有 created_at 不早于这个事件 applied_at 的 core_rejected 告警（不论确认与否）就跳过，否则记一条 core_rejected 告警（record_alert，platform_order_row_id 为这个订单，detail 为 event_row_id 与 result_code）。这样扫不靠“这一轮处理了哪些”，发布、对账与后台人工操作里处理的事件、以及上一轮中途出错没扫到的，都在下一轮扫到，重扫也不重复记（补的写法）。普通原因表为 unmapped、unknown_line、cancel_exceeds_remaining、refund_id_missing、cancel_lines_missing、missing_platform_id、line_not_committed（CORE-TASK-087 列的原因里只在后台显示的那些，V-07）；STATE_CONFLICT 不在表里：已确认之后 Core 拒绝的错误码也可能是它，result_code 区分不了，宁可多报。
       四，积压告警：每轮找出 received_at 早于数据库时间减 15 分钟仍未处理的事件（设计第 8 节）：有平台订单的按订单记 inbox_stuck 告警（platform_order_row_id 为这个订单）；还没有平台订单的，每个入口汇总记一条（platform_order_row_id 为空、channel_id 为这个入口，detail 为这样的订单数与最早一个的 platform_order_id；没有地方按订单去重，所以按入口汇总，补的）。已有 created_at 不早于其中最新那个积压事件的 received_at 加 15 分钟的同一 inbox_stuck 告警（不论确认与否）就不再记（同三的截止写法：管理员确认之后，同一批积压不再每轮重报；有新的事件积压满 15 分钟才再报）。
       明确不做：webhook 路由与挂作业（CORE-TASK-119）；补拉（CORE-TASK-118）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-115
       - CORE-TASK-089
