@@ -9,18 +9,71 @@ platform_order_row_id 三列逐一相等，都为空也算相等）已有未确�
 去重是普通读、不加锁：两个作业同时记同一个问题可能各写一条，只是多一条提醒，接受。
 
 detail 只放 ID、件数与错误码，不放令牌、平台返回的原文与顾客资料；由调用方保证。
+
+notify_round 是作业 platform-alert-notify 的一轮（CORE-TASK-124，设计第 8 节）：
+按 created_at、alert_id 升序取未确认、没发出过或上次提醒早于数据库时间减 15 分钟的告警，
+至多 limit 条（补的：积压时不把机器人刷到限流），在事务之外逐条发送，成功一条用短事务记一条；
+一条失败就结束这一轮的发送（补的：Telegram 多半整个不通，免得一轮的超时拖过关停的截止时间），
+下一轮再试。之后把首次发出（没发出过的按 created_at）满 1 小时仍未确认的设上 escalated_at，
+即超时待办（补的落法：没发出过的也照 created_at 转，后台才看得到），之后照常每 15 分钟提醒。
+sender 为空即 Telegram 未配置：只记一行警告、不发送，照常转超时待办。
 """
 
-from typing import Any
+import json
+import logging
+from typing import Any, Protocol
 
-from sqlalchemy import Connection, insert, select
+from sqlalchemy import (
+    Connection,
+    DateTime,
+    Engine,
+    and_,
+    func,
+    insert,
+    literal_column,
+    or_,
+    select,
+    update,
+)
 
 from app.domain.ids import new_id
 from app.domain.platform_auth import ALERT_KINDS
+from app.models.catalog import NOW
+from app.models.inventory import SalesChannel
+from app.models.platform import PlatformOrder
 from app.models.platform_ops import PlatformAlert
+from app.services.telegram import TelegramError
 
 ALERT_ID_PREFIX = "alr"
 AUTH_FAILED = "auth_failed"
+
+# 一轮最多推送的条数。
+NOTIFY_LIMIT = 20
+# 未确认的告警每隔这么久再提醒一次（秒，设计第 8 节）。
+REPEAT_SECONDS = 15 * 60
+# 首次发出满这么久仍未确认转为超时待办（秒，设计第 8 节）。
+ESCALATE_SECONDS = 60 * 60
+# 正文的第一行，与巡检那条告警链路区分（设计第 8 节）。
+MESSAGE_PREFIX = "Core 平台告警"
+MAX_MESSAGE_CHARS = 1000
+_ELLIPSIS = "…"
+_MISSING = "-"
+
+_REPEAT_BEFORE = literal_column(
+    f"(CURRENT_TIMESTAMP(6) - INTERVAL {REPEAT_SECONDS} SECOND)", DateTime()
+)
+_ESCALATE_BEFORE = literal_column(
+    f"(CURRENT_TIMESTAMP(6) - INTERVAL {ESCALATE_SECONDS} SECOND)", DateTime()
+)
+
+# 写到 app.api 的子日志器：app/api/requests.py 给 app.api 挂了输出，生产上看得到。
+_log = logging.getLogger("app.api.platform_alerts")
+
+
+class AlertSender(Protocol):
+    """发一条消息；失败抛异常（app/services/telegram.py 的 TelegramSender）。"""
+
+    def send(self, text: str) -> None: ...
 
 
 def record_alert(
@@ -71,3 +124,136 @@ def record_alert(
         )
     )
     return alert_id
+
+
+# --- 推送 ---
+
+
+def _value(value: object) -> str:
+    return _MISSING if value is None else str(value)
+
+
+def format_message(row) -> str:
+    """一条告警的正文：第一行固定前缀，之后每行一项；超过 MAX_MESSAGE_CHARS 个字符截断。
+
+    只有 Core 自己的 ID、order_ref 与 detail（ID、件数与错误码）；不含令牌、平台返回的原文
+    与顾客资料。
+    """
+    detail = (
+        _MISSING
+        if row.detail is None
+        else json.dumps(row.detail, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    )
+    lines = [
+        MESSAGE_PREFIX,
+        f"kind: {row.kind}",
+        f"channel: {_value(row.platform)} {_value(row.channel_id)}",
+        f"sku_id: {_value(row.sku_id)}",
+        f"order_ref: {_value(row.order_ref)}",
+        f"detail: {detail}",
+        f"escalated: {'yes' if row.escalated_at is not None else 'no'}",
+        f"alert_id: {row.alert_id}",
+    ]
+    text = "\n".join(lines)
+    if len(text) > MAX_MESSAGE_CHARS:
+        text = text[: MAX_MESSAGE_CHARS - len(_ELLIPSIS)] + _ELLIPSIS
+    return text
+
+
+def _due_alerts(engine: Engine, limit: int) -> list:
+    """到期的告警：未确认，没发出过或上次提醒满 15 分钟；按 created_at、alert_id 升序。"""
+    statement = (
+        select(
+            PlatformAlert.alert_id,
+            PlatformAlert.kind,
+            PlatformAlert.channel_id,
+            PlatformAlert.sku_id,
+            PlatformAlert.detail,
+            PlatformAlert.escalated_at,
+            SalesChannel.platform,
+            PlatformOrder.order_ref,
+        )
+        .select_from(PlatformAlert)
+        .outerjoin(
+            SalesChannel,
+            and_(
+                SalesChannel.tenant_id == PlatformAlert.tenant_id,
+                SalesChannel.channel_id == PlatformAlert.channel_id,
+            ),
+        )
+        .outerjoin(
+            PlatformOrder,
+            and_(
+                PlatformOrder.tenant_id == PlatformAlert.tenant_id,
+                PlatformOrder.platform_order_row_id == PlatformAlert.platform_order_row_id,
+            ),
+        )
+        .where(
+            PlatformAlert.acked_at.is_(None),
+            or_(
+                PlatformAlert.first_sent_at.is_(None),
+                PlatformAlert.last_notified_at < _REPEAT_BEFORE,
+            ),
+        )
+        .order_by(PlatformAlert.created_at, PlatformAlert.alert_id)
+        .limit(limit)
+    )
+    with engine.connect() as connection:
+        return list(connection.execute(statement).all())
+
+
+def _mark_sent(engine: Engine, alert_id: str) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            update(PlatformAlert)
+            .where(PlatformAlert.alert_id == alert_id)
+            .values(
+                first_sent_at=func.coalesce(PlatformAlert.first_sent_at, NOW),
+                last_notified_at=NOW,
+                notify_count=PlatformAlert.notify_count + 1,
+            )
+        )
+
+
+def _send_due(engine: Engine, sender: AlertSender, limit: int) -> int:
+    """逐条发送到期的告警，返回发出的条数；一条失败就不改它、结束这一轮的发送。"""
+    sent = 0
+    for row in _due_alerts(engine, limit):
+        try:
+            sender.send(format_message(row))
+        except Exception as exc:
+            # 别的发送者的异常可能带地址或令牌，只记类名。
+            shown = str(exc) if isinstance(exc, TelegramError) else type(exc).__name__
+            _log.warning("platform alert not sent, round stopped: %s %s", row.alert_id, shown)
+            break
+        _mark_sent(engine, row.alert_id)
+        sent += 1
+    return sent
+
+
+def _escalate(engine: Engine) -> int:
+    """首次发出（没发出过的按 created_at）满 1 小时仍未确认的，设上 escalated_at。"""
+    with engine.begin() as connection:
+        result = connection.execute(
+            update(PlatformAlert)
+            .where(
+                PlatformAlert.acked_at.is_(None),
+                PlatformAlert.escalated_at.is_(None),
+                func.coalesce(PlatformAlert.first_sent_at, PlatformAlert.created_at)
+                < _ESCALATE_BEFORE,
+            )
+            .values(escalated_at=NOW)
+        )
+        return result.rowcount
+
+
+def notify_round(engine: Engine, sender: AlertSender | None, *, limit: int = NOTIFY_LIMIT) -> None:
+    """作业 platform-alert-notify 的一轮：发送到期的告警，再转超时待办。"""
+    if sender is None:
+        _log.warning("telegram not configured: platform alerts are not sent")
+        sent = 0
+    else:
+        sent = _send_due(engine, sender, limit)
+    escalated = _escalate(engine)
+    if sent or escalated:
+        _log.info("platform alerts notified: %d, escalated: %d", sent, escalated)
