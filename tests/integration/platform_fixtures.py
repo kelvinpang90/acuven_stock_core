@@ -23,7 +23,7 @@ from app.domain.platform_auth import AVAILABLE, CAPABILITIES
 from app.domain.platform_cipher import ACCESS, NONCE_BYTES, REFRESH, encrypt_token
 from app.models.catalog import Product, Sku, Tenant
 from app.models.inventory import Location, SalesChannel, StockBalance, StockPool
-from app.models.platform import ChannelAllocation, PoolAllocation, SkuListing
+from app.models.platform import ChannelAllocation, PlatformOrder, PoolAllocation, SkuListing
 from app.models.platform_ops import PlatformConnection, PlatformWritePause
 from app.models.service_auth import Credential
 
@@ -247,6 +247,53 @@ def set_takeover(
             )
             .values(takeover_at=takeover_at)
         )
+
+
+def update_connection(
+    engine: Engine, world: PlatformWorld, *, channel_id: str | None = None, **values
+) -> None:
+    """把这个入口（默认 world 的 platform 入口）的连接行直接改成 values，提交。
+
+    值可以是 SQL 表达式（如数据库时间加减）。
+    """
+    with engine.begin() as db:
+        db.execute(
+            update(PlatformConnection)
+            .where(
+                PlatformConnection.tenant_id == world.tenant_id,
+                PlatformConnection.channel_id == (channel_id or world.channel_id),
+            )
+            .values(**values)
+        )
+
+
+def add_platform_order(
+    engine: Engine,
+    world: PlatformWorld,
+    platform_order_id: str,
+    *,
+    next_pull_at=None,
+    pull_attempts: int = 0,
+    channel_id: str | None = None,
+) -> str:
+    """直接插一个 unpaid 的平台订单（没有订单行），提交；返回 platform_order_row_id。
+
+    next_pull_at 可以是 SQL 表达式（如数据库时间减 1 分钟）。
+    """
+    row_id = new_id("pfo")
+    with engine.begin() as db:
+        db.execute(
+            insert(PlatformOrder).values(
+                platform_order_row_id=row_id,
+                tenant_id=world.tenant_id,
+                channel_id=channel_id or world.channel_id,
+                platform_order_id=platform_order_id,
+                order_ref=platform_order_id,
+                next_pull_at=next_pull_at,
+                pull_attempts=pull_attempts,
+            )
+        )
+    return row_id
 
 
 def add_admin(engine: Engine, world: PlatformWorld) -> str:
