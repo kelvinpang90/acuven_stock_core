@@ -17,6 +17,9 @@
   再另用一笔事务改能力与状态。两笔事务都先 FOR UPDATE 连接行，只在 status 仍为 active、
   refresh 密文仍是刚才读到的那一份时才写，否则什么也不写（这期间被断开或已有更新的令牌）。
 - purge_oauth_states：清理过期满 1 天的授权 state（多留一天供排查，补的）。
+- switch_mode：人工与自动之间切换模式，给 run_admin 用的命令体（设计 6.2 第 5 条，契约 0.22
+  §3.2）。切到自动时记下接管点、定补拉游标；从自动切到人工时清空这个入口各配额行的人工确认值
+  （契约 0.24 §3.2）。写 connection_mode_changed 运营日志。
 
 平台只经 app/platforms/base.py 的协议调用，且都在数据库事务之外（设计第 10 节）。
 日志与告警里不带令牌与平台返回的原文，异常只经 describe_error 记类名与错误码。
@@ -33,6 +36,7 @@ from sqlalchemy import (
     DateTime,
     Engine,
     and_,
+    func,
     insert,
     literal_column,
     select,
@@ -42,11 +46,13 @@ from sqlalchemy import (
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.errors import ApiError
+from app.domain.allocations import MANUAL_CHECK_OVERDUE, manual_check_overdue
 from app.domain.channels import PLATFORM
 from app.domain.ids import new_id
 from app.domain.periodic import SKIPPED
 from app.domain.platform_auth import (
     ACTIVE,
+    AUTO,
     AVAILABLE,
     CAPABILITIES,
     REFRESH_AHEAD,
@@ -59,6 +65,7 @@ from app.domain.platform_auth import (
     derive_state,
     job_lock_name,
     normalize_capabilities,
+    pull_allowed,
     state_hash,
 )
 from app.domain.platform_cipher import (
@@ -69,13 +76,17 @@ from app.domain.platform_cipher import (
     decrypt_token,
     encrypt_token,
 )
+from app.domain.platform_events import CANCELLED, CREATED, READY_TO_SHIP, SHIPPED
 from app.domain.requests import STOCK_ADMIN
 from app.domain.service_auth import SYSTEM
 from app.models.admin_auth import AdminAccount, AdminSession
 from app.models.catalog import NOW
 from app.models.inventory import SalesChannel
+from app.models.platform import ChannelAllocation, PlatformEvent
 from app.models.platform_ops import (
+    MANUAL,
     NOT_CONNECTED,
+    ManualCheck,
     PlatformConnection,
     PlatformOAuthState,
     PlatformOpsLog,
@@ -92,9 +103,10 @@ from app.platforms.base import (
     Unknown,
     describe_error,
 )
-from app.services import platform_alerts
+from app.services import admin_queries, platform_alerts
 from app.services.idempotency import CommandResult, Execution
 from app.services.platform_config import PlatformSecrets
+from app.services.platform_events import MANUAL_SOURCE
 from app.services.stock import format_timestamp  # 同 app/api/catalog.py 的时间格式
 
 AUTH_FAILED = "auth_failed"
@@ -104,6 +116,7 @@ FAILED_STATUSES = (AUTH_FAILED, REVOKED)
 CONNECTION_STATUS_CHANGED = "connection_status_changed"
 CONNECTION_AUTHORIZED = "connection_authorized"
 CONNECTION_DISCONNECTED = "connection_disconnected"
+CONNECTION_MODE_CHANGED = "connection_mode_changed"
 CHANNEL = "channel"
 
 OAUTH_STATE_ID_PREFIX = "oas"
@@ -112,6 +125,13 @@ STATE_CONFLICT = "STATE_CONFLICT"
 # STATE_CONFLICT 的 details.reason。
 CHANNEL_NOT_ACTIVE = "channel_not_active"
 NOT_CONNECTED_REASON = NOT_CONNECTED
+MODE_UNCHANGED = "mode_unchanged"
+CAPABILITY_MISSING = "capability_missing"
+MANUAL_EVENTS_AFTER_CHECK = "manual_events_after_check"
+
+# 接管点之后有了就要先补一次核对的人工登记动作（契约 5.10 第 3 条的四种；退货验收不算）。
+# 后台的待处理重试、继续处理与关闭写的也是这几种，收件箱分不出来，一并算上。
+MANUAL_REGISTERED_ACTIONS = (CREATED, READY_TO_SHIP, CANCELLED, SHIPPED)
 
 # authorize_redirect 的结果（另有 STATE_USED、STATE_EXPIRED）。
 REDIRECT_OK = STATE_OK
@@ -961,3 +981,154 @@ def disconnect_connection(execution: Execution, body: DisconnectBody) -> Command
         )
     )
     return CommandResult(after, 200)
+
+
+# --- 切换模式 ---
+
+
+@dataclass(frozen=True)
+class ModeBody:
+    """接口校验过的正文：channel_id、目标模式（manual 或 auto）与 reason。"""
+
+    channel_id: str
+    mode: str
+    reason: str
+
+
+def _state_conflict(reason: str, message: str) -> ApiError:
+    return ApiError(409, STATE_CONFLICT, message, details={"reason": reason})
+
+
+def _manual_events_after(
+    connection: Connection, tenant_id: str, channel_id: str, takeover_at
+) -> bool:
+    """这个入口有没有 received_at 晚于接管点的人工登记（普通读）。"""
+    found = connection.execute(
+        select(PlatformEvent.event_row_id)
+        .where(
+            PlatformEvent.tenant_id == tenant_id,
+            PlatformEvent.channel_id == channel_id,
+            PlatformEvent.source == MANUAL_SOURCE,
+            PlatformEvent.action.in_(MANUAL_REGISTERED_ACTIONS),
+            PlatformEvent.received_at > takeover_at,
+        )
+        .limit(1)
+    ).first()
+    return found is not None
+
+
+def _auto_values(connection: Connection, tenant_id: str, channel_id: str, row) -> dict[str, Any]:
+    """切到自动：按先后只报第一个不满足的条件；都通过时返回要写的 takeover_at 与 pull_cursor。
+
+    接管点取逾期判定的起点：最近一次核对的 checked_until 与 mode_changed_at 中较晚的
+    （切换之前的核对不算数）。这个入口第一次切到自动时游标取接管点；再次切回自动时取原游标与
+    这段人工期的开始中较早的（原游标为空取后者），已有自动事件的订单在人工期里的事件才补得上。
+    """
+    if row.status != ACTIVE:
+        raise _state_conflict(NOT_CONNECTED_REASON, "the channel is not connected")
+    capabilities = row.capabilities if isinstance(row.capabilities, dict) else {}
+    if not pull_allowed(AUTO, row.status, capabilities):
+        raise _state_conflict(CAPABILITY_MISSING, "the connection cannot read orders")
+    last_checked_until = connection.execute(
+        select(func.max(ManualCheck.checked_until)).where(
+            ManualCheck.tenant_id == tenant_id, ManualCheck.channel_id == channel_id
+        )
+    ).scalar_one()
+    now = _db_now(connection)
+    if manual_check_overdue(MANUAL, last_checked_until, row.mode_changed_at, now):
+        raise ApiError(
+            409,
+            MANUAL_CHECK_OVERDUE,
+            "a manual channel is overdue for its manual check",
+            details={"channel_id": channel_id},
+        )
+    takeover_at = row.mode_changed_at
+    if last_checked_until is not None and last_checked_until > takeover_at:
+        takeover_at = last_checked_until
+    # 连接行锁下的普通读，挡不住切换同一刻才提交的人工登记（运行手册：切换前先停止人工登记）。
+    if _manual_events_after(connection, tenant_id, channel_id, takeover_at):
+        raise _state_conflict(
+            MANUAL_EVENTS_AFTER_CHECK, "manual registrations after the last manual check"
+        )
+    if row.takeover_at is None:
+        pull_cursor = takeover_at
+    elif row.pull_cursor is None:
+        pull_cursor = row.mode_changed_at
+    else:
+        pull_cursor = min(row.pull_cursor, row.mode_changed_at)
+    return {"takeover_at": takeover_at, "pull_cursor": pull_cursor}
+
+
+def _clear_manual_confirmations(connection: Connection, tenant_id: str, channel_id: str) -> None:
+    """这个入口全部配额行按 sku_id 升序 FOR UPDATE（契约 3.1 的锁序），再清空人工确认值。"""
+    where = (ChannelAllocation.tenant_id == tenant_id, ChannelAllocation.channel_id == channel_id)
+    connection.execute(
+        select(ChannelAllocation.sku_id)
+        .where(*where)
+        .order_by(ChannelAllocation.sku_id)
+        .with_for_update()
+    ).all()
+    connection.execute(
+        update(ChannelAllocation)
+        .where(*where, ChannelAllocation.manual_confirmed_quota.is_not(None))
+        .values(manual_confirmed_quota=None, manual_confirmed_at=None, updated_at=NOW)
+    )
+
+
+def switch_mode(execution: Execution, body: ModeBody) -> CommandResult:
+    """切换模式（给 run_admin 用的命令体）：200，data 为这个连接在连接列表里的表示。
+
+    FOR UPDATE 连接行；目标与当前相同 409 STATE_CONFLICT（mode_unchanged）。切到自动的条件与
+    接管点见 _auto_values；先切模式，由补拉作业从游标拉起（人工模式下补拉不写收件箱）。
+    切到人工任何 status 都可以，takeover_at 与 pull_cursor 不动；从自动切来时清空这个入口各配额行的
+    人工确认值（自动期间写到平台的值不经确认，不另记日志）。mode_changed_at 写数据库时间。
+    同一事务写 connection_mode_changed，操作主体列取上下文。
+    """
+    # 连接的表示在接口模块里，它在模块级 import 本模块。
+    from app.api.admin_connections import connection_representation
+
+    connection = execution.connection
+    context = execution.context
+    tenant_id, channel_id = context.tenant_id, body.channel_id
+    row = connection.execute(
+        select(
+            PlatformConnection.status,
+            PlatformConnection.mode,
+            PlatformConnection.capabilities,
+            PlatformConnection.mode_changed_at,
+            PlatformConnection.takeover_at,
+            PlatformConnection.pull_cursor,
+        )
+        .where(*_connection_where(tenant_id, channel_id))
+        .with_for_update()
+    ).first()
+    if row is None:
+        raise _state_conflict(NOT_CONNECTED_REASON, "the channel is not connected")
+    if body.mode == row.mode:
+        raise _state_conflict(MODE_UNCHANGED, f"the connection is already in {row.mode} mode")
+    values: dict[str, Any] = {"mode": body.mode, "mode_changed_at": NOW, "updated_at": NOW}
+    if body.mode == AUTO:
+        values |= _auto_values(connection, tenant_id, channel_id, row)
+    elif row.mode == AUTO:
+        _clear_manual_confirmations(connection, tenant_id, channel_id)
+    connection.execute(
+        update(PlatformConnection).where(*_connection_where(tenant_id, channel_id)).values(**values)
+    )
+    actor = context.actor
+    connection.execute(
+        insert(PlatformOpsLog).values(
+            tenant_id=tenant_id,
+            action=CONNECTION_MODE_CHANGED,
+            object_type=CHANNEL,
+            object_id=channel_id,
+            before=_log_values(channel_id, row.status, row.mode, row.capabilities),
+            after=_log_values(channel_id, row.status, body.mode, row.capabilities),
+            reason=body.reason,
+            credential_id=context.credential_id,
+            actor_ref=None if actor is None else actor.ref,
+            actor_role=None if actor is None else actor.role,
+            request_id=context.request_id,
+        )
+    )
+    [record] = admin_queries.read_connections(connection, tenant_id, channel_id)
+    return CommandResult(connection_representation(record), 200)
