@@ -163,11 +163,12 @@ def stock_reads(platform: MockPlatform) -> int:
     )
 
 
-def publishes(engine: Engine, world: PlatformWorld) -> list[dict]:
+def publishes(engine: Engine, world: PlatformWorld, kind: str = "publish") -> list[dict]:
+    """这个租户 kind 为 kind 的 platform_publishes 行（写入后读回另记 readback 行）。"""
     table = PlatformPublish.__table__
     statement = (
         select(*table.columns)
-        .where(PlatformPublish.tenant_id == world.tenant_id)
+        .where(PlatformPublish.tenant_id == world.tenant_id, PlatformPublish.kind == kind)
         .order_by(PlatformPublish.created_at, PlatformPublish.publish_id)
     )
     with engine.connect() as db:
@@ -558,11 +559,15 @@ def test_an_unknown_result_is_read_back(engine, world, platform):
 
     run(engine, world, platform)
     assert len(platform.writes) == 2
-    assert stock_reads(platform) == 2
+    # 两个结果未知各读回一次，写完之后对 confirmed 的那一个再读回比对一次。
+    assert stock_reads(platform) == 3
     rows = {row["sku_id"]: row for row in publishes(engine, world)}
     # 读回等于写的值：confirmed；不等：unknown，记读到的值。
     assert outcome(rows[same.sku_id]) == ("publish", "confirmed", 5, 5, None)
     assert outcome(rows[other.sku_id]) == ("publish", "unknown", 5, 2, "Unknown")
+    [checked] = publishes(engine, world, "readback")
+    assert checked["sku_id"] == same.sku_id
+    assert outcome(checked) == ("readback", "matched", 5, 5, None)
 
     # 已落定的不再写；结果未知的在退避中。
     run(engine, world, platform)
