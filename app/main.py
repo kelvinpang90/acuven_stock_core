@@ -27,6 +27,7 @@ from app.api import (
     demo_resets,
     fulfilment,
     ops,
+    platforms,
     reconciliation,
     reservations,
     sale_commits,
@@ -42,10 +43,12 @@ from app.config import Settings
 from app.db import make_engine
 from app.domain.environment import DEMO, PRODUCTION, admin_enabled_error, health_payload
 from app.domain.periodic import periodic_status
+from app.domain.platform_auth import JOB_INTERVALS, OAUTH_STATE_PURGE_JOB, TOKEN_REFRESH_JOB
 from app.platforms.registry import build_adapters
 from app.services.instance import instance_check_error
 from app.services.periodic import PeriodicTask, stop_all
 from app.services.platform_config import UNCONFIGURED, load_platform_secrets
+from app.services.platform_connections import purge_oauth_states, refresh_tokens
 from app.services.reservations import sweep_expired_reservations
 from app.services.security_events import purge_expired_security_events
 
@@ -69,6 +72,23 @@ def _close_expired_reservations(engine: Engine) -> None:
     连接的取用、隔离级别的设置与复原都在 sweep_expired_reservations 里。
     """
     sweep_expired_reservations(engine)
+
+
+def _refresh_platform_tokens(app: FastAPI, engine: Engine) -> str | None:
+    """作业 platform-token-refresh 的一轮（契约 8.6 第 4 条）：适配器与主密钥在运行时从
+    app.state 取；锁名里的数据库名取法同幂等锁名。返回 SKIPPED 时这一轮不记结果。
+    """
+    return refresh_tokens(
+        engine,
+        app.state.platform_adapters,
+        app.state.platform_secrets,
+        database=engine.url.database or "",
+    )
+
+
+def _purge_oauth_states(engine: Engine) -> None:
+    """作业 platform-oauth-state-purge 的一轮：删过期满 1 天的授权 state。"""
+    purge_oauth_states(engine)
 
 
 def _optional_timestamp(value: datetime | None) -> str | None:
@@ -120,7 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     def make_periodic_tasks() -> dict[str, PeriodicTask]:
-        return {
+        tasks = {
             SECURITY_EVENT_PURGE: PeriodicTask(
                 SECURITY_EVENT_PURGE, lambda: _purge_security_events(engine)
             ),
@@ -131,25 +151,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 first_delay=RESERVATION_EXPIRY_INTERVAL,
             ),
         }
+        # 平台作业只在后台开关为真时建（契约 8.6 第 4 条）；app 在下面构造，运行时才用到。
+        if settings.admin_enabled:
+            tasks[TOKEN_REFRESH_JOB] = PeriodicTask(
+                TOKEN_REFRESH_JOB,
+                lambda: _refresh_platform_tokens(app, engine),
+                interval=JOB_INTERVALS[TOKEN_REFRESH_JOB].total_seconds(),
+            )
+            tasks[OAUTH_STATE_PURGE_JOB] = PeriodicTask(
+                OAUTH_STATE_PURGE_JOB,
+                lambda: _purge_oauth_states(engine),
+                interval=JOB_INTERVALS[OAUTH_STATE_PURGE_JOB].total_seconds(),
+            )
+        return tasks
 
     # 任务在这里就建好：没进入 lifespan 时就绪检查照样列出它们（alive 为 false，契约 8.5）。
     periodic_tasks = make_periodic_tasks()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        # uvicorn 单进程运行：进入时启动定时清理与到期扫描，应用关闭时一并停止。
-        purge = periodic_tasks[SECURITY_EVENT_PURGE]
-        expiry = periodic_tasks[RESERVATION_EXPIRY]
+        # uvicorn 单进程运行：进入时启动全部定时任务，应用关闭时一并停止。
+        tasks = list(periodic_tasks.values())
         try:
-            purge.start()
-            app.state.security_event_purge = purge
-            expiry.start()
-            app.state.reservation_expiry = expiry
+            for task in tasks:
+                task.start()
+            app.state.security_event_purge = periodic_tasks[SECURITY_EVENT_PURGE]
+            app.state.reservation_expiry = periodic_tasks[RESERVATION_EXPIRY]
             yield
         finally:
             try:
-                # 一次停掉全部任务，共用一个截止时间（契约 8.6 第 5 条）；没启动的任务直接算停下。
-                stop_all([expiry, purge])
+                # 一次停掉全部任务，共用一个截止时间（契约 8.6 第 4 条）；没启动的任务直接算停下。
+                stop_all(tasks)
             finally:
                 # 线程只能启动一次：换上没启动的新任务，再次进入 lifespan 时启动它们。
                 periodic_tasks.update(make_periodic_tasks())
@@ -225,6 +257,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(admin_platform_ops.router)
         app.include_router(admin_platform_orders.router)
         app.include_router(admin_stock.router)
+        # 平台授权回调（契约 8.6 第 3 条），公网、不要求登录。
+        app.include_router(platforms.router)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
