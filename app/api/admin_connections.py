@@ -28,6 +28,12 @@ expired 为 expired，not_found、used、token_key_missing、adapter_missing 为
 ⑨ 经 run_admin（platform_connections.disconnect）调 disconnect_connection。⑧ 只判格式、不存在、
 别的租户与不是 platform 入口（inactive 的也可以断开，不判主密钥与适配器）。200 的 data 为
 这个连接在列表里的表示，在命令里、断开之后在同一事务里读出拼好。
+
+切换模式（POST {channel_id}/mode，设计 6.2 第 5 条）：检查顺序同发起授权，正文为 mode（manual 或
+auto）与 reason（必填，规则同断开），多出来的键或 null 422；⑨ 经 run_admin
+（platform_connections.mode）调 switch_mode。⑧ 判格式、不存在、别的租户与不是 platform 入口；
+切到 auto 时入口还须 active，切到 manual 时 inactive 的也可以；不判主密钥与适配器。
+200 的 data 为命令体在同一事务里读出的这个连接在列表里的表示；命令体的拒绝原样回。
 """
 
 import logging
@@ -65,6 +71,7 @@ from app.domain.catalog import ACTIVE, normalize_reason
 from app.domain.channels import PLATFORM
 from app.domain.platform_auth import auto_sync_allowed, normalize_capabilities
 from app.domain.requests import STOCK_ADMIN
+from app.models.platform_ops import AUTO, MODES
 from app.platforms.base import PlatformAdapter
 from app.services import admin_queries
 from app.services.admin_queries import ChannelEntry, ConnectionRecord, is_admin_id
@@ -77,23 +84,28 @@ from app.services.platform_connections import (
     REDIRECT_OK,
     TOKEN_KEY_MISSING,
     DisconnectBody,
+    ModeBody,
     authorize_redirect,
     disconnect_connection,
     start_authorization,
+    switch_mode,
 )
 
 CONNECTIONS_PATH = "/api/v1/admin/connections"
 CONNECTION_PATH = CONNECTIONS_PATH + "/{channel_id}"
 AUTHORIZE_PATH = CONNECTION_PATH + "/authorize"
 DISCONNECT_PATH = CONNECTION_PATH + "/disconnect"
+MODE_PATH = CONNECTION_PATH + "/mode"
 AUTHORIZE_REDIRECT_PATH = CONNECTIONS_PATH + "/authorize-redirect"
 # 后台的连接页；跳转不成时回到这里，带上 oauth=<结果>。
 CONNECTIONS_PAGE = "/admin/connections"
 
 CONNECTIONS_AUTHORIZE = "platform_connections.authorize"
 CONNECTIONS_DISCONNECT = "platform_connections.disconnect"
+CONNECTIONS_MODE = "platform_connections.mode"
 
 CHANNEL_ID = "channel_id"
+MODE = "mode"
 OAUTH_STATE_ID = "oauth_state_id"
 OAUTH = "oauth"
 REASON = "reason"
@@ -129,8 +141,28 @@ class DisconnectRequest(RequestBody):
         return normalize_reason(value)
 
 
+class ModeRequest(RequestBody):
+    """切换模式的正文：mode 为 manual 或 auto；reason 规则同断开。"""
+
+    mode: str
+    reason: str
+
+    @field_validator(MODE)
+    @classmethod
+    def check_mode(cls, value: str) -> str:
+        if value not in MODES:
+            raise ValueError(f"invalid {MODE}")
+        return value
+
+    @field_validator(REASON)
+    @classmethod
+    def check_reason(cls, value: str) -> str:
+        return normalize_reason(value)
+
+
 authorize_body = json_body(AuthorizeRequest)
 disconnect_body = json_body(DisconnectRequest)
+mode_body = json_body(ModeRequest)
 
 
 # --- 表示 ---
@@ -377,3 +409,34 @@ def disconnect(
         pool_id=None,
     )
     return run_admin(request, context, CONNECTIONS_DISCONNECT, command, body=body)
+
+
+# --- 切换模式 ---
+
+
+@router.post(MODE_PATH)
+def change_mode(
+    request: Request,
+    channel_id: str,
+    write: AdminWriteAccess,
+    body: Annotated[ParsedBody[ModeRequest], Depends(mode_body)],
+    role: AdminRole,
+) -> Response:
+    """切换模式 200；命令体的拒绝（逾期、mode_unchanged 等）原样回；重放同发起授权。"""
+    principal = write.principal
+    mode = body.model.mode
+    _platform_channel(request, principal, channel_id, active_only=mode == AUTO)
+    command_body = ModeBody(channel_id=channel_id, mode=mode, reason=body.model.reason)
+
+    def command(execution: Execution) -> CommandResult:
+        return switch_mode(execution, command_body)
+
+    context = admin_context(
+        request,
+        principal,
+        role=role,
+        idempotency_key=write.idempotency_key,
+        channel_id=None,
+        pool_id=None,
+    )
+    return run_admin(request, context, CONNECTIONS_MODE, command, body=body)
