@@ -4714,7 +4714,7 @@ tasks:
       三，连续失败告警：一个“SKU × 入口”最近连续 3 条 publish 都是 failed 或 unknown 时记 publish_failed 告警（channel_id、sku_id，detail 为最后一条的 result 与 error_code；门槛 3 是补的），未确认的不重复（record_alert）。
       四，访问令牌解不开时按 mark_connection_failed 处理，这个入口这一轮停下。主密钥未配置或没有适配器的入口跳过（记一行日志）。
       明确不做：读回比对与设上待核对（CORE-TASK-122）；挂作业（CORE-TASK-122）；解除写入暂停与待核对的后台操作（第 3 组其余运营操作，它写的 review_hold_cleared 日志就是上面的触发 (c)）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-118
       - CORE-TASK-090
