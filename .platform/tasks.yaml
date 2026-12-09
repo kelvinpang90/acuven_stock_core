@@ -4685,7 +4685,7 @@ tasks:
       两种切换都写 platform_ops_log（connection_mode_changed，object_type channel、object_id 为 channel_id，before 与 after 为 channel_id、status、mode、capabilities，reason 为正文的，操作主体列取上下文）。返回连接在 CORE-TASK-116 列表里的表示。
       接口另由 CORE-TASK-155 做（设计预审报 TOO_LARGE 后拆出，补的）。
       明确不做：接口（CORE-TASK-155）；人工模式下的其余运营操作（CORE-TASK-151～154）；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-119
     acceptance_criteria:
