@@ -4536,7 +4536,7 @@ tasks:
       四，GET /api/v1/admin/connections/authorize-redirect?oauth_state_id=：要求登录（同站点的页面跳转会带会话 cookie）；oauth_state_id 恰好一个且符合 is_admin_id，否则 422；调 CORE-TASK-127 的 authorize_redirect（结果的先后由它定）；ok 时 303 跳到平台授权页地址；其余结果不回 JSON（这是整页跳转，JSON 会直接显示给管理员；docs/ADMIN_FRONTEND.md 第 9 节缺口 G6），同 CORE-TASK-126 回调的写法一律 303 跳回 /admin/connections?oauth=<结果>：expired 为 expired，not_found、used、token_key_missing、adapter_missing 为 failed，不改 state 行（不设 used_at）。这些 303 都带 Cache-Control: no-store 与 Referrer-Policy: no-referrer；未登录照常 401、参数不合格照常 422（页面只用三返回的 redirect_path，不会碰到）。进程日志只记结果，不记跳转地址（里面有 state）。
       五，POST /api/v1/admin/connections/{channel_id}/disconnect：经 run_admin（operation platform_connections.disconnect，角色 stock_admin，上下文的入口与池为空），命令体为 CORE-TASK-127 的 disconnect_connection；正文只有 reason（同契约 2.6 的 reason 惯例）；入口的预检只做三里的格式、不存在、别的租户与不是 platform 入口四项（inactive 的 platform 入口也可以断开；断开用不到主密钥与适配器，所以不判那两个 503）；200 返回这个连接在二里的表示，同样在交给 run_admin 的命令里、断开之后在同一事务里读出拼好。
       明确不做：授权回调与作业（CORE-TASK-126）；切换模式（CORE-TASK-120）；前端的连接页。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-127
     acceptance_criteria:
