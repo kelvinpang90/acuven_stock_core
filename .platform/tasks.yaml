@@ -4747,7 +4747,7 @@ tasks:
       四，ReadbackRunner.run_round：作业 platform-readback 的一轮（周期取 JOB_INTERVALS；设计“以及定时”没写周期，补的）：对每个满足 readback_allowed（CORE-TASK-111）、有适配器、主密钥已配置的入口，对满足一的 SKU 调 readback。写入暂停设上时照常读与比对（设计第 5 节：读平台库存照常；停的只是往平台写数）。不取作业锁（只读平台，设上待核对在行锁下做、是幂等的；补的）。
       五，app/main.py：create_app 在后台开关为真时再建两个定时任务 platform-publish（调 PublishRunner.run_round）与 platform-readback（调 ReadbackRunner.run_round），周期取 JOB_INTERVALS，与现有任务一起启动、并行停止，就绪检查列出它们；开关为假时不建、不列。
       明确不做：解除待核对（第 3 组其余运营操作）；对账作业里的库存比对调本任务的 readback（CORE-TASK-123）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-121
       - CORE-TASK-120
