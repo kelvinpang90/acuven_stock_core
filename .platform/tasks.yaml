@@ -4786,7 +4786,7 @@ tasks:
       第 5 步，用短事务写 finished_at 与 discrepancy_count。中途出了程序异常时记日志、finished_at 留空（后台显示为未完成）、不往外抛。manual 模式的入口只做第 3、4 步涉及它的部分（没有令牌，读不了平台）。
       二，ReconcileRunner.run_round(engine, adapters, secrets, *, database)：作业 platform-reconcile 的一轮（周期取 JOB_INTERVALS，1 分钟）。在专用连接上取作业锁 job_lock_name(database, platform-reconcile)，取不到返回 SKIPPED（契约 8.6 第 4 条只给刷新令牌与发布取锁；对账也取，免得手动与定时的两次同时跑、重复设待核对，补的）。一轮只执行一行 run（免得两次对账相加超过停转判定）：有 trigger 为 manual、finished_at 为空、started_at 在 24 小时之内、本进程还没试过的行时，执行其中 started_at 最早的一行（试过的 run_id 记在 Runner 对象上，出了异常的不反复重试）就结束这一轮；没有时，找第一个满足下面条件的有 platform 入口的租户（按 tenant_id 升序）：24 小时之内没有 trigger 为 scheduled 的行、且 platform_write_pause.paused 为假时，插入一行 scheduled（new_id 的 rcn 前缀，started_at 为数据库时间，credential_id 为空）并执行，然后结束这一轮。写入暂停设上时不跑定时对账：整机恢复之后的第一次对账由管理员手动发起（设计第 7 节），暂停在那之前一直设着，这样定时的不会抢先。用完 RELEASE_LOCK，出错作废这个连接。
       明确不做：后台接口与挂作业（CORE-TASK-125）；告警推送（CORE-TASK-124）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-122
       - CORE-TASK-091
