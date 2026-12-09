@@ -4624,7 +4624,7 @@ tasks:
       二，pull_due_orders(engine, adapters, secrets, memo, *, limit=50)：逐单补拉。对象有两种：(a) platform_orders 里 next_pull_at 不晚于数据库时间的订单；(b) 收件箱里有未处理事件、却还没有平台订单的订单（CORE-TASK-087 留的找法），它们没有地方存退避，用 memo（作业对象上的内存字典，键为租户、入口与平台订单号）记下次时间，进程重启后从头算（补的）。先列出满足 pull_allowed、有适配器的入口，只在这些入口里查：(a) 按 next_pull_at 升序、(b) 按最早未处理事件的 received_at 升序，(a) 取至多 limit 个；(b) 先取至多 500 个、去掉 memo 里还没到下次时间的、再取前 limit 个（这样不合格入口的订单与在退避中的订单都不占名额）。memo 的值为已试次数与下次时间；订单有了平台订单或没有未处理事件时从 memo 里删掉，memo 超过 10000 项时删最早的（补的）。逐个事务外 adapter.read_order，有快照时 snapshot_events、drop_before_takeover（起丢点同样调 takeover_cut 算，写之前照 pull_channel 读连接行，mode 不是 auto 或 mode_changed_at 变了，就不写这个订单、它的 pull_attempts 与 next_pull_at 不动，并跳过这个入口这一轮余下的订单，别的入口照常）、record_auto_event；之后对 (a) 用短事务 FOR UPDATE 这个平台订单，next_pull_at 仍非空时才把 pull_attempts 加 1、next_pull_at 设为数据库时间加 backoff_minutes(加 1 之前的 pull_attempts) 分钟（这期间收件箱作业已把缺的动作补齐、由 CORE-TASK-087 清零了的，不再设回去）；平台上没有这个订单（None）或调平台失败（Unknown、RateLimited、Rejected）也照此退避，(b) 照同一条退避记在 memo 里；访问令牌解不开、AuthRevoked、AuthFailed 时按 mark_connection_failed 处理并停止这个入口这一轮的逐单补拉（同 pull_channel）。
       三，PullRunner.run_round(engine, adapters, secrets)：作业 platform-order-pull 的一轮：对每个租户每个满足 pull_allowed 的 platform 入口调 pull_channel，再调 pull_due_orders。不取作业锁（契约 8.6 第 4 条只给刷新令牌与发布取锁；补拉重复只会被去重键挡住）。周期取 CORE-TASK-111 的 JOB_INTERVALS（设计第 3 节“周期按平台限流定”，V-08 核实前先定 2 分钟，补的）。
       明确不做：挂作业（CORE-TASK-119）；切换模式时写接管点与游标（CORE-TASK-120）；发布前的补拉由发布作业调 pull_channel(to_now 为真)（CORE-TASK-121）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-117
       - CORE-TASK-113
