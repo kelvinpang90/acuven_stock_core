@@ -331,28 +331,33 @@ def test_an_order_with_automatic_events_drops_only_events_before_both(engine, wo
         "pull",
         timed(at(8, 30)),
     )
-    # 之后还有一条 manual 的待处理重试，平台时间更早：不算进 T。
+    # 之后还有 manual 的事件，平台时间更早：一条已处理，一条待处理重试（applied_at 为空），
+    # 都不算进 T。
     admin = add_admin(engine, world)
     with engine.begin() as db:
-        db.execute(
-            insert(PlatformEvent).values(
-                event_row_id=new_id("pev"),
-                tenant_id=world.tenant_id,
-                channel_id=world.channel_id,
-                platform_order_id=order_id,
-                platform_line_id="",
-                action="cancelled",
-                event_key=new_id("key"),
-                source="manual",
-                payload=timed(at(7)),
-                manual_key=new_id("key"),
-                request_hash="0" * 64,
-                received_at=datetime(2026, 11, 27, 11, 0),
-                applied_at=datetime(2026, 11, 27, 11, 0),
-                result="ignored",
-                credential_id=admin,
+        for action, applied_at, result in (
+            ("cancelled", datetime(2026, 11, 27, 11, 0), "ignored"),
+            ("return_requested", None, None),
+        ):
+            db.execute(
+                insert(PlatformEvent).values(
+                    event_row_id=new_id("pev"),
+                    tenant_id=world.tenant_id,
+                    channel_id=world.channel_id,
+                    platform_order_id=order_id,
+                    platform_line_id="",
+                    action=action,
+                    event_key=new_id("key"),
+                    source="manual",
+                    payload=timed(at(7)),
+                    manual_key=new_id("key"),
+                    request_hash="0" * 64,
+                    received_at=datetime(2026, 11, 27, 11, 0),
+                    applied_at=applied_at,
+                    result=result,
+                    credential_id=admin,
+                )
             )
-        )
     set_takeover(engine, world, TAKEOVER_AT)
 
     batch = [
