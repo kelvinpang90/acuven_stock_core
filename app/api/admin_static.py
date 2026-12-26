@@ -7,7 +7,7 @@ docs/ADMIN_FRONTEND.md 第 1.4 节）。
 /admin/assets/{name}：目录 assets/ 下的普通文件，长缓存（文件名带内容摘要）。
 /admin/ 与 /admin/{页面路径}：一律回 index.html、no-cache；页面路由在浏览器里分，
 服务端不认页面名。页面路径的最后一段带点的（像文件名的）404。
-/admin/ 下其他方法由 RequestMiddleware 的第 1 步回 405。
+/admin/ 下其他方法由显式登记的路由回 Core 格式的 405（Allow: GET, HEAD），同样只在挂上时有。
 响应头里的内容安全策略等由 RequestMiddleware 按前缀加（docs/ADMIN_FRONTEND.md 第 6.1 节）。
 """
 
@@ -17,12 +17,13 @@ from pathlib import Path
 from fastapi import APIRouter
 from fastapi.responses import FileResponse
 
-from app.api.errors import NOT_FOUND, ApiError
+from app.api.errors import METHOD_NOT_ALLOWED, NOT_FOUND, ApiError
 
 ADMIN_STATIC_DIR = "admin_static"
 INDEX = "index.html"
 ASSETS = "assets"
 METHODS = ["GET", "HEAD"]
+OTHER_METHODS = ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"]
 ASSET_CACHE = "public, max-age=31536000, immutable"
 PAGE_CACHE = "no-cache"
 HTML = "text/html; charset=utf-8"
@@ -97,5 +98,11 @@ def build_router(directory: Path) -> APIRouter:
         if not _is_page(page_path) or not index.is_file():
             raise _not_found()
         return FileResponse(index, media_type=HTML, headers={"Cache-Control": PAGE_CACHE})
+
+    # 登记在上面两个之后：GET 与 HEAD 先由它们接住，其余方法落到这里回 405。
+    @router.api_route("/admin/{rest:path}", methods=OTHER_METHODS)
+    def other_method(rest: str) -> None:
+        allow = {"Allow": ", ".join(METHODS)}
+        raise ApiError(405, METHOD_NOT_ALLOWED, "method not allowed", headers=allow)
 
     return router
