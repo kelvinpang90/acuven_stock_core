@@ -4928,7 +4928,7 @@ tasks:
     title: 改正事件的规则写成纯函数：能否改正的判定，与再到的同一份数据是否已被改正
     purpose: >-
       按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”（第 14 节第 176 条、Q-104）的规则部分。加在 app/domain/platform_events.py（纯模块，不 import 别的），单元测试写在新文件 tests/unit/test_platform_event_corrections.py。 一，常量：CORRECTABLE_ACTIONS 为 shipped、cancelled、return_received；改正事件前提的 details.reason：NOT_COMMITTED 为 not_committed、ATTENTION_CLEARED 为 attention_cleared、NOT_CORRECTABLE 为 not_correctable、ALREADY_CORRECTED 为 already_corrected（events_pending 要查库，由服务沿用已有的判法，不在这里）。 二，correction_conflict(*, stage, attention, target_found, target_action, target_result, corrected_by) 按契约“改正事件”前提表的先后，返回第一个不满足的 reason，都满足为 None：stage 不是 committed 为 not_committed；attention 为空为 attention_cleared；target_found 为假（被改正的事件不存在或不属于这个订单）、target_result 不是 attention、或 target_action 不在 CORRECTABLE_ACTIONS 为 not_correctable；corrected_by 非空（已有改正事件指向它）为 already_corrected。stage 不在 STAGES 抛 ValueError。target_found 为假时 target_action 与 target_result 为空，不看它们。 三，repeats_corrected(action, payload, corrected) 判自动来源再到的已确认后事件是不是被改正过的同一份数据：payload 与 corrected 的每一项都是收件箱存的 JSON 对象（Mapping，不经 parse_payload：被改正的事件可能是人工“平台没有给 ID”的行，按自动的规则解析不了）；action 在 CORRECTABLE_ACTIONS、payload 带这个动作的单据 ID（shipped 的 package_id、cancelled 的 refund_id、return_received 的 return_id，键在且值不为 null），且 corrected 里有一项在两边都去掉 platform_time 键之后与它相等（字典相等：行的顺序、件数、单据 ID 都要相同）时为真；别的动作、不带单据 ID 的为假（契约：不带单据 ID 的分不出是不是另一个包裹，照常进待处理）。 明确不做：查库、写收件箱、调 Core 命令（CORE-TASK-160）；改 parse_payload 与已有的函数。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
     - 只改 app/domain/platform_events.py 并新增 tests/unit/test_platform_event_corrections.py；测试用 ast 读 app/domain/platform_events.py 的 import，只有标准库里不做 I/O 的模块
