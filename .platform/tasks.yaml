@@ -5942,7 +5942,7 @@ tasks:
   - id: CORE-TASK-167
     title: 后台登录尝试记录满 90 天的定时清理作业
     purpose: 按 docs/ADMIN_AUTH.md 第 6 节（登录尝试的过期清理，保留 90 天，进程内定时作业，名字以 admin- 开头，另登记）与契约 docs/CONTRACT_V1.md 8.6 第 4 条的作业清单（登录尝试清理）。一，在 app/services/admin_auth.py 加清理函数：删除 admin_login_attempts 中 occurred_at 早于数据库当前时间减 90 天的行，每批最多删 1000 行、每批一个短事务，直到某批不足 1000 行为止，返回删除总数并写一行进程日志；只删这张表，不碰账号与会话。同文件加作业名常量 admin-login-attempt-purge。二，app/main.py 在后台开关为真时把这个作业放进 periodic_tasks（间隔用 PeriodicTask 的默认值，与安全事件清理一致；不新增配置项），开关为假时不建、就绪检查不列。明确不做：登录尝试的查看接口与页面；会话的清理；新的配置项。
-    status: ready
+    status: done
     depends_on:
     - CORE-TASK-098
     - CORE-TASK-126
