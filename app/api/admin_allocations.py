@@ -19,6 +19,11 @@ sku_id、expected_review_since 与 reason，多出来的键或值为 null 都 42
 属于别的租户同样经 admin_not_found。再经 run_admin 调 app/services/allocations.py 的
 clear_review_hold（上下文的入口与池为空）。
 
+确认人工配额已生效（allocations.confirm_manual_quota，0.24 §3.2，CORE-TASK-154）：⑥ 正文
+channel_id、sku_id 与 manual_confirmed_quota（0 到 1000000 的整数，布尔不算），多出来的键或值为
+null 都 422；两个 ID 按 is_admin_id 判形状；⑦ 角色 stock_admin；⑧ 预检同解除待核对；
+再经 run_admin 调 confirm_manual_quota（上下文的入口与池为空）。
+
 读接口只要求已登录的管理员、不要求角色：查询参数各最多一次、不收别的参数；
 ID 形状与 after、limit 的格式先于查库判（422，details.parameter），
 再按 backoffice_entry 判池属于本租户（池列表不带池，限在本租户）。
@@ -32,7 +37,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import ConfigDict, field_validator
+from pydantic import ConfigDict, Field, field_validator
 from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -56,7 +61,7 @@ from app.api.requests import (
     request_connection,
     unavailable,
 )
-from app.domain.allocations import unallocated
+from app.domain.allocations import ALLOCATION_MAX, unallocated
 from app.domain.catalog import (
     AFTER,
     LIMIT,
@@ -83,13 +88,16 @@ from app.services.admin_queries import (
 )
 from app.services.allocations import (
     ALLOCATIONS_CLEAR_REVIEW_HOLD,
+    ALLOCATIONS_CONFIRM_MANUAL_QUOTA,
     ALLOCATIONS_UPDATE,
     POOL_ID,
     SKU,
     SKU_ID,
+    ManualQuotaConfirmBody,
     ReviewHoldClearBody,
     check_allocation_ids,
     clear_review_hold,
+    confirm_manual_quota,
     prepare_allocation_rows,
     update_allocations,
 )
@@ -100,6 +108,7 @@ POOLS_PATH = "/api/v1/admin/pools"
 STOCK_OVERVIEW_PATH = POOLS_PATH + "/{pool_id}/stock-overview"
 ALLOCATION_CHANGES_PATH = "/api/v1/admin/allocation-changes"
 CLEAR_REVIEW_HOLD_PATH = "/api/v1/admin/channel-allocations/clear-review-hold"
+CONFIRM_MANUAL_QUOTA_PATH = "/api/v1/admin/channel-allocations/confirm-manual-quota"
 
 PAGE_PARAMETERS = (AFTER, LIMIT)
 CHANNEL_ID = "channel_id"
@@ -201,13 +210,20 @@ class ReviewHoldClear(RequestBody):
 review_hold_clear_body = json_body(ReviewHoldClear)
 
 
+def _checked_ids(channel_id: str, sku_id: str) -> None:
+    """查库之前依次判 channel_id、sku_id 的 ID 形状：不合格 422 INVALID_REQUEST，
+    details.field 是第一个出错的字段。
+    """
+    for field, value in ((CHANNEL_ID, channel_id), (SKU_ID, sku_id)):
+        if not is_admin_id(value):
+            raise invalid_request(f"invalid {field}", {"field": field})
+
+
 def _checked_review_hold(model: ReviewHoldClear) -> datetime:
     """查库之前依次判 channel_id、sku_id 的 ID 形状与 expected_review_since 的格式：
     不合格 422 INVALID_REQUEST，details.field 是第一个出错的字段；返回 UTC 微秒的时间。
     """
-    for field, value in ((CHANNEL_ID, model.channel_id), (SKU_ID, model.sku_id)):
-        if not is_admin_id(value):
-            raise invalid_request(f"invalid {field}", {"field": field})
+    _checked_ids(model.channel_id, model.sku_id)
     try:
         return parse_occurred_at(model.expected_review_since)
     except InvalidField:
@@ -216,12 +232,10 @@ def _checked_review_hold(model: ReviewHoldClear) -> datetime:
         ) from None
 
 
-def _prechecked_review_hold(
-    request: Request, principal: AdminPrincipal, model: ReviewHoldClear
-) -> ReviewHoldClearBody:
-    """⑧ 预检入口与 SKU；合格时返回交给命令体的正文（时间为 UTC 微秒）。"""
-    expected_review_since = _checked_review_hold(model)
-    channel_id, sku_id = model.channel_id, model.sku_id
+def _precheck_channel_and_sku(
+    request: Request, principal: AdminPrincipal, channel_id: str, sku_id: str
+) -> None:
+    """⑧ 预检入口是本租户的 platform 入口、SKU 属于本租户；不合格的在这里拒绝、什么也不写。"""
 
     def query(connection: Connection) -> tuple[ChannelEntry | None, str | None]:
         entry = admin_queries.read_channel_entry(connection, channel_id)
@@ -242,6 +256,15 @@ def _prechecked_review_hold(
         raise admin_not_found(
             request, principal, object_type=SKU, object_id=sku_id, code=SKU_NOT_FOUND
         )
+
+
+def _prechecked_review_hold(
+    request: Request, principal: AdminPrincipal, model: ReviewHoldClear
+) -> ReviewHoldClearBody:
+    """⑧ 预检入口与 SKU；合格时返回交给命令体的正文（时间为 UTC 微秒）。"""
+    expected_review_since = _checked_review_hold(model)
+    channel_id, sku_id = model.channel_id, model.sku_id
+    _precheck_channel_and_sku(request, principal, channel_id, sku_id)
     return ReviewHoldClearBody(
         channel_id=channel_id,
         sku_id=sku_id,
@@ -273,6 +296,59 @@ def post_clear_review_hold(
         context,
         ALLOCATIONS_CLEAR_REVIEW_HOLD,
         lambda execution: clear_review_hold(execution, command_body),
+        body=body,
+    )
+
+
+# --- 确认人工配额已生效 ---
+
+
+class ManualQuotaConfirm(RequestBody):
+    """确认一个“SKU × 入口”卖家后台此刻的显示量；三个键都必填，数量为 0 到 1000000 的整数。
+
+    ID 的形状由 _checked_ids 判（details.field，同解除待核对）。
+    """
+
+    channel_id: str
+    sku_id: str
+    manual_confirmed_quota: int = Field(ge=0, le=ALLOCATION_MAX)
+
+
+manual_quota_confirm_body = json_body(ManualQuotaConfirm)
+
+
+@router.post(CONFIRM_MANUAL_QUOTA_PATH)
+def post_confirm_manual_quota(
+    request: Request,
+    write: Annotated[AdminWrite, Depends(require_admin_write)],
+    body: Annotated[ParsedBody[ManualQuotaConfirm], Depends(manual_quota_confirm_body)],
+    role: Annotated[str, Depends(assert_role({STOCK_ADMIN}))],
+) -> Response:
+    """确认 200；不是人工模式、没有配额行或大于 quota 409 STATE_CONFLICT（命令体判出）；
+    同一提交键重放原响应。
+    """
+    principal = write.principal
+    model = body.model
+    _checked_ids(model.channel_id, model.sku_id)
+    _precheck_channel_and_sku(request, principal, model.channel_id, model.sku_id)
+    command_body = ManualQuotaConfirmBody(
+        channel_id=model.channel_id,
+        sku_id=model.sku_id,
+        manual_confirmed_quota=model.manual_confirmed_quota,
+    )
+    context = admin_context(
+        request,
+        principal,
+        role=role,
+        idempotency_key=write.idempotency_key,
+        channel_id=None,
+        pool_id=None,
+    )
+    return run_admin(
+        request,
+        context,
+        ALLOCATIONS_CONFIRM_MANUAL_QUOTA,
+        lambda execution: confirm_manual_quota(execution, command_body),
         body=body,
     )
 
