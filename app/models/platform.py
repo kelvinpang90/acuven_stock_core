@@ -392,6 +392,15 @@ class PlatformEvent(Base):
         ),
         # MySQL 唯一索引允许多个 NULL，自动来源不受影响。
         UniqueConstraint("tenant_id", "credential_id", "manual_key"),
+        # 复合外键 (tenant_id, corrects_event_row_id) 的引用目标。
+        UniqueConstraint("tenant_id", "event_row_id"),
+        # 一个事件最多被改正一次；不是改正事件的行为 NULL，不受影响。
+        UniqueConstraint("tenant_id", "corrects_event_row_id"),
+        # 改正事件指向同租户的收件箱行。同一订单、动作相同、result 为 attention 跨行，由服务判。
+        ForeignKeyConstraint(
+            ["tenant_id", "corrects_event_row_id"],
+            ["platform_events.tenant_id", "platform_events.event_row_id"],
+        ),
         # 按订单取未处理的事件；约定名超长，显式命名。
         Index(
             "ix_platform_events_order_applied_at",
@@ -430,6 +439,11 @@ class PlatformEvent(Base):
             " OR (COALESCE(result, '') IN ('held', 'attention')) = (result_code IS NOT NULL)",
             name="result_code_by_result",
         ),
+        # 自动来源不会是改正事件。
+        CheckConstraint(
+            "corrects_event_row_id IS NULL OR source = 'manual'", name="correction_manual"
+        ),
+        CheckConstraint("corrects_event_row_id <> event_row_id", name="correction_not_self"),
         TABLE_OPTIONS,
     )
 
@@ -455,3 +469,5 @@ class PlatformEvent(Base):
     result_code: Mapped[str | None] = mapped_column(CODE64)
     # 自动来源为平台事件的系统主体，人工登记为管理员（契约第 10 节第 4 条）。
     credential_id: Mapped[str] = mapped_column(ID)
+    # 改正事件指向它改正的那个收件箱行（契约 5.10，Q-104）；别的行为空。
+    corrects_event_row_id: Mapped[str | None] = mapped_column(ID)
