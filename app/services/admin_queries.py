@@ -775,6 +775,15 @@ def read_platform_order(
     以及它所属的租户（不存在为 None）。在一个读快照里读完。
     """
     _begin_snapshot(connection)
+    return platform_order_detail(connection, tenant_id, platform_order_row_id)
+
+
+def platform_order_detail(
+    connection: Connection, tenant_id: str, platform_order_row_id: str
+) -> tuple[PlatformOrderDetail | None, str | None]:
+    """同 read_platform_order，但不设隔离级别：在调用方已开的事务里读
+    （清除待处理标记与记已知差异的命令体在执行器的事务里用它读改完之后的表示）。
+    """
     row = (
         connection.execute(
             select(*_ORDER_COLUMNS, PlatformOrder.tenant_id).where(
