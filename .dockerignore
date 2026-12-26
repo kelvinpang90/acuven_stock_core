@@ -6,5 +6,7 @@
 .ruff_cache
 docs
 tests
+frontend/node_modules
+frontend/dist
 *.md
 .env
