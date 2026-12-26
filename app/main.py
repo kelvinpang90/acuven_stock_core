@@ -3,6 +3,7 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import NoReturn
 
 from fastapi import FastAPI
@@ -19,6 +20,7 @@ from app.api import (
     admin_platform_ops,
     admin_platform_orders,
     admin_session,
+    admin_static,
     admin_stock,
     catalog,
     catalog_changes,
@@ -169,7 +171,10 @@ def _refuse_to_start(reason: str) -> NoReturn:
     raise SystemExit(1)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, *, admin_static_dir: Path | None = None
+) -> FastAPI:
+    """admin_static_dir 仅供测试：后台页面的静态文件目录，默认为工作目录下的 admin_static。"""
     settings = settings or Settings()
     # Demo 实例不开后台（契约 6.1，Q-87）：连库之前判出。
     admin_error = admin_enabled_error(settings.env, settings.admin_enabled)
@@ -364,6 +369,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(admin_stock.router)
         # 平台授权回调与 webhook（契约 8.6 第 3 条），公网、不要求登录。
         app.include_router(platforms.router)
+        # 后台页面（契约 8.6 第 2 条）：目录里没有 index.html 时记警告、不挂，/admin/ 下 404。
+        static_dir = admin_static_dir or admin_static.default_directory()
+        if admin_static.has_index(static_dir):
+            app.include_router(admin_static.build_router(static_dir))
+        else:
+            _log.warning("admin pages: %s has no index.html; /admin/ is 404", static_dir)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

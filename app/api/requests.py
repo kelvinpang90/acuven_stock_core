@@ -22,6 +22,8 @@
 /api/ 与 /admin/ 前缀（契约 §8.1 的 0.22 一条、§8.6 第 2 条）按路径前缀判断，
 与路由挂没挂上无关：X-Request-ID 一律不用调用方给的值、总是生成，不回 400；
 第 1 步与第 3 步照用、格式同 /v1；每个响应都带防嵌入的两个头，
+/admin/ 下的内容安全策略换成后台页面的完整策略、另带 nosniff 与 Referrer-Policy
+（docs/ADMIN_FRONTEND.md 第 6.1 节），
 /api/v1/admin/ 下的另带 Cache-Control: no-store（已带的不重复加）。
 """
 
@@ -63,8 +65,20 @@ _CONNECTION = "db_connection"
 UNCHECKED_REQUEST_ID_PATHS = frozenset({"/healthz", "/readyz"})
 # 来自公网的后台页面与接口（§8.1 的 0.22 一条）。
 PUBLIC_PREFIXES = ("/api/", "/admin/")
+ADMIN_PAGE_PREFIX = "/admin/"
 ADMIN_API_PREFIX = "/api/v1/admin/"
 FRAME_HEADERS = {"Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY"}
+# 后台页面的完整策略（docs/ADMIN_FRONTEND.md 第 6.1 节），替换上面那条 frame-ancestors。
+ADMIN_PAGE_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+)
+ADMIN_PAGE_HEADERS = FRAME_HEADERS | {
+    "Content-Security-Policy": ADMIN_PAGE_CSP,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+}
 
 _log = logging.getLogger("app.api")
 access_log = logging.getLogger("app.api.access")
@@ -208,6 +222,8 @@ class RequestMiddleware:
         headers = Headers(scope=scope)
         path = scope["path"]
         public = path.startswith(PUBLIC_PREFIXES)
+        admin_page = path.startswith(ADMIN_PAGE_PREFIX)
+        security_headers = ADMIN_PAGE_HEADERS if admin_page else FRAME_HEADERS
         admin_api = path.startswith(ADMIN_API_PREFIX)
         # 这两个前缀不读调用方的 ID：当作没带，总是生成。
         supplied = None if public else headers.get(REQUEST_ID)
@@ -223,7 +239,8 @@ class RequestMiddleware:
                 response_headers = MutableHeaders(scope=message)
                 response_headers[REQUEST_ID] = request_id
                 if public:
-                    for name, value in FRAME_HEADERS.items():
+                    # 按键赋值：已有的同名头被替换，每个头只留一份。
+                    for name, value in security_headers.items():
                         response_headers[name] = value
                 if admin_api and "cache-control" not in response_headers:
                     response_headers["Cache-Control"] = "no-store"

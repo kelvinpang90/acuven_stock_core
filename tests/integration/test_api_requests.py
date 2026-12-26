@@ -188,6 +188,17 @@ def test_an_unknown_path_is_404_before_the_size_check(client):
 # --- /api/ 与 /admin/ 前缀（§8.1 的 0.22 一条、§8.6 第 2 条） ---
 
 FRAME_HEADERS = {"content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY"}
+# /admin/ 下换成后台页面的完整策略（docs/ADMIN_FRONTEND.md 第 6.1 节）。
+ADMIN_PAGE_HEADERS = {
+    "content-security-policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; "
+        "form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+    ),
+    "x-frame-options": "DENY",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "same-origin",
+}
 PUBLIC_PATHS = [
     ("/api/test/echo", 200),
     ("/admin/test/page", 200),
@@ -201,6 +212,11 @@ SESSION_COOKIE = {"Cookie": "__Host-core_admin_session=some-token"}
 
 def assert_frame_headers(response) -> None:
     for name, value in FRAME_HEADERS.items():
+        assert response.headers.get_list(name) == [value]
+
+
+def assert_admin_page_headers(response) -> None:
+    for name, value in ADMIN_PAGE_HEADERS.items():
         assert response.headers.get_list(name) == [value]
 
 
@@ -227,7 +243,10 @@ def test_public_prefixes_always_generate_the_request_id(client, path, status, su
 def test_public_prefixes_carry_the_frame_headers(client, path, status):
     response = client.get(path)
     assert response.status_code == status
-    assert_frame_headers(response)
+    if path.startswith("/admin/"):
+        assert_admin_page_headers(response)
+    else:
+        assert_frame_headers(response)
     if path.startswith("/api/v1/admin/"):
         assert response.headers.get_list("cache-control") == ["no-store"]
     else:
