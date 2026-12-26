@@ -36,6 +36,8 @@ READBACK = "platform-readback"
 RECONCILE = "platform-reconcile"
 ALERT_NOTIFY = "platform-alert-notify"
 OTHER_PLATFORM_JOBS = ["platform-oauth-state-purge", "platform-token-refresh"]
+# 后台开关为真时另有的非平台作业（CORE-TASK-167）。
+ADMIN_JOBS = ["admin-login-attempt-purge"]
 
 
 @pytest.fixture
@@ -72,7 +74,9 @@ def test_the_switch_on_lists_the_jobs_and_runs_them_with_the_app(engine):
     try:
         client = TestClient(app, base_url=BASE_URL)
         jobs = [INBOX, ORDER_PULL, PUBLISH, READBACK]
-        expected = sorted([*BASE_TASKS, *OTHER_PLATFORM_JOBS, *jobs, RECONCILE, ALERT_NOTIFY])
+        expected = sorted(
+            [*BASE_TASKS, *OTHER_PLATFORM_JOBS, *ADMIN_JOBS, *jobs, RECONCILE, ALERT_NOTIFY]
+        )
         # 没进入 lifespan 时也列出（alive 为 false）。
         assert task_names(client) == expected
         # 与现有任务一起启动、一起停止（首次等 60 秒，测试里不会自己跑）。
