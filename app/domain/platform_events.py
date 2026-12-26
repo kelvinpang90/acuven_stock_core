@@ -1,7 +1,8 @@
 """平台订单事件不碰数据库的规则（契约 §5.10，Q-83、Q-98、Q-100）。
 
 引用派生、订单锁名、payload 形状、事件排序、阶段判定、按 SKU 合并订单行、
-派生的命令正文、人工“平台没有给 ID”的编号与可能重复，以及补拉退避。
+派生的命令正文、人工“平台没有给 ID”的编号与可能重复、改正事件的前提与
+被改正过的数据再到，以及补拉退避。
 取锁、开事务、改平台订单与调命令体由平台事件执行器做；
 派生正文用 /v1 请求模型校验也在执行器里做（domain 不 import app/api）。
 """
@@ -780,6 +781,70 @@ def possible_duplicates(
         if abs(manual_event_time(event) - platform_time) <= POSSIBLE_DUPLICATE_WINDOW:
             found.append(event)
     return sorted(found, key=lambda event: event.event_row_id)
+
+
+# ---- 改正事件（§5.10“改正事件”，Q-104） ----
+
+CORRECTABLE_ACTIONS = (SHIPPED, CANCELLED, RETURN_RECEIVED)
+ATTENTION_RESULT = "attention"
+
+# 前提不满足时 details.reason 的值；events_pending 要查库，由服务判。
+NOT_COMMITTED = "not_committed"
+ATTENTION_CLEARED = "attention_cleared"
+NOT_CORRECTABLE = "not_correctable"
+ALREADY_CORRECTED = "already_corrected"
+
+
+def correction_conflict(
+    *,
+    stage: str,
+    attention,
+    target_found: bool,
+    target_action: str | None,
+    target_result: str | None,
+    corrected_by,
+) -> str | None:
+    """按前提表的先后返回第一个不满足的 reason，都满足为 None；未知阶段抛 ValueError。
+
+    target_found 为假（被改正的事件不存在或不属于这个订单）时不看 target_action 与
+    target_result；corrected_by 为已指向被改正事件的改正事件，没有为空。
+    """
+    if stage not in STAGES:
+        raise ValueError(f"unknown stage: {stage!r}")
+    if stage != COMMITTED:
+        return NOT_COMMITTED
+    if not attention:
+        return ATTENTION_CLEARED
+    if (
+        not target_found
+        or target_result != ATTENTION_RESULT
+        or target_action not in CORRECTABLE_ACTIONS
+    ):
+        return NOT_CORRECTABLE
+    if corrected_by:
+        return ALREADY_CORRECTED
+    return None
+
+
+def _without_platform_time(payload: Mapping) -> dict:
+    return {key: value for key, value in payload.items() if key != PLATFORM_TIME}
+
+
+def repeats_corrected(action: str, payload: Mapping, corrected: Iterable[Mapping]) -> bool:
+    """自动来源再到的已确认后事件是不是被改正过的同一份数据。
+
+    payload 与 corrected 各项是收件箱存的 JSON（不经 parse_payload：被改正的可能是人工
+    “平台没有给 ID”的行）。payload 须带这个动作的单据 ID，且与 corrected 的某一项在两边都
+    去掉 platform_time 之后相等；不带单据 ID 的分不出是不是另一个包裹，为假。
+    """
+    if action not in CORRECTABLE_ACTIONS or not isinstance(payload, Mapping):
+        return False
+    if payload.get(_DOCUMENT_ID_KEYS[action]) is None:
+        return False
+    stripped = _without_platform_time(payload)
+    return any(
+        isinstance(item, Mapping) and _without_platform_time(item) == stripped for item in corrected
+    )
 
 
 # ---- 补拉退避 ----
