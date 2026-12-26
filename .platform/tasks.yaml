@@ -5001,7 +5001,7 @@ tasks:
     title: 库存总览每个平台入口加最近一次读回的读数与最近一次发布的结果
     purpose: >-
       按契约 docs/CONTRACT_V1.md 0.23 的 8.6 第 2 条库存总览页（平台读数与最近发布结果、异常标记）与 3.2 的 platform_publishes、channel_allocations 的 review_hold 三列，docs/PLATFORM_CHANNELS.md 第 4 节，docs/ADMIN_FRONTEND.md 第 9 节缺口 G1。在 CORE-TASK-149 之后的库存总览上补（接口在 app/api/admin_allocations.py、查询在 app/services/admin_queries.py），只加字段，不改参数、检查顺序与分页。 数据从哪来（写死）：发布与读回的结果都只在 CORE-TASK-110 建的 platform_publishes 里（CORE-TASK-121 写 kind 为 publish 的行，CORE-TASK-122 写 kind 为 readback 的行），不在别处。channels 的每一项先定这个 SKU 在这个入口上当前 active 的平台商品（sku_listings，同一入口同一 SKU 至多一条，契约 2.9），只取 tenant_id、channel_id、sku_id 与 listing_id 都等于它的行（补的：改挂与解除之后，旧平台商品的结果说的不是现在平台上显示的那个规格）；没有 active 平台商品时下面两项都为 null。按 created_at 倒序、再按 publish_id 倒序取第一条。 一，last_publish：kind 为 publish 的最新一条（不论结果）；没有为 null；否则为 target_quantity、platform_quantity（可为 null）、result（confirmed、failed、unknown、unsupported、platform_controlled）、error_code（可为 null）与 published_at（这一行的 created_at；照 CORE-TASK-121，它是写之前读 Q 时的数据库时间，不是平台应答的时间）。 二，last_read：kind 为 readback、result 为 matched 或 mismatched 的最新一条（failed 的读回没有读数，跳过，补的）；没有为 null；否则为 platform_quantity（平台读数）、target_quantity（比对用的 Q）、result 与 read_at（这一行的 created_at）。 三，同时补上 review_reason 与 review_since（channel_allocations 的同名列，没有配额行或没有设上为 null；补的：解除读回待核对时页面要显示原因与时间，并把 review_since 原样交回，见 CORE-TASK-152）。 四，读法：仍在 CORE-TASK-100 的那一个只读快照里读完；一页的 SKU 与全部 platform 入口用固定条数的查询取（例如一条查 active 平台商品、每种 kind 一条用窗口函数各取最新），走 CORE-TASK-110 建的索引 (tenant_id, channel_id, sku_id, created_at, publish_id)，不按 SKU 逐条查（补的）。时间格式用 app/api/catalog.py 的 RFC 3339 微秒 Z。 明确不做：写平台、读平台与设上待核对（CORE-TASK-121、122）；平台读数的历史列表；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-149
       - CORE-TASK-122
