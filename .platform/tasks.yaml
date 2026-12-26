@@ -4859,6 +4859,7 @@ tasks:
       - 同一文件：继续销售或停售的决定写一条 incident_decision 且不改别的表；channel_id 不是本租户的 platform 入口时被拒；decision 取值不对 422
       - tests/integration/test_admin_reconciliations_api.py：手动对账 202、插入一行 manual 并写一条 reconciliation_started；同键同正文重放得同样的响应、不多插行；15 分钟之内有未完成的 manual 行时 409、超过 15 分钟的不挡；接着调一次 ReconcileRunner 的一轮（模拟适配器），这一行有了 finished_at；列表按 started_at 倒序、手动的带 actor_ref、定时的为空
       - tests/integration/test_platform_jobs.py 加：后台开关为真时就绪检查列出 platform-reconcile 与 platform-alert-notify，为假时不列
+      - tests/integration/test_platform_callback_api.py 只在 test_the_switch_on_lists_the_platform_jobs_and_runs_them_with_the_app 期望的作业名单里加这两个作业（连同它们的名字常量与那行注释），别的一字不改、照常通过
       - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
     allowed_change_paths:
       - app/api/admin_platform_ops.py
@@ -4868,6 +4869,7 @@ tasks:
       - app/main.py
       - tests/integration/test_admin_alerts_api.py
       - tests/integration/test_admin_reconciliations_api.py
+      - tests/integration/test_platform_callback_api.py
       - tests/integration/test_platform_jobs.py
     allowed_commands:
       - tests.unit
@@ -4889,12 +4891,14 @@ tasks:
       - 资源名含两个连续的点、含斜杠编码、不存在的资源都是 Core 格式的 404；/admin/ 下 POST 为 405
       - /admin/ 下的每种回答（200、404、405）都带完整 CSP 一份（只有一个 Content-Security-Policy 头）、X-Frame-Options、nosniff 与 Referrer-Policy；/api/v1/admin/session 的回答仍是 098 的 frame-ancestors 一份
       - 目录里没有 index.html 时应用照常启动、/admin/ 为 404；后台开关为假的生产应用与 Demo 应用上 /admin/ 为 404
+      - tests/integration/test_api_requests.py 只改 /admin/ 前缀的路径（/admin/test/page 与 /admin/nope）期望的响应头，换成新的完整策略并加 nosniff 与 Referrer-Policy；/api/ 前缀的期望与别的测试一字不改、照常通过
       - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
     allowed_change_paths:
       - app/api/admin_static.py
       - app/api/requests.py
       - app/main.py
       - tests/integration/test_admin_static.py
+      - tests/integration/test_api_requests.py
     allowed_commands:
       - tests.unit
       - lint.check
@@ -5475,11 +5479,12 @@ tasks:
       - as_of：每一页（分页的第一页与第二页、带 sku_ids 的一次）都有 as_of，是 RFC 3339 微秒 Z 文本，不早于请求之前、不晚于请求之后在测试连接上读到的数据库时间
       - sku_ids：池里三个有余额行的 SKU，参数列其中两个、再加一个没有余额行的本租户 SKU、一个别的租户的 SKU 与一个不存在而形状合格的 ID，只返回那两个，按 sku_id 升序，各项与不带 sku_ids 时同一 SKU 的那一项相同，next_cursor 为 null，没有新的安全事件
       - sku_ids 为空串、有空项、有重复、有 101 个、某项不合 ID 形状、与 after 或 limit 同时带，各 422；别的租户的池带 sku_ids 照旧 404 POOL_NOT_FOUND 并多一条 cross_tenant
-      - CORE-TASK-100 的库存总览测试照常通过（不带 sku_ids 时 items 与 next_cursor 不变，只多 as_of）
+      - tests/integration/test_admin_allocations_api.py 只改 test_the_stock_overview_lists_every_sku_with_a_balance 里对整个 data 的相等断言，让它们容得下多出来的 as_of（items 与 next_cursor 的期望值不变、照旧逐项断言），别的一字不改、照常通过
       - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
     allowed_change_paths:
       - app/api/admin_allocations.py
       - app/services/admin_queries.py
+      - tests/integration/test_admin_allocations_api.py
       - tests/integration/test_admin_stock_overview_api.py
     allowed_commands:
       - tests.unit
@@ -5502,10 +5507,12 @@ tasks:
       - 改挂：这个 SKU 解除原平台商品后两项为 null，再挂上另一条平台商品后只取新平台商品的记录；原平台商品改挂给别的 SKU 后，它的旧记录不出现在新 SKU 那一行
       - review_reason 与 review_since：设上待核对的入口与库里一致，没设上的与没有配额行的为 null
       - 带 sku_ids 读与分页读同一 SKU 的那一项完全相同；后台开关为假的生产应用上这个路径照旧 404
+      - tests/integration/test_admin_allocations_api.py 只在库存总览测试的期望值里给 channels 每一项加 last_publish、last_read、review_reason、review_since 四个键（channel_entry 与用到它的地方），别的一字不改、照常通过
       - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
     allowed_change_paths:
       - app/api/admin_allocations.py
       - app/services/admin_queries.py
+      - tests/integration/test_admin_allocations_api.py
       - tests/integration/test_admin_stock_overview_api.py
     allowed_commands:
       - tests.unit
