@@ -5164,7 +5164,7 @@ tasks:
     title: 后台加平台运营日志的列表接口，按主键倒序，可按操作类型筛
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 第 9 节 G9（Kelvin 2026-12-07 定做）与契约 docs/CONTRACT_V1.md 的 3.2 platform_ops_log：后台的运营操作与作业对连接状态的改动都记在这张只追加的表里，现在只能进库查。在 CORE-TASK-109 的 app/api/admin_platform_ops.py 上补 GET /api/v1/admin/platform-ops-log?action=&after=&limit=（模块已在 app/main.py 按开关挂上，本任务不改 main），读查询加在 app/services/admin_queries.py。只读、只要求登录，只列管理员租户的行；按主键 id 倒序（最新在前），分页、游标与 limit 照 CORE-TASK-100 定的后台列表规则，游标为 id 的十进制文本、after 的判法同配额变更记录（app/domain/catalog.py 的 parse_cursor），并把这一条补进后台列表规则的排序键清单；action 可选，取 app/models/platform_ops.py 的 OPS_ACTIONS 之一，不合格 422（补的：十六种操作记在一处，页面要能只看一种）；各参数最多出现一次、别的查询参数 422（照本模块 _parameters 的写法）。每项为 id（整数）、action、object_type、object_id、before、after（JSON 原样输出，为空输出 null）、reason、actor_ref、actor_role、request_id、created_at（app/api/catalog.py 的 RFC 3339 微秒 Z 格式）；不输出 tenant_id 与 credential_id（同配额变更记录）；object_id 原样输出，写入暂停两种动作的 object_id 是本租户自己的租户 ID（CORE-TASK-151），照样输出。前后值照契约 3.2 只有各动作白名单里的键，不含令牌、平台应用凭据与顾客资料，所以原样输出。响应为 items 与 next_cursor。 明确不做：前端；按对象或时间筛；改任何写这张表的命令。
-    status: ready
+    status: done
     depends_on:
     - CORE-TASK-109
     acceptance_criteria:
