@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 #
-# Stock Core 镜像。两阶段：build 造 wheel，runtime 只装 wheel，构建工具不留在运行镜像里（与 acuven-shop 相同）。
+# Stock Core 镜像。三阶段：build 造 wheel，admin-frontend 造后台前端的静态文件，runtime 只装 wheel、拷静态文件，
+# 构建工具与 node 都不留在运行镜像里。
 
 FROM python:3.12-slim AS build
 WORKDIR /src
@@ -10,6 +11,16 @@ COPY pyproject.toml ./
 COPY app ./app
 RUN python -m pip install --no-cache-dir build==1.2.2.post1 \
     && python -m build --wheel --outdir /dist
+
+# 后台前端（docs/ADMIN_FRONTEND.md 第 1.4 节）。node 大版本与 CI 的 setup-node 保持一致。
+FROM node:24-slim AS admin-frontend
+WORKDIR /src
+# 先只拷锁文件装依赖，改一行组件不必重装全部包。npm ci 严格照锁文件装。
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/tsconfig.json frontend/tsconfig.app.json frontend/tsconfig.node.json frontend/vite.config.ts frontend/index.html ./
+COPY frontend/src ./src
+RUN npm run build
 
 FROM python:3.12-slim AS runtime
 
@@ -29,6 +40,8 @@ WORKDIR /srv/stock_core
 # alembic/ 不在 wheel 里，部署时的 `alembic upgrade head` 要它。
 COPY alembic.ini ./
 COPY alembic ./alembic
+# 后台页面，由 app/api/admin_static.py 从工作目录下提供；后台开关为假的实例（Demo）不挂它。
+COPY --from=admin-frontend /src/dist ./admin_static
 
 # 放在最后：每个提交的 SHA 都不同，放前面会让之后所有层的缓存失效。
 ARG GIT_SHA=unknown

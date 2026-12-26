@@ -1,4 +1,4 @@
-# CI —— 每个 PR 与每次合并都跑。job 名（unit、integration）要与 .platform/project.yaml 的
+# CI —— 每个 PR 与每次合并都跑。job 名（unit、integration、frontend）要与 .platform/project.yaml 的
 # required_status_checks 一致，并在 GitHub 分支保护里设为必需检查。
 #
 # OpenClaw 的 Worker 要等 PR 的 CI 全绿才把 run 交给人批准，所以这里是准入的依据：
@@ -121,4 +121,44 @@ jobs:
         run: docker compose -p acuven_stock_core config --quiet
 
       - name: Image builds
-        run: docker build --build-arg GIT_SHA=${{ github.sha }} .
+        run: docker build --build-arg GIT_SHA=${{ github.sha }} -t stock-core-ci:local .
+
+      # 后台前端打进了镜像：缺了它服务照样启动，只在 /admin/ 下回 404（docs/ADMIN_FRONTEND.md 第 1.4 节）。
+      - name: Admin frontend is in the image
+        run: docker run --rm stock-core-ci:local test -f admin_static/index.html
+
+  frontend:
+    name: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # 与 Dockerfile 的 admin-frontend 阶段同一个大版本。
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # npm ci：锁文件与 package.json 对不上就直接失败，不会顺手改锁文件。
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Built output check
+        run: npm run check:dist
