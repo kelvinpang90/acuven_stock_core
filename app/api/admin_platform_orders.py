@@ -25,6 +25,15 @@ PLATFORM_ORDER_NOT_FOUND，属于别的租户经 admin_not_found 记 cross_tenan
 按 is_admin_id 判形状，payload 只要求是 JSON 对象（内容由服务按被改正事件的动作判）。
 平台订单的表示里每个事件带 corrects_event_row_id（不是改正事件为 null）。
 
+清除待处理标记与记已知差异（POST {platform_order_row_id}/clear-attention 与
+/known-discrepancies，CORE-TASK-153）：不是平台事件，走后台执行器（§8.6 第 2 条）。
+③–⑤ 同上，⑥ 请求体（clear-attention 只有 reason；known-discrepancies 为 platform_line_id，
+规则同 platform_order_id，与 note；reason 与 note 照 §2.6 的 reason 惯例），⑦ 角色同上，
+⑧ 平台订单的判法同待处理单的操作（普通读预检），⑨ 经 run_admin（platform_orders.clear_attention
+与 platform_orders.mark_known_discrepancy，上下文的入口与池为空，read_committed 为真）调
+app/services/platform_order_ops.py 的命令体；写幂等记录，不写收件箱。200 与平台订单的表示。
+平台订单的表示由那个模块拼出（命令体在执行器的事务里要用它）。
+
 请求模型同 /v1 的请求模型：多出来的键或值为 null 都 422。platform_order_id 为 1 到 128 个
 字符、不含控制字符；payload 用 parse_payload(action, payload, manual_no_id=no_platform_id)
 校验。
@@ -50,13 +59,14 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.admin_executor import (
     AdminWrite,
+    admin_context,
     admin_not_found,
     assert_role,
     record_admin_event,
     require_admin_write,
+    run_admin,
 )
 from app.api.admin_session import AdminPrincipal, require_admin
-from app.api.catalog import format_timestamp
 from app.api.errors import INVALID_REQUEST, NOT_FOUND, ApiError, internal_error, invalid_request, ok
 from app.api.requests import (
     UNAVAILABLE,
@@ -68,7 +78,14 @@ from app.api.requests import (
     request_connection,
     unavailable,
 )
-from app.domain.catalog import ACTIVE, AFTER, LIMIT, InvalidParameter, parse_limit
+from app.domain.catalog import (
+    ACTIVE,
+    AFTER,
+    LIMIT,
+    InvalidParameter,
+    normalize_reason,
+    parse_limit,
+)
 from app.domain.channels import PLATFORM
 from app.domain.idempotency import IDEMPOTENCY_CONFLICT, request_digest
 from app.domain.platform_events import (
@@ -80,15 +97,10 @@ from app.domain.platform_events import (
     parse_payload,
 )
 from app.domain.requests import STOCK_ADMIN, STOCK_OPERATOR
+from app.domain.stock import normalize_note
 from app.services import admin_queries
-from app.services.admin_queries import (
-    PlatformEventRecord,
-    PlatformOrderDetail,
-    PlatformOrderLineRecord,
-    PlatformOrderRecord,
-    is_admin_id,
-)
-from app.services.idempotency import IDEMPOTENCY_CONFLICT_EVENT, REPLAYED
+from app.services.admin_queries import PlatformOrderDetail, is_admin_id
+from app.services.idempotency import IDEMPOTENCY_CONFLICT_EVENT, REPLAYED, CommandResult, Execution
 from app.services.platform_events import (
     CLOSE,
     MANUAL_ACTIONS,
@@ -102,6 +114,16 @@ from app.services.platform_events import (
     process_correction,
     process_held_operation,
     process_manual_event,
+)
+from app.services.platform_order_ops import (
+    CLEAR_ATTENTION,
+    MARK_KNOWN_DISCREPANCY,
+    ClearAttentionBody,
+    KnownDiscrepancyBody,
+    clear_attention,
+    mark_known_discrepancy,
+    order_representation,
+    order_summary,
 )
 
 PLATFORM_ORDERS_PATH = "/api/v1/admin/platform-orders"
@@ -119,6 +141,9 @@ CHANNEL_ID = "channel_id"
 PLATFORM_ORDER_ID = "platform_order_id"
 PLATFORM_ORDER_ROW_ID = "platform_order_row_id"
 CORRECTS_EVENT_ROW_ID = "corrects_event_row_id"
+PLATFORM_LINE_ID = "platform_line_id"
+REASON = "reason"
+NOTE = "note"
 ACTION = "action"
 STAGE = "stage"
 ATTENTION = "attention"
@@ -151,6 +176,13 @@ NoBody = Annotated[None, Depends(no_body)]
 # --- 请求体 ---
 
 
+def _is_platform_key(value: str) -> bool:
+    """平台给的 ID（platform_order_id、platform_line_id）：1 到 128 个字符、不含控制字符。"""
+    return 1 <= len(value) <= ID_MAX_LENGTH and not any(
+        unicodedata.category(char) == "Cc" for char in value
+    )
+
+
 class ManualEventRegistration(RequestBody):
     """人工登记一个平台事件；两个勾选项可省略，默认假。"""
 
@@ -164,9 +196,7 @@ class ManualEventRegistration(RequestBody):
     @field_validator(PLATFORM_ORDER_ID)
     @classmethod
     def check_platform_order_id(cls, value: str) -> str:
-        if not 1 <= len(value) <= ID_MAX_LENGTH or any(
-            unicodedata.category(char) == "Cc" for char in value
-        ):
+        if not _is_platform_key(value):
             raise ValueError(f"invalid {PLATFORM_ORDER_ID}")
         return value
 
@@ -206,69 +236,38 @@ class CorrectionSubmission(RequestBody):
 correction_body = json_body(CorrectionSubmission)
 
 
-# --- 表示 ---
+class ClearAttentionRequest(RequestBody):
+    """清除待处理标记：只有 reason。"""
+
+    reason: str
+
+    @field_validator(REASON)
+    @classmethod
+    def check_reason(cls, value: str) -> str:
+        return normalize_reason(value)
 
 
-def _optional_timestamp(value) -> str | None:
-    return None if value is None else format_timestamp(value)
+class KnownDiscrepancyRequest(RequestBody):
+    """记已知差异：订单行与说明。"""
+
+    platform_line_id: str
+    note: str
+
+    @field_validator(PLATFORM_LINE_ID)
+    @classmethod
+    def check_platform_line_id(cls, value: str) -> str:
+        if not _is_platform_key(value):
+            raise ValueError(f"invalid {PLATFORM_LINE_ID}")
+        return value
+
+    @field_validator(NOTE)
+    @classmethod
+    def check_note(cls, value: str) -> str:
+        return normalize_note(value)
 
 
-def order_summary(order: PlatformOrderRecord) -> dict[str, Any]:
-    """列表的一项：平台订单的表示去掉 lines 与 events。"""
-    return {
-        "platform_order_row_id": order.platform_order_row_id,
-        "channel_id": order.channel_id,
-        "platform_order_id": order.platform_order_id,
-        "order_ref": order.order_ref,
-        "stage": order.stage,
-        "attention": order.attention,
-        "attention_code": order.attention_code,
-        "ready_at": _optional_timestamp(order.ready_at),
-        "created_at": format_timestamp(order.created_at),
-        "updated_at": format_timestamp(order.updated_at),
-    }
-
-
-def _line(line: PlatformOrderLineRecord) -> dict[str, Any]:
-    return {
-        "tenant_id": line.tenant_id,
-        "platform_order_row_id": line.platform_order_row_id,
-        "platform_line_id": line.platform_line_id,
-        "platform_item_id": line.platform_item_id,
-        "platform_model_id": line.platform_model_id,
-        "sku_id": line.sku_id,
-        "quantity": line.quantity,
-        "cancelled_qty": line.cancelled_qty,
-        "quota_taken": line.quota_taken,
-        "quota_returned": line.quota_returned,
-        "line_ref": line.line_ref,
-        "known_discrepancy": line.known_discrepancy,
-    }
-
-
-def _event(event: PlatformEventRecord) -> dict[str, Any]:
-    return {
-        "event_row_id": event.event_row_id,
-        "action": event.action,
-        "source": event.source,
-        "event_key": event.event_key,
-        "payload": event.payload,
-        "received_at": format_timestamp(event.received_at),
-        "applied_at": _optional_timestamp(event.applied_at),
-        "result": event.result,
-        "result_code": event.result_code,
-        CORRECTS_EVENT_ROW_ID: event.corrects_event_row_id,
-    }
-
-
-def order_representation(detail: PlatformOrderDetail) -> dict[str, Any]:
-    """平台订单的表示：订单的列，lines 按 platform_line_id 升序，
-    events 按 received_at、event_row_id 升序。
-    """
-    return order_summary(detail.order) | {
-        "lines": [_line(line) for line in detail.lines],
-        "events": [_event(event) for event in detail.events],
-    }
+clear_attention_body = json_body(ClearAttentionRequest)
+known_discrepancy_body = json_body(KnownDiscrepancyRequest)
 
 
 # --- 查库 ---
@@ -547,6 +546,81 @@ def correct_platform_order(
         )
         raise internal_error() from None
     return _manual_response(request, principal.tenant_id, result)
+
+
+# --- 清除待处理标记与记已知差异 ---
+
+
+def _order_operation(
+    request: Request,
+    write: AdminWrite,
+    platform_order_row_id: str,
+    body: ParsedBody,
+    role: str,
+    operation: str,
+    command: Callable[[Execution], CommandResult],
+) -> Response:
+    """⑧ 本租户的平台订单（普通读预检），⑨ 经 run_admin 调命令体：上下文的入口与池为空，
+    read_committed 为真（等到行锁之后读到的是最新已提交的）。
+    """
+    principal = write.principal
+    _platform_order(request, principal, platform_order_row_id)
+    context = admin_context(
+        request,
+        principal,
+        role=role,
+        idempotency_key=write.idempotency_key,
+        channel_id=None,
+        pool_id=None,
+    )
+    return run_admin(request, context, operation, command, body=body, read_committed=True)
+
+
+@router.post(f"{PLATFORM_ORDER_PATH}/clear-attention")
+def clear_platform_order_attention(
+    request: Request,
+    platform_order_row_id: str,
+    write: AdminWriteAccess,
+    body: Annotated[ParsedBody[ClearAttentionRequest], Depends(clear_attention_body)],
+    role: StockRole,
+) -> Response:
+    """清除 200；不是已确认或没有标记 409 STATE_CONFLICT（命令体判出）；
+    同一提交键同内容再交原样重放（带 Idempotency-Replayed）。
+    """
+    command_body = ClearAttentionBody(reason=body.model.reason)
+    return _order_operation(
+        request,
+        write,
+        platform_order_row_id,
+        body,
+        role,
+        CLEAR_ATTENTION,
+        lambda execution: clear_attention(execution, platform_order_row_id, command_body),
+    )
+
+
+@router.post(f"{PLATFORM_ORDER_PATH}/known-discrepancies")
+def mark_platform_order_known_discrepancy(
+    request: Request,
+    platform_order_row_id: str,
+    write: AdminWriteAccess,
+    body: Annotated[ParsedBody[KnownDiscrepancyRequest], Depends(known_discrepancy_body)],
+    role: StockRole,
+) -> Response:
+    """记下 200；不是已确认或已记 409 STATE_CONFLICT，没有这一行 404 NOT_FOUND
+    （命令体判出）；重放同清除待处理标记。
+    """
+    model = body.model
+    command_body = KnownDiscrepancyBody(platform_line_id=model.platform_line_id, note=model.note)
+    return _order_operation(
+        request,
+        write,
+        platform_order_row_id,
+        body,
+        role,
+        MARK_KNOWN_DISCREPANCY,
+        lambda execution: mark_known_discrepancy(execution, platform_order_row_id, command_body),
+    )
 
 
 # --- 查询参数 ---
