@@ -1,6 +1,6 @@
 """后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单、人工核对、平台连接
 （连同读规格列表要的连接行与入口的全部平台商品）、
-告警、对账记录、自动写平台暂停与盘点前的收件箱检查（契约 §8.6 第 2 条、§3.1、§3.2、§2.9、
+告警、对账记录、运营日志、自动写平台暂停与盘点前的收件箱检查（契约 §8.6 第 2 条、§3.1、§3.2、§2.9、
 §5.10、§8.3 的 INBOX_NOT_DRAINED，0.22），
 以及之后的后台接口共用的 ID 形状校验与列表分页规则。
 
@@ -22,7 +22,8 @@ next_cursor 的原样文本，即上一页最后一条的排序键，按列表�
   RFC 3339 微秒 Z 文本加竖线再加 manual_check_id；
   盘点单：count_id 倒序（最新在前），游标为 count_id；
   告警：created_at 倒序、再按 alert_id 倒序，游标为 created_at 的同样文本加竖线再加 alert_id；
-  对账：started_at 倒序、再按 run_id 倒序，游标为 started_at 的同样文本加竖线再加 run_id。
+  对账：started_at 倒序、再按 run_id 倒序，游标为 started_at 的同样文本加竖线再加 run_id；
+  运营日志：主键 id 倒序（最新在前），游标为 id 的十进制文本（同配额变更记录）。
 
 read_* 都按租户过滤（read_channel_entry 与各“所属租户”的查询除外：它们判跨租户），
 不管事务的结束：调用方在自己的连接上读完再结束事务；都是普通读，不加锁。
@@ -1013,6 +1014,49 @@ def read_reconciliations(
     statement = statement.order_by(*order).limit(limit + 1)
     records = [ReconciliationRecord(**row) for row in connection.execute(statement).mappings()]
     return _page(records, limit, lambda run: timestamp_cursor(run.started_at, run.run_id))
+
+
+# --- 运营日志 ---
+
+
+@dataclass(frozen=True)
+class OpsLogRecord:
+    """platform_ops_log 的一行，不含 tenant_id 与 credential_id；作业写的行三个主体列为空。"""
+
+    id: int
+    action: str
+    object_type: str | None
+    object_id: str | None
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    reason: str | None
+    actor_ref: str | None
+    actor_role: str | None
+    request_id: str | None
+    created_at: datetime
+
+
+_OPS_LOG_COLUMNS = _columns(PlatformOpsLog, OpsLogRecord)
+
+
+def read_ops_log(
+    connection: Connection,
+    tenant_id: str,
+    action: str | None,
+    after: int | None,
+    limit: int,
+) -> Page[OpsLogRecord]:
+    """本租户的运营日志，按 id 倒序（最新在前）、严格小于 after；action 为 None 时不按它筛。
+    一条语句读完，走 ix_platform_ops_log_tenant_id_id。
+    """
+    statement = select(*_OPS_LOG_COLUMNS).where(PlatformOpsLog.tenant_id == tenant_id)
+    if action is not None:
+        statement = statement.where(PlatformOpsLog.action == action)
+    if after is not None:
+        statement = statement.where(PlatformOpsLog.id < after)
+    statement = statement.order_by(PlatformOpsLog.id.desc()).limit(limit + 1)
+    records = [OpsLogRecord(**row) for row in connection.execute(statement).mappings()]
+    return _page(records, limit, lambda record: str(record.id))
 
 
 # --- 自动写平台暂停 ---
