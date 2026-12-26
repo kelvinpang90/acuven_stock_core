@@ -53,6 +53,7 @@ PUBLISH = "platform-publish"
 READBACK = "platform-readback"
 RECONCILE = "platform-reconcile"
 ALERT_NOTIFY = "platform-alert-notify"
+LOGIN_ATTEMPT_PURGE = "admin-login-attempt-purge"
 BASE_TASKS = ["reservation-expiry", "security-event-purge"]
 
 
@@ -345,7 +346,8 @@ def test_the_switch_on_lists_the_platform_jobs_and_runs_them_with_the_app(engine
     try:
         client = TestClient(app, base_url=BASE_URL)
         # 收件箱与补拉两个作业由 CORE-TASK-119 挂上，发布与读回由 CORE-TASK-122 挂上，
-        # 对账与告警推送由 CORE-TASK-125 挂上（另见 test_platform_jobs）。
+        # 对账与告警推送由 CORE-TASK-125 挂上（另见 test_platform_jobs），
+        # 登录尝试清理由 CORE-TASK-167 挂上（另见 test_admin_login_attempts_purge）。
         expected = sorted(
             [
                 *BASE_TASKS,
@@ -357,6 +359,7 @@ def test_the_switch_on_lists_the_platform_jobs_and_runs_them_with_the_app(engine
                 READBACK,
                 RECONCILE,
                 ALERT_NOTIFY,
+                LOGIN_ATTEMPT_PURGE,
             ]
         )
         assert task_names(client) == expected
