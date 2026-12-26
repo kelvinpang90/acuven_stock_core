@@ -55,6 +55,8 @@ from app.services import admin_queries
 from app.services.admin_queries import (
     AdminPoolRecord,
     AllocationChangeRecord,
+    LastPublish,
+    LastRead,
     OverviewRecord,
     PlatformChannel,
     is_admin_id,
@@ -235,6 +237,7 @@ def overview_representation(record: OverviewRecord, channels: Sequence[PlatformC
     """一个 SKU：四个量与 available（同 /v1 余额）、S 与版本、F 与全部 platform 入口。
 
     F 的求和对全部 platform 入口（不论 active 与否），同改配额；没有配额行的入口按 0 计。
+    每个入口另带待核对的原因与时间、最近一次发布与最近一次有读数的读回（没有为 null）。
     """
     quantities = Quantities(
         record.stock_balance, record.reserved, record.unavailable, record.paid_pending_dispatch
@@ -267,9 +270,36 @@ def overview_representation(record: OverviewRecord, channels: Sequence[PlatformC
                 "review_hold": allocation.review_hold,
                 "manual_confirmed_quota": allocation.manual_confirmed_quota,
                 "manual_confirmed_at": _optional_timestamp(allocation.manual_confirmed_at),
+                "review_reason": allocation.review_reason,
+                "review_since": _optional_timestamp(allocation.review_since),
+                "last_publish": _publish_representation(record.last_publish(channel.channel_id)),
+                "last_read": _read_representation(record.last_read(channel.channel_id)),
             }
             for channel, allocation in zip(channels, allocations, strict=True)
         ],
+    }
+
+
+def _publish_representation(publish: LastPublish | None) -> dict | None:
+    if publish is None:
+        return None
+    return {
+        "target_quantity": publish.target_quantity,
+        "platform_quantity": publish.platform_quantity,
+        "result": publish.result,
+        "error_code": publish.error_code,
+        "published_at": format_timestamp(publish.published_at),
+    }
+
+
+def _read_representation(read: LastRead | None) -> dict | None:
+    if read is None:
+        return None
+    return {
+        "platform_quantity": read.platform_quantity,
+        "target_quantity": read.target_quantity,
+        "result": read.result,
+        "read_at": format_timestamp(read.read_at),
     }
 
 

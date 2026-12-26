@@ -62,10 +62,13 @@ from app.models.platform import (
     SkuListing,
 )
 from app.models.platform_ops import (
+    PUBLISH,
+    READBACK,
     ManualCheck,
     PlatformAlert,
     PlatformConnection,
     PlatformOpsLog,
+    PlatformPublish,
     ReconciliationRun,
 )
 from app.services.allocations import is_valid_id
@@ -217,10 +220,36 @@ class ChannelAllocationRecord:
     review_hold: bool
     manual_confirmed_quota: int | None
     manual_confirmed_at: datetime | None
+    review_reason: str | None
+    review_since: datetime | None
 
 
 # 入口在这个 SKU 上还没有配额行。
-NO_ALLOCATION = ChannelAllocationRecord(0, 0, False, None, None)
+NO_ALLOCATION = ChannelAllocationRecord(0, 0, False, None, None, None, None)
+
+
+@dataclass(frozen=True)
+class LastPublish:
+    """这个入口上这个 SKU 当前 active 的平台商品最近一条 publish（不论结果）。
+
+    published_at 是这一行的 created_at：写之前读 Q 时的数据库时间，不是平台应答的时间。
+    """
+
+    target_quantity: int
+    platform_quantity: int | None
+    result: str
+    error_code: str | None
+    published_at: datetime
+
+
+@dataclass(frozen=True)
+class LastRead:
+    """同一条平台商品最近一条 matched 或 mismatched 的 readback（failed 的没有读数，跳过）。"""
+
+    platform_quantity: int | None
+    target_quantity: int
+    result: str
+    read_at: datetime
 
 
 @dataclass(frozen=True)
@@ -237,9 +266,17 @@ class OverviewRecord:
     safety_stock: int
     allocation_version: int
     allocations: Mapping[str, ChannelAllocationRecord]  # channel_id → 配额行
+    publishes: Mapping[str, LastPublish]  # channel_id → 最近一次发布
+    reads: Mapping[str, LastRead]  # channel_id → 最近一次有读数的读回
 
     def allocation(self, channel_id: str) -> ChannelAllocationRecord:
         return self.allocations.get(channel_id, NO_ALLOCATION)
+
+    def last_publish(self, channel_id: str) -> LastPublish | None:
+        return self.publishes.get(channel_id)
+
+    def last_read(self, channel_id: str) -> LastRead | None:
+        return self.reads.get(channel_id)
 
 
 @dataclass(frozen=True)
@@ -322,6 +359,8 @@ def _channel_allocations(
         ChannelAllocation.review_hold,
         ChannelAllocation.manual_confirmed_quota,
         ChannelAllocation.manual_confirmed_at,
+        ChannelAllocation.review_reason,
+        ChannelAllocation.review_since,
     ).where(
         ChannelAllocation.tenant_id == tenant_id,
         ChannelAllocation.pool_id == pool_id,
@@ -336,8 +375,119 @@ def _channel_allocations(
             review_hold=bool(row.review_hold),
             manual_confirmed_quota=row.manual_confirmed_quota,
             manual_confirmed_at=row.manual_confirmed_at,
+            review_reason=row.review_reason,
+            review_since=row.review_since,
         )
     return result
+
+
+# 有读数的读回结果；failed 的读回没有读数，last_read 跳过它。
+_READ_RESULTS = ("matched", "mismatched")
+_ROW_RANK = "row_rank"
+
+
+def _latest_publishes(
+    connection: Connection,
+    tenant_id: str,
+    channel_ids: Sequence[str],
+    sku_ids: Sequence[str],
+    kind: str,
+    results: Sequence[str] | None = None,
+) -> dict[str, dict[str, Mapping[str, Any]]]:
+    """sku_id → channel_id → 这一种 kind 最新的一行（results 不为 None 时只取其中的结果）。
+
+    只取这个 SKU 在这个入口上当前 active 的平台商品的行：tenant_id、channel_id、sku_id 与
+    listing_id 都与它相等（改挂与解除之后旧平台商品的结果不算）；按 (created_at, publish_id)
+    倒序取第一条。一条语句读完，窗口函数按 (channel_id, sku_id) 分区，走
+    ix_platform_publishes_sku_created_at。
+    """
+    if not channel_ids or not sku_ids:
+        return {}
+    # 不用 rank 作列名：它在 MySQL 8 是保留字。
+    rank = (
+        func.row_number()
+        .over(
+            partition_by=(PlatformPublish.channel_id, PlatformPublish.sku_id),
+            order_by=(PlatformPublish.created_at.desc(), PlatformPublish.publish_id.desc()),
+        )
+        .label(_ROW_RANK)
+    )
+    ranked = (
+        select(
+            PlatformPublish.channel_id,
+            PlatformPublish.sku_id,
+            PlatformPublish.target_quantity,
+            PlatformPublish.platform_quantity,
+            PlatformPublish.result,
+            PlatformPublish.error_code,
+            PlatformPublish.created_at,
+            rank,
+        )
+        .select_from(PlatformPublish)
+        .join(
+            SkuListing,
+            and_(
+                SkuListing.tenant_id == PlatformPublish.tenant_id,
+                SkuListing.listing_id == PlatformPublish.listing_id,
+                SkuListing.channel_id == PlatformPublish.channel_id,
+                SkuListing.sku_id == PlatformPublish.sku_id,
+                SkuListing.status == ACTIVE,
+            ),
+        )
+        .where(
+            PlatformPublish.tenant_id == tenant_id,
+            PlatformPublish.channel_id.in_(list(channel_ids)),
+            PlatformPublish.sku_id.in_(list(sku_ids)),
+            PlatformPublish.kind == kind,
+        )
+    )
+    if results is not None:
+        ranked = ranked.where(PlatformPublish.result.in_(list(results)))
+    latest = ranked.subquery()
+    statement = select(*(column for column in latest.c if column.name != _ROW_RANK)).where(
+        latest.c[_ROW_RANK] == 1
+    )
+    result: dict[str, dict[str, Mapping[str, Any]]] = {}
+    for row in connection.execute(statement).mappings():
+        result.setdefault(row["sku_id"], {})[row["channel_id"]] = row
+    return result
+
+
+def _last_publishes(
+    connection: Connection, tenant_id: str, channel_ids: Sequence[str], sku_ids: Sequence[str]
+) -> dict[str, dict[str, LastPublish]]:
+    rows = _latest_publishes(connection, tenant_id, channel_ids, sku_ids, PUBLISH)
+    return {
+        sku_id: {
+            channel_id: LastPublish(
+                target_quantity=row["target_quantity"],
+                platform_quantity=row["platform_quantity"],
+                result=row["result"],
+                error_code=row["error_code"],
+                published_at=row["created_at"],
+            )
+            for channel_id, row in channels.items()
+        }
+        for sku_id, channels in rows.items()
+    }
+
+
+def _last_reads(
+    connection: Connection, tenant_id: str, channel_ids: Sequence[str], sku_ids: Sequence[str]
+) -> dict[str, dict[str, LastRead]]:
+    rows = _latest_publishes(connection, tenant_id, channel_ids, sku_ids, READBACK, _READ_RESULTS)
+    return {
+        sku_id: {
+            channel_id: LastRead(
+                platform_quantity=row["platform_quantity"],
+                target_quantity=row["target_quantity"],
+                result=row["result"],
+                read_at=row["created_at"],
+            )
+            for channel_id, row in channels.items()
+        }
+        for sku_id, channels in rows.items()
+    }
 
 
 def _or_default(value: int | None, default: int) -> int:
@@ -358,6 +508,9 @@ def read_stock_overview(
     after 是已校验过形状的 sku_id，没带为 None。sku_ids 不为 None 时（已校验、1 到 100 个、
     不与 after 同带）只取其中有余额行的，一次读完、不分页；不存在或属于别的租户的 SKU
     不出现：查询限在本租户的池里。
+
+    每个 SKU 在各 platform 入口上的最近一次发布与最近一次有读数的读回（platform_publishes，
+    只取当前 active 的平台商品的行）在同一读快照里用固定条数的查询读，不按 SKU 逐条查。
     """
     _begin_snapshot(connection)
     as_of = database_now(connection)
@@ -365,13 +518,12 @@ def read_stock_overview(
         limit = len(sku_ids)
     channels = _platform_channels(connection, tenant_id, pool_id)
     rows = _balance_rows(connection, tenant_id, pool_id, after, limit, sku_ids)
-    allocations = _channel_allocations(
-        connection,
-        tenant_id,
-        pool_id,
-        [channel.channel_id for channel in channels],
-        [row["sku_id"] for row in rows],
-    )
+    channel_ids = [channel.channel_id for channel in channels]
+    # 多读的第 limit+1 条也一起读：条数固定，不影响这一页。
+    row_sku_ids = [row["sku_id"] for row in rows]
+    allocations = _channel_allocations(connection, tenant_id, pool_id, channel_ids, row_sku_ids)
+    publishes = _last_publishes(connection, tenant_id, channel_ids, row_sku_ids)
+    reads = _last_reads(connection, tenant_id, channel_ids, row_sku_ids)
     records = [
         OverviewRecord(
             sku_id=row["sku_id"],
@@ -381,6 +533,8 @@ def read_stock_overview(
             safety_stock=_or_default(row["safety_stock"], DEFAULT_SAFETY_STOCK_VALUE),
             allocation_version=_or_default(row["version"], DEFAULT_ALLOCATION_VERSION),
             allocations=allocations.get(row["sku_id"], {}),
+            publishes=publishes.get(row["sku_id"], {}),
+            reads=reads.get(row["sku_id"], {}),
         )
         for row in rows
     ]
