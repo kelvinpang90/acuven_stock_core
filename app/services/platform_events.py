@@ -11,7 +11,9 @@ shipped、return_requested、return_received。
 - process_manual_event：后台人工登记一个事件，写收件箱与处理同一个事务（§5.10
   “后台的人工操作”，先后见函数说明）；
 - process_held_operation：后台对待处理单的待处理重试、映射补上后继续处理与关闭平台已取消的
-  待处理单（§8.6 第 2 条），与人工登记共用锁、去重与事务，不经 classify。
+  待处理单（§8.6 第 2 条），与人工登记共用锁、去重与事务，不经 classify；
+- process_correction：后台对已确认订单上记了 attention 的交运、取消或退货验收提交改正事件
+  （§5.10“改正事件”，Q-104），与人工登记共用锁、去重与事务。
 规则用 app/domain/platform_events.py 与 app/domain/allocations.py
 的纯函数；这里取锁、开事务、读写库。
 
@@ -97,7 +99,10 @@ attention unmapped，不调 Core。否则用 assign_line_refs 按 SKU 合并、�
   带缺陷标记的成功（rejudge 成功、按业务引用返回原结果）：照成功，result_code 记 defect，
   attention 写 defect（让人去查的原因，覆盖已有的）、attention_code 为空。
 
-已确认之后（§5.10、§3.1，订单 committed）：先 FOR UPDATE 锁订单行，按这个先后判，
+已确认之后（§5.10、§3.1，订单 committed）：自动来源的 shipped、cancelled 先看是不是被改正过的
+同一份数据从另一个来源再到（这个订单同一动作、已有改正事件指向它的事件存的 payload，不论那条
+改正事件的结果，交给 repeats_corrected）：是就记 ignored、不调 Core、不改订单与订单行；
+manual 行不做这一判。然后 FOR UPDATE 锁订单行，按这个先后判，
 判出原因的不调 Core、result 记 attention：
 - cancelled 带 lines、各行 cancelled_total 都不大于这一行的 cancelled_qty（付款前那次取消
   从另一个来源晚到）：ignored；不带 refund_id：refund_id_missing；带 refund_id 不带 lines
@@ -156,6 +161,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.expression import Executable
 
 from app.api.errors import INVALID_REQUEST
@@ -173,12 +179,17 @@ from app.domain.channels import PLATFORM
 from app.domain.idempotency import IDEMPOTENCY_CONFLICT
 from app.domain.ids import new_id
 from app.domain.platform_events import (
+    ALREADY_CORRECTED,
+    ATTENTION_CLEARED,
     CANCELLED,
     COMMITTED,
     CREATED,
     HASH_HEX_LENGTH,
     HELD,
     ID_MAX_LENGTH,
+    LINES,
+    NOT_COMMITTED,
+    NOT_CORRECTABLE,
     PACKAGE_ID,
     READY_TO_SHIP,
     REFUND_ID,
@@ -195,6 +206,7 @@ from app.domain.platform_events import (
     Payload,
     assign_line_refs,
     classify,
+    correction_conflict,
     manual_document_lines,
     manual_document_number,
     manual_event_time,
@@ -202,6 +214,7 @@ from app.domain.platform_events import (
     order_ref,
     parse_payload,
     possible_duplicates,
+    repeats_corrected,
     sort_key,
 )
 from app.domain.requests import Actor
@@ -1152,6 +1165,10 @@ def _decide(
         _mark_applied(connection, order, event, result, result_code)
         return _DONE
     if stage == COMMITTED and event.action in (SHIPPED, CANCELLED, RETURN_RECEIVED):
+        if event.source in AUTO_SOURCES and _repeats_corrected(connection, order, event):
+            # 被改正过的同一份数据从另一个来源再到（§5.10“改正事件”）：不调 Core。
+            _mark_applied(connection, order, event, IGNORED, None)
+            return _DONE
         # process_order 处理 manual 行时操作者为空（后台登记时由后台传入管理员）。
         result, result_code = _apply_after_commit(
             connection,
@@ -1167,6 +1184,30 @@ def _decide(
         _mark_applied(connection, order, event, result, result_code)
         return _DONE
     raise RuntimeError(f"{event.action} on a {stage} order was classified as apply")
+
+
+def _repeats_corrected(connection: Connection, order: _Order, event: _Event) -> bool:
+    """这一行存的 payload 是不是这个订单同一动作、已被改正的某个事件的同一份数据（在订单锁与
+    已开的事务里读；那条改正事件自己的结果不论）。
+    """
+    stored = connection.execute(
+        select(PlatformEvent.payload).where(*_event_row_where(order, event))
+    ).scalar_one()
+    correction = aliased(PlatformEvent)
+    corrected = (
+        select(correction.event_row_id)
+        .where(
+            correction.tenant_id == PlatformEvent.tenant_id,
+            correction.corrects_event_row_id == PlatformEvent.event_row_id,
+        )
+        .exists()
+    )
+    payloads = connection.execute(
+        select(PlatformEvent.payload).where(
+            *_order_events_where(order), PlatformEvent.action == event.action, corrected
+        )
+    ).scalars()
+    return repeats_corrected(event.action, stored, list(payloads))
 
 
 def _hold(connection: Connection, order: _Order, reason: str, code: str | None) -> None:
@@ -1990,7 +2031,9 @@ class ManualRejected(Exception):
 
 @dataclass(frozen=True)
 class _Manual:
-    """这次登记：调用方原样给的 payload（存进收件箱）与提交键、摘要、操作主体。"""
+    """这次登记：调用方原样给的 payload（存进收件箱）与提交键、摘要、操作主体；
+    改正事件另有它改正的事件（别的人工操作为空）。
+    """
 
     payload: dict
     manual_key: str
@@ -1998,6 +2041,7 @@ class _Manual:
     credential_id: str
     actor: Actor | None
     no_platform_id: bool
+    corrects_event_row_id: str | None = None
 
 
 class _KeyTaken(Exception):
@@ -2434,6 +2478,7 @@ def _manual_locked(
                     request_hash=manual.request_hash,
                     received_at=NOW,
                     credential_id=manual.credential_id,
+                    corrects_event_row_id=manual.corrects_event_row_id,
                 )
             )
         except IntegrityError as error:
@@ -2970,3 +3015,239 @@ def _apply_close(
         )
     )
     return outcome
+
+
+# --- 改正事件（§5.10“改正事件”、第 6 步“已确认之后”，Q-104） ---
+
+
+# 422 的 details.field：payload 不合这个动作的格式（接口层不知道动作，在这里判）。
+PAYLOAD_FIELD = "payload"
+
+
+def process_correction(
+    engine: Engine,
+    *,
+    tenant_id: str,
+    platform_order_row_id: str,
+    corrects_event_row_id: str,
+    payload,
+    manual_key: str,
+    request_hash: str,
+    credential_id: str,
+    actor_ref: str | None,
+    actor_role: str | None,
+    no_platform_id: bool,
+    confirm_possible_duplicate: bool,
+    reservation_ttl_seconds: int,
+) -> ManualResult:
+    """后台对一个已确认订单上记了 attention 的交运、取消或退货验收提交改正事件：写一条 source
+    为 manual、corrects_event_row_id 指向被改正事件的收件箱行，与处理同一个事务。
+
+    锁、提交键去重、事务与重做同 process_manual_event（共用 _run_manual），不受
+    auto_events_exist 限制。参数不合规抛 ValueError；被拒抛 ManualRejected，什么也没写；
+    数据库错误与程序异常整笔回滚后原样抛出。先后：
+    1. 在没有打开事务的连接上普通读平台订单行，不存在（或属于别的租户）404，读完结束事务；
+       再用它的入口与平台订单号取订单锁，取不到 503 UNAVAILABLE；
+    2. 锁下按提交键去重（同 process_manual_event 第 2 步）；
+    3. 普通读订单与被改正的事件、指向它的改正事件，照 correction_conflict 判前提（409
+       not_committed 带 stage、attention_cleared、not_correctable 带 event_row_id、
+       already_corrected 带 corrected_by）；这个订单有任何未处理事件 409 events_pending。
+       不看被改正的事件当时在哪个阶段处理（扣数之前记了 attention 的取消也能改正）；
+    4. 动作取被改正事件的；payload 不合这个动作的格式 422（field payload），cancelled 不带
+       lines 422（field lines），单据 ID 与“平台没有给 ID”照已确认的订单判（同人工登记），
+       勾选而没确认时判可能重复（409 POSSIBLE_DUPLICATE）；
+    5. 照 process_order 的第 3 步预建，开事务写收件箱行，锁住平台订单再判一次 stage 与
+       attention（清除待处理标记不取订单锁），不满足时整笔回滚、照第 3 步回答；然后与同一动作的
+       人工事件一样处理（_decide）。改正事件不清除订单的 attention 与 attention_code。
+    """
+    _check_ttl(reservation_ttl_seconds)
+    for field, flag in (
+        ("no_platform_id", no_platform_id),
+        ("confirm_possible_duplicate", confirm_possible_duplicate),
+    ):
+        if type(flag) is not bool:
+            raise ValueError(f"{field} must be a boolean, got {flag!r}")
+    for field, value in (
+        ("platform_order_row_id", platform_order_row_id),
+        ("corrects_event_row_id", corrects_event_row_id),
+        ("manual_key", manual_key),
+        ("request_hash", request_hash),
+        ("credential_id", credential_id),
+    ):
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"invalid {field}: {value!r}")
+    if (actor_ref is None) != (actor_role is None):
+        raise ValueError("actor_ref and actor_role are given together")
+    manual = _Manual(
+        payload=payload,
+        manual_key=manual_key,
+        request_hash=request_hash,
+        credential_id=credential_id,
+        actor=None if actor_ref is None else Actor(actor_ref, actor_role),
+        no_platform_id=no_platform_id,
+        corrects_event_row_id=corrects_event_row_id,
+    )
+    connection = engine.connect()
+    try:
+        located = connection.execute(
+            select(PlatformOrder.channel_id, PlatformOrder.platform_order_id).where(
+                PlatformOrder.tenant_id == tenant_id,
+                PlatformOrder.platform_order_row_id == platform_order_row_id,
+            )
+        ).first()
+        # 结束读隐式开的事务：之后的读在取到锁之后才建立快照。
+        connection.rollback()
+        if located is None:
+            raise ManualRejected(404, PLATFORM_ORDER_NOT_FOUND)
+        order = _Order(tenant_id, located.channel_id, located.platform_order_id)
+        name = order_lock_name(
+            engine.url.database or "", tenant_id, order.channel_id, order.platform_order_id
+        )
+        if not _acquire(connection, name):
+            raise ManualRejected(503, UNAVAILABLE)
+        return _correct(
+            connection,
+            order,
+            platform_order_row_id,
+            manual,
+            confirm_possible_duplicate,
+            reservation_ttl_seconds,
+        )
+    finally:
+        _finish(connection)
+
+
+def _correct(
+    connection: Connection,
+    order: _Order,
+    platform_order_row_id: str,
+    manual: _Manual,
+    confirm_possible_duplicate: bool,
+    ttl_seconds: int,
+) -> ManualResult:
+    """第 2–5 步；第 2–4 步是开事务之前的普通读。"""
+    replay = _replay(connection, order.tenant_id, manual)
+    if replay is not None:
+        connection.rollback()
+        return replay
+    channel = _read_channel(connection, order)
+    current = connection.execute(
+        select(PlatformOrder.stage, PlatformOrder.ready_at, PlatformOrder.attention).where(
+            PlatformOrder.tenant_id == order.tenant_id,
+            PlatformOrder.platform_order_row_id == platform_order_row_id,
+        )
+    ).one()
+    action = _check_correctable(connection, order, current.stage, current.attention, manual)
+    _check_unprocessed(
+        connection, order, current.stage, current.ready_at is not None, exempt_blocked=False
+    )
+    event = _correction_event(connection, order, action, manual, confirm_possible_duplicate)
+    # 结束读隐式开的事务：之后照 process_order 的第 3 步。
+    connection.rollback()
+
+    def prepare() -> _Prepared:
+        return _prepare(connection, order, channel, event)
+
+    def decide(stored: _Event, prepared: _Prepared, events: list[SecurityEventRecord]):
+        locked = connection.execute(
+            select(PlatformOrder.stage, PlatformOrder.attention)
+            .where(*_order_where(order))
+            .with_for_update()
+        ).one()
+        # 清除待处理标记（CORE-TASK-153）不取订单锁，可能在第 3 步之后把 attention 清空；
+        # 变了就照第 3 步回答，整笔回滚。
+        if locked.stage != COMMITTED:
+            raise _state_conflict(NOT_COMMITTED, stage=locked.stage)
+        if not locked.attention:
+            raise _state_conflict(ATTENTION_CLEARED)
+        return _decide(
+            connection,
+            order,
+            channel,
+            stored,
+            prepared,
+            ttl_seconds,
+            events,
+            actor=manual.actor,
+            no_platform_id=manual.no_platform_id,
+        )
+
+    return _run_manual(connection, order, manual, event, prepare, decide)
+
+
+def _check_correctable(
+    connection: Connection, order: _Order, stage: str, attention: str | None, manual: _Manual
+) -> str:
+    """第 3 步的前提表（events_pending 之外）；满足时返回被改正事件的动作。"""
+    target_row_id = manual.corrects_event_row_id
+    target = connection.execute(
+        select(
+            PlatformEvent.channel_id,
+            PlatformEvent.platform_order_id,
+            PlatformEvent.action,
+            PlatformEvent.result,
+        ).where(
+            PlatformEvent.tenant_id == order.tenant_id,
+            PlatformEvent.event_row_id == target_row_id,
+        )
+    ).first()
+    found = (
+        target is not None
+        and target.channel_id == order.channel_id
+        and target.platform_order_id == order.platform_order_id
+    )
+    corrected_by = connection.execute(
+        select(PlatformEvent.event_row_id).where(
+            PlatformEvent.tenant_id == order.tenant_id,
+            PlatformEvent.corrects_event_row_id == target_row_id,
+        )
+    ).scalar_one_or_none()
+    reason = correction_conflict(
+        stage=stage,
+        attention=attention,
+        target_found=found,
+        target_action=target.action if found else None,
+        target_result=target.result if found else None,
+        corrected_by=corrected_by,
+    )
+    if reason == NOT_COMMITTED:
+        raise _state_conflict(reason, stage=stage)
+    if reason == NOT_CORRECTABLE:
+        raise _state_conflict(reason, event_row_id=target_row_id)
+    if reason == ALREADY_CORRECTED:
+        raise _state_conflict(reason, corrected_by=corrected_by)
+    if reason is not None:
+        raise _state_conflict(reason)
+    return target.action
+
+
+def _correction_event(
+    connection: Connection,
+    order: _Order,
+    action: str,
+    manual: _Manual,
+    confirm_possible_duplicate: bool,
+) -> _Event:
+    """第 4 步：按这里的先后判内容，先不满足的那一项定 field；返回要写的事件。"""
+    no_platform_id = manual.no_platform_id
+    try:
+        parsed = parse_payload(
+            action, manual.payload, manual_no_id=no_platform_id and action == CANCELLED
+        )
+    except ValueError:
+        raise _invalid(PAYLOAD_FIELD) from None
+    if action == CANCELLED and parsed.lines is None:
+        # 取消要带各行的件数（§5.10“改正事件”）。
+        raise _invalid(LINES)
+    event = _Event(
+        event_row_id=new_id(EVENT_ID_PREFIX),
+        action=action,
+        payload=parsed,
+        received_at=None,  # 写入收件箱时取数据库时间
+        source=MANUAL_SOURCE,
+        credential_id=manual.credential_id,
+    )
+    _check_document_id(connection, order, event, COMMITTED, no_platform_id)
+    if no_platform_id and not confirm_possible_duplicate:
+        _check_possible_duplicates(connection, order, event, manual.payload)
+    return event
