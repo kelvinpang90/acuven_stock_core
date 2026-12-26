@@ -32,7 +32,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import ConfigDict, ValidationInfo, field_validator
+from pydantic import ConfigDict, field_validator
 from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -182,28 +182,15 @@ def _read[T](request: Request, query: Callable[[Connection], T]) -> T:
 
 
 class ReviewHoldClear(RequestBody):
-    """解除一个“SKU × 入口”的读回待核对；四个键都必填。"""
+    """解除一个“SKU × 入口”的读回待核对；四个键都必填。
+
+    ID 与 expected_review_since 的格式由 _checked_review_hold 判（details.field，同改配额）。
+    """
 
     channel_id: str
     sku_id: str
     expected_review_since: str
     reason: str
-
-    @field_validator(CHANNEL_ID, SKU_ID)
-    @classmethod
-    def check_id(cls, value: str, info: ValidationInfo) -> str:
-        if not is_admin_id(value):
-            raise InvalidField(info.field_name)
-        return value
-
-    @field_validator(EXPECTED_REVIEW_SINCE)
-    @classmethod
-    def check_review_since(cls, value: str) -> str:
-        try:
-            parse_occurred_at(value)
-        except InvalidField:
-            raise InvalidField(EXPECTED_REVIEW_SINCE) from None
-        return value
 
     @field_validator(REASON)
     @classmethod
@@ -214,10 +201,26 @@ class ReviewHoldClear(RequestBody):
 review_hold_clear_body = json_body(ReviewHoldClear)
 
 
+def _checked_review_hold(model: ReviewHoldClear) -> datetime:
+    """查库之前依次判 channel_id、sku_id 的 ID 形状与 expected_review_since 的格式：
+    不合格 422 INVALID_REQUEST，details.field 是第一个出错的字段；返回 UTC 微秒的时间。
+    """
+    for field, value in ((CHANNEL_ID, model.channel_id), (SKU_ID, model.sku_id)):
+        if not is_admin_id(value):
+            raise invalid_request(f"invalid {field}", {"field": field})
+    try:
+        return parse_occurred_at(model.expected_review_since)
+    except InvalidField:
+        raise invalid_request(
+            f"invalid {EXPECTED_REVIEW_SINCE}", {"field": EXPECTED_REVIEW_SINCE}
+        ) from None
+
+
 def _prechecked_review_hold(
     request: Request, principal: AdminPrincipal, model: ReviewHoldClear
 ) -> ReviewHoldClearBody:
     """⑧ 预检入口与 SKU；合格时返回交给命令体的正文（时间为 UTC 微秒）。"""
+    expected_review_since = _checked_review_hold(model)
     channel_id, sku_id = model.channel_id, model.sku_id
 
     def query(connection: Connection) -> tuple[ChannelEntry | None, str | None]:
@@ -242,7 +245,7 @@ def _prechecked_review_hold(
     return ReviewHoldClearBody(
         channel_id=channel_id,
         sku_id=sku_id,
-        expected_review_since=parse_occurred_at(model.expected_review_since),
+        expected_review_since=expected_review_since,
         reason=model.reason,
     )
 

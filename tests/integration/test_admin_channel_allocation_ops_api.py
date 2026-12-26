@@ -394,8 +394,6 @@ def test_rejected_requests_change_nothing(client, engine, setup, admin):
         body | {"sku_id": None},
         body | {"expected_review_since": None},
         body | {"reason": None},
-        body | {"expected_review_since": "2026-11-26T08:00:00"},
-        body | {"expected_review_since": "yesterday"},
         body | {"reason": "   "},
         body | {"reason": "a" * 501},
         {key: value for key, value in body.items() if key != "reason"},
@@ -403,6 +401,9 @@ def test_rejected_requests_change_nothing(client, engine, setup, admin):
     ):
         error = error_of(post(client, admin, bad), 422)
         assert error["code"] == "INVALID_REQUEST"
+    for since in ("2026-11-26T08:00:00", "yesterday"):
+        bad = body | {"expected_review_since": since}
+        invalid_field(post(client, admin, bad), "expected_review_since")
 
     assert allocation_of(engine, world, sku_id)["review_hold"]
     assert ops_log_of(engine, world) == []
