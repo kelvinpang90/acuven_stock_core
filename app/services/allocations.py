@@ -42,11 +42,25 @@ SKU 已合并或停用不拒：减配额要能做。池的 platform 入口不论
 （同目录“已是目标状态”）；否则写新的 safety_stock 与变了的入口的 quota，
 pool_allocations.version 加一，写一条 allocation_changes
 （changes 只列变了的 S 与各入口 Q 的前后值），与幂等记录同一事务。
+
+解除读回待核对（allocations.clear_review_hold，契约 0.23 §3.2，CORE-TASK-152）：
+正文已由接口校验并预检过（入口是本租户的 platform 入口，SKU 属于本租户），
+接口在 app/api/admin_allocations.py。事务里只 FOR UPDATE 这一行 channel_allocations
+（§3.1 锁序里用不到的层跳过）。没有这一行或 review_hold 为假 409 STATE_CONFLICT
+（{"reason": "not_on_hold"}）；review_since 与正文的 expected_review_since 不同
+（UTC 微秒）409 STATE_CONFLICT（{"reason": "review_changed", "review_since": 当前值}，补的：
+页面看到的是上一次设上，不让管理员解除没看过的这一次）。否则 review_hold 改为假、
+原因与时间清空，同一事务写一条 review_hold_cleared 运营日志（object_type sku、
+object_id 为 sku_id，前后值为 channel_id、sku_id、review_hold、review_reason，
+同 review_hold_set；CORE-TASK-121 的触发 (c) 按它找），操作主体列取上下文。
+不改 quota 与 pending、不写 allocation_changes、不调平台：解除之后由发布作业写一次当前的 Q。
+200 与同一事务里读出的这一行的表示。
 """
 
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Connection, func, insert, select, text, update
@@ -78,15 +92,23 @@ from app.domain.requests import Actor
 from app.models.catalog import NOW, Sku
 from app.models.inventory import SalesChannel, StockBalance, StockPool
 from app.models.platform import AllocationChange, ChannelAllocation, PoolAllocation, SkuListing
-from app.models.platform_ops import ManualCheck, PlatformConnection
+from app.models.platform_ops import ManualCheck, PlatformConnection, PlatformOpsLog
 from app.services.catalog import sku_owner
 from app.services.idempotency import BeforeTransaction, CommandResult, Execution
 from app.services.security_events import CROSS_TENANT
-from app.services.stock import lock_balances, require_skus_exist
+from app.services.stock import format_timestamp, lock_balances, require_skus_exist
 from app.services.stock_queries import pool_owner
 
-# 操作类型（§7.1、§3.1）。
+# 操作类型（§7.1、§3.1、§3.2）。
 ALLOCATIONS_UPDATE = "allocations.update"
+ALLOCATIONS_CLEAR_REVIEW_HOLD = "allocations.clear_review_hold"
+
+# 解除待核对的运营日志（§3.2）与 409 的原因。
+REVIEW_HOLD_CLEARED = "review_hold_cleared"
+SKU = "sku"
+STATE_CONFLICT = "STATE_CONFLICT"
+NOT_ON_HOLD = "not_on_hold"
+REVIEW_CHANGED = "review_changed"
 
 # 错误码（§3.1、§8.3，0.22）与消息；判定在 app/domain/allocations.py 的纯函数里。
 CONFLICT_MESSAGES = {
@@ -558,3 +580,109 @@ def update_allocations(execution: Execution, body) -> CommandResult:
     }
     data = allocation_representation(pool_id, sku_id, version, safety_stock, available, after)
     return CommandResult(data)
+
+
+# --- 解除读回待核对 ---
+
+
+@dataclass(frozen=True)
+class ReviewHoldClearBody:
+    """接口校验并预检过的正文；expected_review_since 是 UTC、不带时区的 datetime（微秒精度）。"""
+
+    channel_id: str
+    sku_id: str
+    expected_review_since: datetime
+    reason: str
+
+
+def _optional_timestamp(value: datetime | None) -> str | None:
+    return None if value is None else format_timestamp(value)
+
+
+def channel_allocation_representation(row) -> dict[str, Any]:
+    """一行 channel_allocations 的表示（键与库存总览里同名的相同）。不读库。"""
+    return {
+        "channel_id": row.channel_id,
+        "sku_id": row.sku_id,
+        "quota": row.quota,
+        "pending": row.pending,
+        "review_hold": bool(row.review_hold),
+        "review_reason": row.review_reason,
+        "review_since": _optional_timestamp(row.review_since),
+        "manual_confirmed_quota": row.manual_confirmed_quota,
+        "manual_confirmed_at": _optional_timestamp(row.manual_confirmed_at),
+    }
+
+
+_CHANNEL_ALLOCATION_COLUMNS = (
+    ChannelAllocation.channel_id,
+    ChannelAllocation.sku_id,
+    ChannelAllocation.quota,
+    ChannelAllocation.pending,
+    ChannelAllocation.review_hold,
+    ChannelAllocation.review_reason,
+    ChannelAllocation.review_since,
+    ChannelAllocation.manual_confirmed_quota,
+    ChannelAllocation.manual_confirmed_at,
+)
+
+
+def _review_conflict(message: str, details: dict[str, Any]) -> ApiError:
+    return ApiError(409, STATE_CONFLICT, message, details=details)
+
+
+def clear_review_hold(execution: Execution, body: ReviewHoldClearBody) -> CommandResult:
+    """解除这个“SKU × 入口”的读回待核对（allocations.clear_review_hold）：200 与这一行的表示。"""
+    connection = execution.connection
+    context = execution.context
+    actor = _actor(execution)
+    tenant_id = _tenant_id(execution)
+    where = (
+        ChannelAllocation.tenant_id == tenant_id,
+        ChannelAllocation.channel_id == body.channel_id,
+        ChannelAllocation.sku_id == body.sku_id,
+    )
+    row = connection.execute(
+        select(
+            ChannelAllocation.review_hold,
+            ChannelAllocation.review_reason,
+            ChannelAllocation.review_since,
+        )
+        .where(*where)
+        .with_for_update()
+    ).first()
+    if row is None or not row.review_hold:
+        raise _review_conflict("the sku is not on review hold", {"reason": NOT_ON_HOLD})
+    if row.review_since != body.expected_review_since:
+        details = {"reason": REVIEW_CHANGED, "review_since": format_timestamp(row.review_since)}
+        raise _review_conflict("the review hold changed since it was read", details)
+
+    connection.execute(
+        update(ChannelAllocation)
+        .where(*where)
+        .values(review_hold=False, review_reason=None, review_since=None, updated_at=NOW)
+    )
+    before = {
+        "channel_id": body.channel_id,
+        "sku_id": body.sku_id,
+        "review_hold": True,
+        "review_reason": row.review_reason,
+    }
+    connection.execute(
+        insert(PlatformOpsLog).values(
+            tenant_id=tenant_id,
+            action=REVIEW_HOLD_CLEARED,
+            object_type=SKU,
+            object_id=body.sku_id,
+            before=before,
+            after=before | {"review_hold": False, "review_reason": None},
+            reason=body.reason,
+            credential_id=context.credential_id,
+            actor_ref=actor.ref,
+            actor_role=actor.role,
+            request_id=context.request_id,
+        )
+    )
+    # 同一事务里普通读，看得到本命令的写入。
+    current = connection.execute(select(*_CHANNEL_ALLOCATION_COLUMNS).where(*where)).one()
+    return CommandResult(channel_allocation_representation(current), 200)

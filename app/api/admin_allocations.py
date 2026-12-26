@@ -10,6 +10,15 @@
 （read_committed 为真，before_transaction 为 prepare_allocation_rows）。
 响应与错误照命令体。
 
+解除读回待核对（allocations.clear_review_hold，§3.2，CORE-TASK-152）：⑥ 正文 channel_id、
+sku_id、expected_review_since 与 reason，多出来的键或值为 null 都 422；两个 ID 按 is_admin_id
+判形状，expected_review_since 为带时区的 RFC 3339（转成 UTC 微秒），reason 同 §2.6；
+⑦ 角色 stock_admin；⑧ 用本请求的连接普通读预检（读完结束事务），不合格的都在这里拒绝、
+什么也不写：入口不存在 404 NOT_FOUND，属于别的租户经 admin_not_found 记 cross_tenant、
+对外相同；不是 platform 入口 422（inactive 的也可以，补的）；SKU 不存在 404 SKU_NOT_FOUND，
+属于别的租户同样经 admin_not_found。再经 run_admin 调 app/services/allocations.py 的
+clear_review_hold（上下文的入口与池为空）。
+
 读接口只要求已登录的管理员、不要求角色：查询参数各最多一次、不收别的参数；
 ID 形状与 after、limit 的格式先于查库判（422，details.parameter），
 再按 backoffice_entry 判池属于本租户（池列表不带池，限在本租户）。
@@ -23,21 +32,22 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import ConfigDict
+from pydantic import ConfigDict, field_validator
 from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.admin_executor import (
     AdminWrite,
     admin_context,
+    admin_not_found,
     assert_role,
     backoffice_entry,
     require_admin_write,
     run_admin,
 )
 from app.api.admin_session import AdminPrincipal, require_admin
-from app.api.catalog import format_timestamp
-from app.api.errors import ApiError, invalid_request, ok
+from app.api.catalog import SKU_NOT_FOUND, format_timestamp
+from app.api.errors import NOT_FOUND, ApiError, invalid_request, ok
 from app.api.requests import (
     ParsedBody,
     RequestBody,
@@ -47,14 +57,24 @@ from app.api.requests import (
     unavailable,
 )
 from app.domain.allocations import unallocated
-from app.domain.catalog import AFTER, LIMIT, InvalidParameter, parse_cursor, parse_limit
+from app.domain.catalog import (
+    AFTER,
+    LIMIT,
+    InvalidField,
+    InvalidParameter,
+    normalize_reason,
+    parse_cursor,
+    parse_limit,
+)
+from app.domain.channels import PLATFORM
 from app.domain.quantities import Quantities
 from app.domain.requests import STOCK_ADMIN
-from app.domain.stock import SKU_IDS, parse_sku_ids
+from app.domain.stock import SKU_IDS, parse_occurred_at, parse_sku_ids
 from app.services import admin_queries
 from app.services.admin_queries import (
     AdminPoolRecord,
     AllocationChangeRecord,
+    ChannelEntry,
     LastPublish,
     LastRead,
     OverviewRecord,
@@ -62,20 +82,30 @@ from app.services.admin_queries import (
     is_admin_id,
 )
 from app.services.allocations import (
+    ALLOCATIONS_CLEAR_REVIEW_HOLD,
     ALLOCATIONS_UPDATE,
     POOL_ID,
+    SKU,
     SKU_ID,
+    ReviewHoldClearBody,
     check_allocation_ids,
+    clear_review_hold,
     prepare_allocation_rows,
     update_allocations,
 )
+from app.services.catalog import sku_owner
 
 ALLOCATIONS_PATH = "/api/v1/admin/allocations"
 POOLS_PATH = "/api/v1/admin/pools"
 STOCK_OVERVIEW_PATH = POOLS_PATH + "/{pool_id}/stock-overview"
 ALLOCATION_CHANGES_PATH = "/api/v1/admin/allocation-changes"
+CLEAR_REVIEW_HOLD_PATH = "/api/v1/admin/channel-allocations/clear-review-hold"
 
 PAGE_PARAMETERS = (AFTER, LIMIT)
+CHANNEL_ID = "channel_id"
+EXPECTED_REVIEW_SINCE = "expected_review_since"
+REASON = "reason"
+CHANNEL = "channel"
 
 _log = logging.getLogger("app.api")
 
@@ -146,6 +176,105 @@ def _read[T](request: Request, query: Callable[[Connection], T]) -> T:
         )
         discard_connection(request)
         raise unavailable() from None
+
+
+# --- 解除读回待核对 ---
+
+
+class ReviewHoldClear(RequestBody):
+    """解除一个“SKU × 入口”的读回待核对；四个键都必填。
+
+    ID 与 expected_review_since 的格式由 _checked_review_hold 判（details.field，同改配额）。
+    """
+
+    channel_id: str
+    sku_id: str
+    expected_review_since: str
+    reason: str
+
+    @field_validator(REASON)
+    @classmethod
+    def check_reason(cls, value: str) -> str:
+        return normalize_reason(value)
+
+
+review_hold_clear_body = json_body(ReviewHoldClear)
+
+
+def _checked_review_hold(model: ReviewHoldClear) -> datetime:
+    """查库之前依次判 channel_id、sku_id 的 ID 形状与 expected_review_since 的格式：
+    不合格 422 INVALID_REQUEST，details.field 是第一个出错的字段；返回 UTC 微秒的时间。
+    """
+    for field, value in ((CHANNEL_ID, model.channel_id), (SKU_ID, model.sku_id)):
+        if not is_admin_id(value):
+            raise invalid_request(f"invalid {field}", {"field": field})
+    try:
+        return parse_occurred_at(model.expected_review_since)
+    except InvalidField:
+        raise invalid_request(
+            f"invalid {EXPECTED_REVIEW_SINCE}", {"field": EXPECTED_REVIEW_SINCE}
+        ) from None
+
+
+def _prechecked_review_hold(
+    request: Request, principal: AdminPrincipal, model: ReviewHoldClear
+) -> ReviewHoldClearBody:
+    """⑧ 预检入口与 SKU；合格时返回交给命令体的正文（时间为 UTC 微秒）。"""
+    expected_review_since = _checked_review_hold(model)
+    channel_id, sku_id = model.channel_id, model.sku_id
+
+    def query(connection: Connection) -> tuple[ChannelEntry | None, str | None]:
+        entry = admin_queries.read_channel_entry(connection, channel_id)
+        return entry, sku_owner(connection, sku_id)
+
+    entry, owner = _read(request, query)
+    if entry is None:
+        raise ApiError(404, NOT_FOUND, f"{CHANNEL} not found")
+    if entry.tenant_id != principal.tenant_id:
+        raise admin_not_found(
+            request, principal, object_type=CHANNEL, object_id=channel_id, code=NOT_FOUND
+        )
+    if entry.kind != PLATFORM:
+        raise invalid_request("channel is not a platform channel", {CHANNEL_ID: channel_id})
+    if owner is None:
+        raise ApiError(404, SKU_NOT_FOUND, f"{SKU} not found")
+    if owner != principal.tenant_id:
+        raise admin_not_found(
+            request, principal, object_type=SKU, object_id=sku_id, code=SKU_NOT_FOUND
+        )
+    return ReviewHoldClearBody(
+        channel_id=channel_id,
+        sku_id=sku_id,
+        expected_review_since=expected_review_since,
+        reason=model.reason,
+    )
+
+
+@router.post(CLEAR_REVIEW_HOLD_PATH)
+def post_clear_review_hold(
+    request: Request,
+    write: Annotated[AdminWrite, Depends(require_admin_write)],
+    body: Annotated[ParsedBody[ReviewHoldClear], Depends(review_hold_clear_body)],
+    role: Annotated[str, Depends(assert_role({STOCK_ADMIN}))],
+) -> Response:
+    """解除 200；没设上或已换了一次 409 STATE_CONFLICT（命令体判出）；同一提交键重放原响应。"""
+    principal = write.principal
+    command_body = _prechecked_review_hold(request, principal, body.model)
+    context = admin_context(
+        request,
+        principal,
+        role=role,
+        idempotency_key=write.idempotency_key,
+        channel_id=None,
+        pool_id=None,
+    )
+    return run_admin(
+        request,
+        context,
+        ALLOCATIONS_CLEAR_REVIEW_HOLD,
+        lambda execution: clear_review_hold(execution, command_body),
+        body=body,
+    )
 
 
 # --- 查询参数 ---

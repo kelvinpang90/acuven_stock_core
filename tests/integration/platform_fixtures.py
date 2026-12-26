@@ -596,29 +596,40 @@ def clear_review_hold(
 ) -> None:
     """直接解除这个 SKU 在这个入口（默认 world 的 platform 入口）的待核对，提交。
 
-    log 为真时同一事务追加一条 review_hold_cleared 运营日志，形状照 CORE-TASK-121 写的：
-    object_type sku、object_id 为 sku_id、after 里的 channel_id 为这个入口。
+    log 为真时同一事务追加一条 review_hold_cleared 运营日志，形状照后台的解除命令
+    （CORE-TASK-152）：object_type sku、object_id 为 sku_id，前后值为 channel_id、sku_id、
+    review_hold、review_reason 四个键（CORE-TASK-121 按 after 里的 channel_id 找）。
     """
     channel_id = channel_id or world.channel_id
+    where = (
+        ChannelAllocation.tenant_id == world.tenant_id,
+        ChannelAllocation.channel_id == channel_id,
+        ChannelAllocation.sku_id == sku_id,
+    )
     with engine.begin() as db:
+        review_reason = db.execute(
+            select(ChannelAllocation.review_reason).where(*where)
+        ).scalar_one_or_none()
         db.execute(
             update(ChannelAllocation)
-            .where(
-                ChannelAllocation.tenant_id == world.tenant_id,
-                ChannelAllocation.channel_id == channel_id,
-                ChannelAllocation.sku_id == sku_id,
-            )
+            .where(*where)
             .values(review_hold=False, review_reason=None, review_since=None, updated_at=NOW)
         )
         if log:
+            before = {
+                "channel_id": channel_id,
+                "sku_id": sku_id,
+                "review_hold": True,
+                "review_reason": review_reason,
+            }
             db.execute(
                 insert(PlatformOpsLog).values(
                     tenant_id=world.tenant_id,
                     action="review_hold_cleared",
                     object_type="sku",
                     object_id=sku_id,
-                    before={"channel_id": channel_id, "review_hold": True},
-                    after={"channel_id": channel_id, "review_hold": False},
+                    before=before,
+                    after=before | {"review_hold": False, "review_reason": None},
                     reason="checked",
                     credential_id=world.system_credential_id,
                     actor_ref=None,
