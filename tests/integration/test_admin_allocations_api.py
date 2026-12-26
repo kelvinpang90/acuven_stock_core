@@ -399,6 +399,11 @@ def channel_entry(
         "review_hold": review_hold,
         "manual_confirmed_quota": confirmed,
         "manual_confirmed_at": None if confirmed is None else CONFIRMED_AT_TEXT,
+        # set_allocation 设上待核对时的原因与时间；这里的 SKU 都没有平台商品。
+        "review_reason": "readback mismatch" if review_hold else None,
+        "review_since": CONFIRMED_AT_TEXT if review_hold else None,
+        "last_publish": None,
+        "last_read": None,
     }
 
 
