@@ -44,24 +44,29 @@ from app.db import make_engine
 from app.domain.environment import DEMO, PRODUCTION, admin_enabled_error, health_payload
 from app.domain.periodic import periodic_status
 from app.domain.platform_auth import (
+    ALERT_NOTIFY_JOB,
     INBOX_JOB,
     JOB_INTERVALS,
     OAUTH_STATE_PURGE_JOB,
     ORDER_PULL_JOB,
     PUBLISH_JOB,
     READBACK_JOB,
+    RECONCILE_JOB,
     TOKEN_REFRESH_JOB,
 )
 from app.platforms.registry import build_adapters
 from app.services.instance import instance_check_error
 from app.services.periodic import PeriodicTask, stop_all
+from app.services.platform_alerts import notify_round
 from app.services.platform_config import UNCONFIGURED, load_platform_secrets
 from app.services.platform_connections import purge_oauth_states, refresh_tokens
 from app.services.platform_intake import InboxRunner
 from app.services.platform_publish import PublishRunner, ReadbackRunner
 from app.services.platform_pull import PullRunner
+from app.services.platform_reconcile import ReconcileRunner
 from app.services.reservations import sweep_expired_reservations
 from app.services.security_events import purge_expired_security_events
+from app.services.telegram import build_sender
 
 SECURITY_EVENT_PURGE = "security-event-purge"
 RESERVATION_EXPIRY = "reservation-expiry"
@@ -129,6 +134,28 @@ def _read_back_platform_stock(
     runner.run_round(engine, app.state.platform_adapters, app.state.platform_secrets, settings)
 
 
+def _reconcile_platforms(
+    app: FastAPI, engine: Engine, runner: ReconcileRunner, settings: Settings
+) -> str | None:
+    """作业 platform-reconcile 的一轮：取作业锁，锁名里的数据库名取法同令牌刷新；
+    返回 SKIPPED 时这一轮不记结果。
+    """
+    return runner.run_round(
+        engine,
+        app.state.platform_adapters,
+        app.state.platform_secrets,
+        database=engine.url.database or "",
+        settings=settings,
+    )
+
+
+def _notify_platform_alerts(app: FastAPI, engine: Engine) -> None:
+    """作业 platform-alert-notify 的一轮：Telegram 的配置在运行时从 app.state 取，未配置时
+    sender 为 None（只记警告、照常转超时待办）。
+    """
+    notify_round(engine, build_sender(app.state.platform_secrets))
+
+
 def _optional_timestamp(value: datetime | None) -> str | None:
     return None if value is None else format_timestamp(value)
 
@@ -184,6 +211,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # 发布与读回不记状态，各一个 Runner 只为同样的写法。
     publish_runner = PublishRunner()
     readback_runner = ReadbackRunner()
+    # 对账的 Runner 记着本进程试过的 manual 行，跨轮保留。
+    reconcile_runner = ReconcileRunner()
 
     def make_periodic_tasks() -> dict[str, PeriodicTask]:
         tasks = {
@@ -228,6 +257,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 READBACK_JOB,
                 lambda: _read_back_platform_stock(app, engine, readback_runner, settings),
                 interval=JOB_INTERVALS[READBACK_JOB].total_seconds(),
+            )
+            tasks[RECONCILE_JOB] = PeriodicTask(
+                RECONCILE_JOB,
+                lambda: _reconcile_platforms(app, engine, reconcile_runner, settings),
+                interval=JOB_INTERVALS[RECONCILE_JOB].total_seconds(),
+            )
+            tasks[ALERT_NOTIFY_JOB] = PeriodicTask(
+                ALERT_NOTIFY_JOB,
+                lambda: _notify_platform_alerts(app, engine),
+                interval=JOB_INTERVALS[ALERT_NOTIFY_JOB].total_seconds(),
             )
         return tasks
 
