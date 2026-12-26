@@ -4877,6 +4877,312 @@ tasks:
       - format.check
     creates_branch: true
     creates_pull_request: true
+  - id: CORE-TASK-149
+    title: 库存总览加读取时的数据库时间，并可按一组 SKU 只读这几行
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.23 的 3.1（配额页面标出这些数的读取时间，即数据库时间）与 6.8 余额的 sku_ids 规则，docs/ADMIN_FRONTEND.md 第 9 节缺口 G2、G3（库存总览与 SKU 详情的配额表单，冲突后只重读这一个 SKU）。在 CORE-TASK-100 的 GET /api/v1/admin/pools/{pool_id}/stock-overview 上补，接口在 app/api/admin_allocations.py、查询在 app/services/admin_queries.py；检查顺序、本租户判定（backoffice_entry 与 admin_not_found）、分页规则与每项的表示都不变。 一，as_of：响应的 data 在 items 与 next_cursor 之外加 as_of，是读这一页的只读快照事务里读到的数据库时间（取法同 app/services/reservations.py 的 database_now，在这个事务里读表之前先读它，所以页面上的数不会比它旧），格式用 app/api/catalog.py 的 RFC 3339 微秒 Z 格式化函数。每次响应都带，带不带 sku_ids 都一样。 二，可选查询参数 sku_ids：逗号分隔的 1 到 100 个 sku_id，用 app/domain/stock.py 现有的 parse_sku_ids 判（空串、空项、重复、超过 100 个都 422 INVALID_REQUEST），每一项再按 CORE-TASK-100 的 is_admin_id 判 ID 形状，不合格 422。带 sku_ids 时不分页（补的：100 个正好是一页的上限，一次读完，与 6.8 余额一致）：同时带 after 或 limit 422 INVALID_REQUEST，next_cursor 恒为 null。只返回所列 SKU 中在这个池有余额行的，按 sku_id 升序，每项与不带 sku_ids 时同一 SKU 那一项完全相同；没有余额行的、不存在的、属于别的租户的 SKU 不出现，也不报错、不记安全事件（同契约 6.8 余额与 2.6 第 6 条的 ids：查询本来就限在本租户的池里）。参数的判定在 pool_id 的形状判定之后、查库之前；pool_id 的本租户判定照旧先于读数。 明确不做：平台读数与最近发布结果（CORE-TASK-150）；其余后台接口；前端。
+    status: ready
+    depends_on:
+      - CORE-TASK-100
+    acceptance_criteria:
+      - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_stock_overview_api.py，用后台开关为真的生产应用、真实登录，数据用 tests/integration/platform_fixtures.py 建、finally 里 purge_tenant
+      - as_of：每一页（分页的第一页与第二页、带 sku_ids 的一次）都有 as_of，是 RFC 3339 微秒 Z 文本，不早于请求之前、不晚于请求之后在测试连接上读到的数据库时间
+      - sku_ids：池里三个有余额行的 SKU，参数列其中两个、再加一个没有余额行的本租户 SKU、一个别的租户的 SKU 与一个不存在而形状合格的 ID，只返回那两个，按 sku_id 升序，各项与不带 sku_ids 时同一 SKU 的那一项相同，next_cursor 为 null，没有新的安全事件
+      - sku_ids 为空串、有空项、有重复、有 101 个、某项不合 ID 形状、与 after 或 limit 同时带，各 422；别的租户的池带 sku_ids 照旧 404 POOL_NOT_FOUND 并多一条 cross_tenant
+      - tests/integration/test_admin_allocations_api.py 只改 test_the_stock_overview_lists_every_sku_with_a_balance 里对整个 data 的相等断言，让它们容得下多出来的 as_of（items 与 next_cursor 的期望值不变、照旧逐项断言），别的一字不改、照常通过
+      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+      - app/api/admin_allocations.py
+      - app/services/admin_queries.py
+      - tests/integration/test_admin_allocations_api.py
+      - tests/integration/test_admin_stock_overview_api.py
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-158
+    title: 收件箱加改正事件指向原事件的一列，一个事件最多被改正一次，只有人工行能带
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.26 的 5.10 存放里 platform_events 一行与“改正事件”（第 14 节第 176 条、docs/OPEN_QUESTIONS.md 的 Q-104）的表结构部分。只加列与约束，不写读写它的服务。 迁移 alembic/versions/20261207_0020_platform_event_corrections.py（revision 0020，down_revision 0019，即 CORE-TASK-110 的迁移），模型改 app/models/platform.py 的 PlatformEvent（该模块已在 app/models/__init__.py 与 alembic/env.py 里 import，不用改那两处）。列类型、命名约定与复合外键写法同 CORE-TASK-093。 platform_events 加列 corrects_event_row_id（与 event_row_id 同类型，可空、默认空）：改正事件指向它改正的那个收件箱行。约束：一，唯一约束 (tenant_id, event_row_id)，供下面的复合外键引用（event_row_id 本来就是主键，加它不挡任何现有数据）；二，唯一约束 (tenant_id, corrects_event_row_id)，一个事件最多被改正一次（MySQL 唯一索引允许多个 NULL，别的行不受影响）；三，复合外键 (tenant_id, corrects_event_row_id) 到 platform_events (tenant_id, event_row_id)，照契约 10 第 1 条的租户约定，指向的只能是同租户的收件箱行；四，检查约束：corrects_event_row_id 为空或 source 为 manual（自动来源不会是改正事件，补的）；五，检查约束：corrects_event_row_id 不等于 event_row_id（补的）。约定名超过 MySQL 64 个字符的显式命名，约束名互不为子串（测试按子串认约束，同 CORE-TASK-093）。被指向的行须属于同一订单、动作相同、result 为 attention，这几条跨行，写不成 CHECK，由服务判（CORE-TASK-160）。 downgrade 反向：先删外键，再删两条唯一约束、两条检查约束与这一列。 明确不做：改正事件的规则、服务与接口（CORE-TASK-159、160、161）；改 purge_tenant（它关掉外键检查再删，自引用外键不挡）。
+    status: ready
+    depends_on:
+    - CORE-TASK-110
+    acceptance_criteria:
+    - 新增 alembic/versions/20261207_0020_platform_event_corrections.py（down_revision 0019）与 tests/integration/test_platform_event_corrections_schema.py，只改 allowed_change_paths 里的其余文件；upgrade 后 alembic check 无差异；降到 0019 再升回 head 照常（production 测试库，finally 里升回 head）
+    - test_platform_event_corrections_schema 对每条新约束各插入一行违反的数据，被预期的那条拒绝：两行人工行指向同一个事件、指向不存在的事件行、指向别的租户的事件行、自动来源的行带这一列、指向自己；人工行指向同租户的另一个收件箱行能写入；只用 db 夹具（事务回滚）
+    - 已有的 platform_events 行在升级后这一列为空，新插入的行不给时为空
+    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+    - alembic/versions/20261207_0020_platform_event_corrections.py
+    - app/models/platform.py
+    - tests/integration/test_platform_event_corrections_schema.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-159
+    title: 改正事件的规则写成纯函数：能否改正的判定，与再到的同一份数据是否已被改正
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”（第 14 节第 176 条、Q-104）的规则部分。加在 app/domain/platform_events.py（纯模块，不 import 别的），单元测试写在新文件 tests/unit/test_platform_event_corrections.py。 一，常量：CORRECTABLE_ACTIONS 为 shipped、cancelled、return_received；改正事件前提的 details.reason：NOT_COMMITTED 为 not_committed、ATTENTION_CLEARED 为 attention_cleared、NOT_CORRECTABLE 为 not_correctable、ALREADY_CORRECTED 为 already_corrected（events_pending 要查库，由服务沿用已有的判法，不在这里）。 二，correction_conflict(*, stage, attention, target_found, target_action, target_result, corrected_by) 按契约“改正事件”前提表的先后，返回第一个不满足的 reason，都满足为 None：stage 不是 committed 为 not_committed；attention 为空为 attention_cleared；target_found 为假（被改正的事件不存在或不属于这个订单）、target_result 不是 attention、或 target_action 不在 CORRECTABLE_ACTIONS 为 not_correctable；corrected_by 非空（已有改正事件指向它）为 already_corrected。stage 不在 STAGES 抛 ValueError。target_found 为假时 target_action 与 target_result 为空，不看它们。 三，repeats_corrected(action, payload, corrected) 判自动来源再到的已确认后事件是不是被改正过的同一份数据：payload 与 corrected 的每一项都是收件箱存的 JSON 对象（Mapping，不经 parse_payload：被改正的事件可能是人工“平台没有给 ID”的行，按自动的规则解析不了）；action 在 CORRECTABLE_ACTIONS、payload 带这个动作的单据 ID（shipped 的 package_id、cancelled 的 refund_id、return_received 的 return_id，键在且值不为 null），且 corrected 里有一项在两边都去掉 platform_time 键之后与它相等（字典相等：行的顺序、件数、单据 ID 都要相同）时为真；别的动作、不带单据 ID 的为假（契约：不带单据 ID 的分不出是不是另一个包裹，照常进待处理）。 明确不做：查库、写收件箱、调 Core 命令（CORE-TASK-160）；改 parse_payload 与已有的函数。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+    - 只改 app/domain/platform_events.py 并新增 tests/unit/test_platform_event_corrections.py；测试用 ast 读 app/domain/platform_events.py 的 import，只有标准库里不做 I/O 的模块
+    - correction_conflict：五种情形各一条用例（含都满足为 None）；几种同时不满足时按 not_committed、attention_cleared、not_correctable、already_corrected 的先后报第一个；target_result 为 applied、ignored、held，target_action 为 created、ready_to_ship 各判为 not_correctable；未知 stage 抛 ValueError
+    - repeats_corrected：带包裹 ID 的交运与被改正的那份只差 platform_time 时为真；件数、行的顺序或包裹 ID 不同为假；不带单据 ID 为假（即使与被改正的那份完全相同）；被改正的那份是人工“平台没有给 ID”的取消时为假；退款取消与退货验收各一条为真的用例；created、ready_to_ship 为假；corrected 为空为假
+    - 已有的 tests/unit/test_platform_events.py 一字不改、照常通过
+    - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+    allowed_change_paths:
+    - app/domain/platform_events.py
+    - tests/unit/test_platform_event_corrections.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-160
+    title: 平台事件执行器加改正事件，自动来源再到被改正过的同一份数据时记为忽略
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”与第 6 步“已确认之后”（第 14 节第 176 条、Q-104）的服务层。改 app/services/platform_events.py，集成测试写在新文件 tests/integration/test_platform_events_correction.py。 一，新函数 process_correction(engine, *, tenant_id, platform_order_row_id, corrects_event_row_id, payload, manual_key, request_hash, credential_id, actor_ref, actor_role, no_platform_id, confirm_possible_duplicate, reservation_ttl_seconds)，返回 ManualResult；参数类型不对（两个勾选项不是布尔、字符串参数为空等）是调用方的缺陷，抛 ValueError；被拒抛 ManualRejected，什么也没写；数据库错误与程序异常整笔回滚后原样抛出。先后：1. 照 CORE-TASK-107 的 process_held_operation 第 1、2 步：在没有打开事务的连接上普通读平台订单行，不存在或属于别的租户 404 PLATFORM_ORDER_NOT_FOUND（取锁之前判），读完结束事务，再用它的入口与平台订单号取订单锁，取不到 503 UNAVAILABLE。2. 锁下按提交键去重（同 105 的 _replay：同摘要 replayed、不再处理，不同 409 IDEMPOTENCY_CONFLICT）。3. 锁下普通读订单的 stage 与 attention、被改正的事件（按 tenant_id 与 event_row_id 读，再看它的 channel_id 与 platform_order_id 是不是这个订单）与指向它的改正行，用 CORE-TASK-159 的 correction_conflict 判，有 reason 时 409 STATE_CONFLICT，details 为 {"reason"} 再加：not_committed 带 stage，not_correctable 带 event_row_id（请求里的 corrects_event_row_id），already_corrected 带 corrected_by（指向它的那个改正事件的 event_row_id）；之后这个订单有任何未处理事件 409 events_pending（不豁免 blocked，同人工登记）。前提只照这张表判，不另看被改正的事件当时是在哪个阶段处理的：扣数之前处理、记了 attention 的 cancelled（原因为 unknown_line 或 cancel_exceeds_remaining），订单之后进了 committed 的，也可以改正，改正事件照已确认后的取消处理、做退款回库（预审与独立审查指出契约的说明与前提表在这一点上不一致，Kelvin 2026-12-07 定允许、照前提表）。不判 auto_events_exist（契约 5.10 引用格式第 3 条）。4. 动作取被改正事件的；payload 用 parse_payload(动作, payload, manual_no_id=no_platform_id 且动作为 cancelled) 校验，不合格 422 INVALID_REQUEST、details 为 {"field": "payload"}（接口层不知道动作，payload 的格式只能在这里判，补的）；cancelled 不带 lines 422、field 为 lines（契约：取消要带各行的件数）；单据 ID 与“平台没有给 ID”照 105 的 _check_document_id 按 committed 判（缺单据 ID 422、field 为那个键；勾选时又带了 ID 422；勾选而连接不是人工模式 422、field 为 no_platform_id）；勾选且没确认时照 105 判可能重复 409 POSSIBLE_DUPLICATE。这一步在第 3 步之后：先判状态，再判内容（补的）；这一步里各项按这里写的先后判，先不满足的那一项定 field（例如没勾选平台没有给 ID 时 cancelled 不带 refund_id 而行里带了 quantity 的，勾选了而既不带 refund_id 又不带 lines 的，都先被 parse_payload 拒，field 为 payload，与人工登记的现状一致）。5. 之后照 process_manual_event 的第 7、8 步（共用 _run_manual：预建、开事务写收件箱行、撞唯一约束时重读、重新解析与重做最多一次、再不成 503）：收件箱行 source 为 manual，action 为被改正事件的动作，payload 为这次提交的，platform_line_id 为空串，event_key 与 manual_key 为提交键，corrects_event_row_id 为被改正的事件（给共用的写收件箱行的部分加这个可选字段，人工登记与待处理单的三种操作不传、照旧为空）。写了收件箱行之后、处理之前，锁住平台订单行（FOR UPDATE）再判一次 stage 与 attention，照 CORE-TASK-107 的 _decide_held 的做法：CORE-TASK-153 的清除待处理标记不取订单的命名锁，可能在第 3 步之后把 attention 清空；不满足时整笔回滚、什么也不写，照第 3 步回答 409 not_committed 或 attention_cleared（补的）。处理走 _decide，与同一动作的人工事件相同：执行身份为 credential_id、操作者为 actor_ref 与 actor_role，no_platform_id 照传（m 加数字的编号照 105 在订单锁下数，改正事件也算这个订单的人工事件）；结果照 CORE-TASK-089 记 applied、ignored 或 attention。改正事件不清除订单的 attention 与 attention_code；改正事件也被拒时照 089 写这一行的 result_code、订单上的仍只记第一个原因。 二，被改正过的数据从另一个来源再到：_decide 在 committed 订单上处理 source 为 webhook 或 pull 的已确认后事件（shipped、cancelled；return_received 只能后台登记，record_auto_event 不收，自动来源走不到）时，调 _apply_after_commit 之前，在订单锁与已开的事务里读这个订单同一动作、已被改正（有收件箱行的 corrects_event_row_id 指向它，不论那条改正事件自己的结果，补的）的事件存的 payload，与这一行存的 payload 一起交给 CORE-TASK-159 的 repeats_corrected；为真时这一行记 ignored、result_code 为空，不调 Core、不改订单与订单行。manual 行不做这一判（后台的提交按提交键与前提判，补的）。 明确不做：接口（CORE-TASK-161）；清除已确认单的待处理标记与记已知差异（CORE-TASK-153）；前端。
+    status: ready
+    depends_on:
+    - CORE-TASK-158
+    - CORE-TASK-159
+    acceptance_criteria:
+    - 只改 allowed_change_paths；集成测试写在 tests/integration/test_platform_events_correction.py，数据用 platform_fixtures 建、每个测试用自己的租户并在 finally 里 purge_tenant；为造出已清除待处理标记的订单，测试可以直接把 platform_orders 的 attention 与 attention_code 改为空
+    - 自动交运缺包裹 ID 记 attention 后，带包裹 ID 的改正事件 applied、Core 有对应的发货单与流水，收件箱行 source 为 manual、corrects_event_row_id 指向原事件，订单的 attention 与 attention_code 不变；交运件数超过未发件数被 Core 拒绝后，用同一个包裹 ID、改对件数的改正事件 applied；退款取消（自动来源、被 Core 拒绝后改正）与退货验收（只能后台登记：人工登记被 Core 拒绝后改正）各一条
+    - 改正事件被 Core 拒绝时这一行记 attention，再改正指向这条改正事件能生效；再指向原事件 409 already_corrected、details 的 corrected_by 为第一条改正事件；订单已有 webhook 事件时照样可以改正；扣数之前因 unknown_line 记了 attention 的取消，订单确认之后可以改正、照退款回库处理
+    - 前提：unpaid 的订单 409 not_committed、details 带 stage；attention 已清空 409 attention_cleared；被改正的事件 result 为 applied、属于别的订单、是 created 或不存在各 409 not_correctable；订单有未处理的 webhook 事件 409 events_pending；照已有测试用 _between_prepare_and_lock 钩子在预建之后把 attention 清空时 409 attention_cleared；几种都断言收件箱没有新行、Core 的流水与订单的阶段不变
+    - 内容：payload 不合格 422 field 为 payload；交运缺包裹 ID 422 field 为 package_id；cancelled 不带 lines 422 field 为 lines；自动模式下勾选平台没有给 ID 422 field 为 no_platform_id；人工模式下勾选时生成 m 加数字的引用，与已有没 ID 的同一动作件数相同、时间相近时 409 POSSIBLE_DUPLICATE，确认后照常处理
+    - 再到：被改正的 webhook 交运，同一份数据换了 event_key 与平台时间经 pull 再到时记 ignored、Core 的流水与订单不变；不带包裹 ID 的同一份数据再到照常记 attention；件数不同的照常处理
+    - 同一提交键同内容再交 replayed、不再处理，换内容 409 IDEMPOTENCY_CONFLICT；另一个连接持有订单锁时 503、什么也不写；人工登记、待处理单三种操作与 process_order 的已有集成测试照常通过
+    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+    - app/services/platform_events.py
+    - tests/integration/test_platform_events_correction.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-161
+    title: 后台的平台订单改正事件接口，订单详情的每个事件带上它改正的是哪一个
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”的接口、8.6 第 2 条与 10 第 3 条角色表（第 14 节第 176 条、Q-104）的接口层。 一，POST /api/v1/admin/platform-orders/{platform_order_row_id}/corrections，加在 CORE-TASK-106 建的 app/api/admin_platform_orders.py（已在 app/main.py 按开关挂上，本任务不改 main）。请求体 {"corrects_event_row_id", "payload", "no_platform_id", "confirm_possible_duplicate"}，后两项可省略、默认假；corrects_event_row_id 的形状照 is_admin_id 判，payload 须为 JSON 对象，两个勾选项须为布尔，有不认识的键或形状不对 422（与人工登记的请求体同一套规则；payload 的内容由服务按动作判）。检查顺序与响应同 CORE-TASK-106 的人工登记与 CORE-TASK-108 的三种操作：require_admin_csrf → Idempotency-Key → 角色 stock_operator 与 stock_admin、断言 stock_admin → 本租户的平台订单（行 ID 格式不对 422；别的租户的或不存在的 404 PLATFORM_ORDER_NOT_FOUND，两种只差 request_id，前者经 CORE-TASK-099 的 admin_not_found 记 cross_tenant）；request_hash 用 request_digest，路径参数为 {"platform_order_row_id", "operation": "correct"}、正文为原始请求体；不写幂等记录；同键重放带 Idempotency-Replayed；IDEMPOTENCY_CONFLICT 记 idempotency_conflict 安全事件（operation 为 correct）。调 CORE-TASK-160 的 process_correction，credential_id 为管理员的主体、actor_ref 为账号 ID、actor_role 为断言的角色、提交键作 manual_key；ManualRejected 照 106 的 _rejection 原样返回状态、错误码与 details。成功 200 的 data 同 106（event_row_id、result、result_code、platform_order）。 二，平台订单详情（GET 与写接口响应里的 platform_order）的每个事件加 corrects_event_row_id（不是改正事件为 null），加在事件表示的最后一个键：app/services/admin_queries.py 的 PlatformEventRecord 与读事件的查询加这一列，接口的事件表示照加；后台页面据此把改正事件与原事件连起来、标“已改正”。 明确不做：服务层（CORE-TASK-160）；清除待处理标记与记已知差异；前端。
+    status: ready
+    depends_on:
+    - CORE-TASK-160
+    acceptance_criteria:
+    - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_platform_order_corrections_api.py，用后台开关为真的生产应用、真实登录，数据用 platform_fixtures 建、finally 里 purge_tenant；tests/integration/test_admin_platform_orders_api.py 只在 EVENT_KEYS 末尾加 corrects_event_row_id，别的一字不改、照常通过
+    - 自动交运缺包裹 ID 记 attention 后经接口改正 200，data 的 result 为 applied，platform_order 的事件里改正事件的 corrects_event_row_id 为原事件、别的事件为 null；流水上的操作主体为管理员、actor_ref 为账号 ID、actor_role 为 stock_admin
+    - 同键同内容重放 200 带 Idempotency-Replayed、不再处理；对不同订单用同一提交键 409 IDEMPOTENCY_CONFLICT 并多一条安全事件
+    - 没有会话 401、CSRF 不符 403、缺提交键 400、行 ID 格式不对 422、请求体有不认识的键或 corrects_event_row_id 形状不对 422、别的租户的平台订单 404（多一条 cross_tenant），都不写收件箱
+    - CORE-TASK-160 的被拒情形经接口各挑一条得到同样的状态、错误码与 details：409 already_corrected、409 not_committed、422 payload 不合格、409 POSSIBLE_DUPLICATE
+    - 后台开关为假的生产应用上这个路径是 404
+    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+    - app/api/admin_platform_orders.py
+    - app/services/admin_queries.py
+    - tests/integration/test_admin_platform_orders_api.py
+    - tests/integration/test_admin_platform_order_corrections_api.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-150
+    title: 库存总览每个平台入口加最近一次读回的读数与最近一次发布的结果
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.23 的 8.6 第 2 条库存总览页（平台读数与最近发布结果、异常标记）与 3.2 的 platform_publishes、channel_allocations 的 review_hold 三列，docs/PLATFORM_CHANNELS.md 第 4 节，docs/ADMIN_FRONTEND.md 第 9 节缺口 G1。在 CORE-TASK-149 之后的库存总览上补（接口在 app/api/admin_allocations.py、查询在 app/services/admin_queries.py），只加字段，不改参数、检查顺序与分页。 数据从哪来（写死）：发布与读回的结果都只在 CORE-TASK-110 建的 platform_publishes 里（CORE-TASK-121 写 kind 为 publish 的行，CORE-TASK-122 写 kind 为 readback 的行），不在别处。channels 的每一项先定这个 SKU 在这个入口上当前 active 的平台商品（sku_listings，同一入口同一 SKU 至多一条，契约 2.9），只取 tenant_id、channel_id、sku_id 与 listing_id 都等于它的行（补的：改挂与解除之后，旧平台商品的结果说的不是现在平台上显示的那个规格）；没有 active 平台商品时下面两项都为 null。按 created_at 倒序、再按 publish_id 倒序取第一条。 一，last_publish：kind 为 publish 的最新一条（不论结果）；没有为 null；否则为 target_quantity、platform_quantity（可为 null）、result（confirmed、failed、unknown、unsupported、platform_controlled）、error_code（可为 null）与 published_at（这一行的 created_at；照 CORE-TASK-121，它是写之前读 Q 时的数据库时间，不是平台应答的时间）。 二，last_read：kind 为 readback、result 为 matched 或 mismatched 的最新一条（failed 的读回没有读数，跳过，补的）；没有为 null；否则为 platform_quantity（平台读数）、target_quantity（比对用的 Q）、result 与 read_at（这一行的 created_at）。 三，同时补上 review_reason 与 review_since（channel_allocations 的同名列，没有配额行或没有设上为 null；补的：解除读回待核对时页面要显示原因与时间，并把 review_since 原样交回，见 CORE-TASK-152）。 四，读法：仍在 CORE-TASK-100 的那一个只读快照里读完；一页的 SKU 与全部 platform 入口用固定条数的查询取（例如一条查 active 平台商品、每种 kind 一条用窗口函数各取最新），走 CORE-TASK-110 建的索引 (tenant_id, channel_id, sku_id, created_at, publish_id)，不按 SKU 逐条查（补的）。时间格式用 app/api/catalog.py 的 RFC 3339 微秒 Z。 明确不做：写平台、读平台与设上待核对（CORE-TASK-121、122）；平台读数的历史列表；前端。
+    status: ready
+    depends_on:
+      - CORE-TASK-149
+      - CORE-TASK-122
+    acceptance_criteria:
+      - 只改 allowed_change_paths；测试加在 tests/integration/test_admin_stock_overview_api.py，platform_publishes 的行在测试里直接插入（created_at 由测试给定），用后台开关为真的生产应用、真实登录，finally 里 purge_tenant
+      - SKU 在入口上没有 active 平台商品、或有平台商品而没有任何记录时 last_publish 与 last_read 都为 null；有多条时取 created_at 最新的，created_at 相同时取 publish_id 较大的
+      - last_publish 取最新一条 publish 不论结果，failed 的带 error_code、platform_quantity 为 null；last_read 在最新一条读回为 failed 时仍是它之前那条 matched 或 mismatched 的读数
+      - 改挂：这个 SKU 解除原平台商品后两项为 null，再挂上另一条平台商品后只取新平台商品的记录；原平台商品改挂给别的 SKU 后，它的旧记录不出现在新 SKU 那一行
+      - review_reason 与 review_since：设上待核对的入口与库里一致，没设上的与没有配额行的为 null
+      - 带 sku_ids 读与分页读同一 SKU 的那一项完全相同；后台开关为假的生产应用上这个路径照旧 404
+      - tests/integration/test_admin_allocations_api.py 只在库存总览测试的期望值里给 channels 每一项加 last_publish、last_read、review_reason、review_since 四个键（channel_entry 与用到它的地方），别的一字不改、照常通过
+      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+      - app/api/admin_allocations.py
+      - app/services/admin_queries.py
+      - tests/integration/test_admin_allocations_api.py
+      - tests/integration/test_admin_stock_overview_api.py
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-151
+    title: 自动写平台暂停的设上、解除与读当前状态：命令与后台接口
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.23 的 3.2（platform_write_pause，platform_ops_log 的 write_pause_set 与 write_pause_cleared 及前后值的键）、8.6 第 2 条（后台的运营操作都走后台执行器、写 platform_ops_log）、10 第 3 条的角色表（设上与解除自动写平台暂停只接受 stock_admin）与 12.1 第 3、6 条，docs/PLATFORM_CHANNELS.md 第 5 节，docs/ADMIN_FRONTEND.md 第 9 节缺口 G5 的第一项（连同读当前状态的接口）。 一，新服务模块 app/services/platform_write_pause.py，两个命令体 set_write_pause(execution, body) 与 clear_write_pause(execution, body)（正文只有 reason，已由接口校验）。都在事务里先 FOR UPDATE 这个租户的 platform_write_pause 行（与 CORE-TASK-125 的请求对账锁同一行）；没有这一行即这个租户没有 platform 入口，422 INVALID_REQUEST（同 CORE-TASK-125）。 设上：paused 已为真 409 STATE_CONFLICT，details 为 {"reason": "already_paused"}，什么也不改（设计第 5 节：已设上时再设，不改原来的原因、设上的人与时间）；否则 paused 改为真，set_credential_id 取上下文的操作主体、set_at 为数据库时间、set_reason 为正文的 reason，cleared 三列清空（补的：这一行只表示当前这一轮的设上与解除，历史在 platform_ops_log）。 解除：paused 已为假 409 STATE_CONFLICT（{"reason": "not_paused"}）；不判对账跑没跑完（设计第 5 节解除的前提“恢复后的对账跑完、差异处理完”由管理员判断：人工模式下没有平台对账可跑，服务硬拦会让暂停解不开，只能改库；补的）；否则 paused 改为假，cleared_credential_id、cleared_at（数据库时间）、cleared_reason 照写，set 三列保留。 两种都在同一事务里写一条 platform_ops_log：action 为 write_pause_set 或 write_pause_cleared，object_type 为 tenant、object_id 为 tenant_id（契约没写这两个动作的对象，补的），before 与 after 各为 {"paused"}，reason 为正文的，credential_id、actor_ref、actor_role、request_id 取上下文；与幂等记录同一事务提交。返回这个租户写入暂停的表示（见三），在命令体里、写完之后在同一事务里读出拼好，重放与第一次一字不差。设上与解除都不改配额、发布记录与别的表；停写由 CORE-TASK-121 读 paused 实现，解除之后的写入照 121 的触发条件进行。 二，接口加在 CORE-TASK-109 的 app/api/admin_platform_ops.py：POST /api/v1/admin/write-pause/set 与 POST /api/v1/admin/write-pause/clear，经 CORE-TASK-099 的依赖与 run_admin（operation 分别为 platform_ops.write_pause_set 与 platform_ops.write_pause_clear，角色 stock_admin，上下文的入口与池为空）；正文只有 reason（同契约 2.6 的 reason 惯例：去掉首尾空白后 1 到 500 个字符、不含控制字符，存去空白后的值），多出来的键或值为 null 都 422；成功 200。 三，GET /api/v1/admin/write-pause：只要求登录（CORE-TASK-099 的读依赖）；返回 paused、set_actor_ref、set_at、set_reason、cleared_actor_ref、cleared_at、cleared_reason。两个 actor_ref 是 set_credential_id、cleared_credential_id 对应的管理员账号 ID（按 admin_accounts 的 credential_id 取）；那个主体不是管理员（例如运行手册的 SQL 写的 system 主体）或列为空时为 null；不输出 credential_id；时间用 app/api/catalog.py 的 RFC 3339 微秒 Z。这个租户没有这一行时 paused 为假、其余为 null（补的）。读查询加在 app/services/admin_queries.py。 明确不做：运行手册里设上暂停的 SQL；解除暂停时触发一次全量重写（恢复后的差异由对账与读回设上待核对、解除时按 CORE-TASK-121 的触发 (c) 重写）；前端的按钮与横幅。
+    status: ready
+    depends_on:
+      - CORE-TASK-109
+      - CORE-TASK-125
+      - CORE-TASK-150
+    acceptance_criteria:
+      - 只改 allowed_change_paths；接口测试写在 tests/integration/test_admin_write_pause_api.py，用后台开关为真的生产应用、真实登录，数据用 tests/integration/platform_fixtures.py 建、finally 里 purge_tenant
+      - 设上 200：行上 paused 为真、set 三列如上、cleared 三列为空，一条 write_pause_set（before 的 paused 为假、after 为真，reason 为正文的，操作主体为管理员、actor_ref 为账号 ID、actor_role 为 stock_admin）；已设上时用新提交键再设 409 already_paused，原来的 set 三列不变、不多写日志；同一提交键重放得原响应
+      - 解除：设上之后没有跑完的对账时照样 200（服务不判对账），cleared 三列照写、set 三列保留，一条 write_pause_cleared；未设上时解除 409 not_paused
+      - GET：设上后 set_actor_ref 为管理员账号 ID；测试用 SQL 以租户的 system 主体设上时 set_actor_ref 为 null；响应里没有 credential_id；没有 platform 入口的租户 GET 得 paused 为假、其余为 null，设上 422 INVALID_REQUEST
+      - 没有会话 401、CSRF 不符 403、缺提交键 400、正文多键或 reason 为空白 422，都不改行、不写日志与幂等记录
+      - 后台开关为假的生产应用上这三个路径都是 404
+      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+      - app/services/platform_write_pause.py
+      - app/api/admin_platform_ops.py
+      - app/services/admin_queries.py
+      - tests/integration/test_admin_write_pause_api.py
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-152
+    title: 解除读回待核对：命令与后台接口
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.23 的 3.2（channel_allocations 的 review_hold、review_reason、review_since，platform_ops_log 的 review_hold_cleared 及前后值的键）、3.1 的锁序、8.6 第 2 条与 10 第 3 条的角色表（只接受 stock_admin），docs/PLATFORM_CHANNELS.md 第 4、5 节，docs/ADMIN_FRONTEND.md 第 9 节缺口 G5 的第二项。 一，命令体加在 CORE-TASK-090 的 app/services/allocations.py（正文都已由接口校验并预检过，见二）。 clear_review_hold(execution, body)：正文 channel_id、sku_id、expected_review_since、reason。事务里只 FOR UPDATE 这一行 channel_allocations（契约 3.1 锁序里用不到的层跳过）。没有这一行或 review_hold 为假 409 STATE_CONFLICT（{"reason": "not_on_hold"}）；review_since 不等于 expected_review_since（按 UTC 微秒比）409 STATE_CONFLICT（{"reason": "review_changed", "review_since": 当前值}）（补的：解除之后读回或对账又设上了一次，页面看到的是上一次，不让管理员解除没看过的这一次）；否则 review_hold 改为假、review_reason 与 review_since 清空（CORE-TASK-080 的搭配约束），同一事务写一条 platform_ops_log：action review_hold_cleared，object_type sku、object_id 为 sku_id，before 与 after 为 channel_id、sku_id、review_hold、review_reason 四个键（与 CORE-TASK-122 写 review_hold_set 的形状相同，CORE-TASK-121 的触发 (c) 按它找），reason 为正文的，操作主体列取上下文。不改 quota 与 pending、不写 allocation_changes、不调平台：解除之后由发布作业按 121 的触发 (c) 写一次当前的 Q（设计第 4 节“先核对，再写绝对目标”）。 命令返回这一行的表示：channel_id、sku_id、quota、pending、review_hold、review_reason、review_since、manual_confirmed_quota、manual_confirmed_at（时间用 app/api/catalog.py 的 RFC 3339 微秒 Z，与 CORE-TASK-150 总览里同名键的格式相同），在同一事务里读出拼好，200。 二，接口加在 CORE-TASK-100 的 app/api/admin_allocations.py：POST /api/v1/admin/channel-allocations/clear-review-hold，经 CORE-TASK-099 的依赖与 run_admin（operation 为 allocations.clear_review_hold，角色 stock_admin，上下文的入口与池为空）。正文如上，多出来的键或值为 null 都 422；channel_id 与 sku_id 按 is_admin_id 判形状；expected_review_since 为带时区的 RFC 3339、转成 UTC 微秒，不合格 422；reason 同契约 2.6 的 reason 惯例。调执行器之前用本请求的连接普通读预检（读完结束事务），不合格的都在这里拒绝、什么也不写：入口不存在 404 NOT_FOUND，属于别的租户经 admin_not_found（object_type channel）记 cross_tenant 后同样 404；不是 platform 入口 422 INVALID_REQUEST（inactive 的 platform 入口也可以：只是解除一个标记，补的）；SKU 不存在 404 SKU_NOT_FOUND，属于别的租户经 admin_not_found（object_type sku）同样 404。 明确不做：确认人工配额已生效（契约 3.2 按 manual_confirmed_quota 与 quota 是否相等判“待生效”，平台卖出时 Q 与平台显示量一起减，会误报；先改契约再登记，见登记 PR）；改配额（CORE-TASK-100）；发布与读回（CORE-TASK-121、122）；前端。
+    status: ready
+    depends_on:
+      - CORE-TASK-150
+      - CORE-TASK-090
+    acceptance_criteria:
+      - 只改 allowed_change_paths；接口测试写在 tests/integration/test_admin_channel_allocation_ops_api.py，用后台开关为真的生产应用、真实登录，数据用 tests/integration/platform_fixtures.py 建、finally 里 purge_tenant
+      - 解除待核对：设上 review_hold 之后带库里的 review_since 解除 200，三列清空、quota 与 pending 不变、没有新的 allocation_changes，一条 review_hold_cleared（四个键、object_type sku、actor_role 为 stock_admin、actor_ref 为账号 ID）；之后用模拟适配器跑 CORE-TASK-121 的一轮，这个 SKU 在这个入口写了一次当前的 Q
+      - 没设上时 409 not_on_hold；expected_review_since 与库里不同时 409 review_changed、details 带当前值；两种都不改行、不写日志
+      - 预检：不存在的入口 404、别的租户的入口与别的租户的 SKU 各 404 并各多一条 cross_tenant、backoffice 入口 422、ID 形状不对 422；没有会话 401、CSRF 不符 403、缺提交键 400；都不写日志与幂等记录
+      - 同一提交键重放得原响应；后台开关为假的生产应用上这个路径是 404
+      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+      - app/services/allocations.py
+      - app/api/admin_allocations.py
+      - tests/integration/platform_fixtures.py
+      - tests/integration/test_admin_channel_allocation_ops_api.py
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-153
+    title: 清除已确认平台订单的待处理标记与记已知差异：命令与后台接口
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.23 的 3.2（platform_order_lines 的 known_discrepancy 与说明，platform_ops_log 的 attention_cleared 与 known_discrepancy_marked 及前后值的键）、5.10 第 6 步已确认之后被拒的后台处理（对照卖家后台、必要时用库存命令对回实物并记已知差异，都处理完再清除待处理标记）、8.6 第 2 条（后台的运营操作走后台执行器）、10 第 3 条的角色表（两者都接受 stock_operator 与 stock_admin，断言 stock_admin），docs/PLATFORM_CHANNELS.md 6.2 第 4 条，docs/ADMIN_FRONTEND.md 第 9 节缺口 G5 的后两项。 这两种操作不是平台事件：走 CORE-TASK-099 的 run_admin、写幂等记录，不写收件箱、不经平台事件执行器、不取订单的命名锁（只改一行平台订单与至多一行订单行，行锁已与平台事件执行器的事务串行，补的；区别于 CORE-TASK-108 的三个操作）。 命令体与接口放在一个任务里（同已登记的 109、125：两个小命令、五个文件，分开反而要多一次登记与评审）。 一，新服务模块 app/services/platform_order_ops.py。 clear_attention(execution, platform_order_row_id, body)：正文只有 reason。事务里 FOR UPDATE 这一行平台订单。stage 不是 committed 409 STATE_CONFLICT（{"reason": "not_committed", "stage": 当前值}）（held 单的 attention 由重试、继续处理与关闭解开，CORE-TASK-107；补的）；attention 为空 409 STATE_CONFLICT（{"reason": "no_attention"}）；否则 attention 与 attention_code 一起清空（CORE-TASK-093 的约束），同一事务写一条 platform_ops_log：action attention_cleared，object_type platform_order、object_id 为 platform_order_row_id，before 为 platform_order_row_id、attention、attention_code 三个键的原值，after 同三个键、后两者为 null，reason 为正文的，操作主体列取上下文。不改阶段、件数、配额、pending 与 Core 的账，不确认告警（告警另行确认，CORE-TASK-125）。 mark_known_discrepancy(execution, platform_order_row_id, body)：正文 platform_line_id（1 到 128 个字符、不含控制字符，同 CORE-TASK-106 的 platform_order_id）与 note（同契约 2.6 的 reason 惯例）。事务里先 FOR UPDATE 平台订单行、再 FOR UPDATE 这一行订单行。按先后只报第一个：订单 stage 不是 committed 409 STATE_CONFLICT（{"reason": "not_committed", "stage": 当前值}）（契约 3.2 说的是提交到 Core 之后才发现录错的行；扣数之前录错的用取消或关闭处理，补的）；这个订单没有这一行 404 NOT_FOUND（details 为 {"platform_line_id"}）；这一行已记 409 STATE_CONFLICT（{"reason": "already_marked"}）（只记一次，不改说明、不撤销：契约只有“记”，补的）；否则 known_discrepancy 为真、known_discrepancy_note 为 note（CORE-TASK-093 的搭配约束），同一事务写一条 platform_ops_log：action known_discrepancy_marked，object_type platform_order、object_id 为 platform_order_row_id，before 与 after 为 platform_order_row_id、platform_line_id、known_discrepancy 三个键（假与真），reason 为 note，操作主体列取上下文。不改账、不改 attention（清除标记是另一个操作）；记了已知差异的订单在对账里整单不比（CORE-TASK-123 已实现）。 两个命令都返回这个平台订单在 CORE-TASK-106 详情里的表示（lines 照 106 不含说明文字），在同一事务里读出拼好，200。106 的 read_platform_order（app/services/admin_queries.py）开头要设隔离级别、只能在没有打开的事务时调用，命令体里直接调会出错：把它设完之后的读取部分拆成一个不设隔离级别的函数，read_platform_order 改为先设再调它，两个命令在执行器的事务里调它；两个命令都以 read_committed 为真调 run_admin（同 CORE-TASK-100 的改配额），等到行锁之后读到的各行与各事件才是最新已提交的（补的）。 二，接口加在 CORE-TASK-106 的 app/api/admin_platform_orders.py：POST /api/v1/admin/platform-orders/{platform_order_row_id}/clear-attention 与 POST /api/v1/admin/platform-orders/{platform_order_row_id}/known-discrepancies，经 CORE-TASK-099 的依赖与 run_admin（operation 分别为 platform_orders.clear_attention 与 platform_orders.mark_known_discrepancy，角色 stock_operator 与 stock_admin、断言 stock_admin，上下文的入口与池为空）。正文如上，多出来的键或值为 null 都 422；行 ID 按 is_admin_id 判形状，不合格 422。调执行器之前用本请求的连接普通读预检：不存在 404 PLATFORM_ORDER_NOT_FOUND，属于别的租户经 admin_not_found（object_type platform_order）记 cross_tenant 后同样 404，两种只差 request_id。 明确不做：撤销已知差异、改说明；已知差异的说明文字的读接口；平台运营日志的列表（缺口 G9）；前端。
+    status: ready
+    depends_on:
+      - CORE-TASK-108
+      - CORE-TASK-152
+    acceptance_criteria:
+      - 只改 allowed_change_paths；接口测试写在 tests/integration/test_admin_platform_order_marks_api.py，用后台开关为真的生产应用、真实登录，数据用 tests/integration/platform_fixtures.py 建、finally 里 purge_tenant
+      - 清除标记：经人工登记做出一张已确认、交运被拒而写了 attention 的订单，清除 200：attention 与 attention_code 为空，阶段、各行、流水与配额都不变，一条 attention_cleared（三个键的前后值如上、actor_role 为 stock_admin、actor_ref 为账号 ID）；用新提交键再清 409 no_attention；held 单 409 not_committed 且不改
+      - 记已知差异：已确认订单的一行 200，这一行 known_discrepancy 为真、说明已存，响应的 lines 不含说明文字，一条 known_discrepancy_marked（reason 为说明）；同一行用新提交键再记 409 already_marked；不存在的行 404 NOT_FOUND；unpaid 单 409 not_committed；账面与 attention 都不变
+      - 别的租户的平台订单 404 并多一条 cross_tenant、行 ID 形状不对 422、reason 或 note 为空白 422、没有会话 401、CSRF 不符 403、缺提交键 400，都不改订单、不写日志与幂等记录
+      - 同一提交键重放得原响应、只有一条幂等记录、收件箱没有新行；后台开关为假的生产应用上这两个路径都是 404
+      - app/services/admin_queries.py 只把 read_platform_order 设隔离级别之后的读取部分拆成单独的函数：read_platform_order 的签名、返回与读快照不变，已有的平台订单接口测试一字不改、照常通过；两个命令的响应与随后 GET 同一订单详情的 data 逐键相同
+      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+      - app/services/platform_order_ops.py
+      - app/services/admin_queries.py
+      - app/api/admin_platform_orders.py
+      - tests/integration/platform_fixtures.py
+      - tests/integration/test_admin_platform_order_marks_api.py
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-154
+    title: 确认人工配额已生效：命令与后台接口
+    purpose: >-
+      按契约 docs/CONTRACT_V1.md 0.24 的 3.2（channel_allocations 的 manual_confirmed_quota 与 manual_confirmed_at 代表卖家后台此刻应有的显示量；确认的值不能大于当前 quota；platform_ops_log 的 manual_quota_confirmed 及前后值的键；确认只记这两列、不改 quota）、8.6 第 2 条与 10 第 3 条的角色表（只接受 stock_admin），docs/PLATFORM_CHANNELS.md 6.2 第 1、3 条，docs/ADMIN_FRONTEND.md 第 9 节缺口 G5 的第三项。随平台新订单减少与切回人工时清空不在本任务（CORE-TASK-086、107、120）。 一，命令体 confirm_manual_quota(execution, body) 加在 CORE-TASK-090 的 app/services/allocations.py：正文 channel_id、sku_id、manual_confirmed_quota（0 到 1000000 的整数，bool 不算），已由接口校验并预检。事务里先 FOR SHARE 这个入口的 platform_connections 行（与 CORE-TASK-120 切换模式串行），再 FOR UPDATE 这一行 channel_allocations（契约 3.1 锁序里用不到的层跳过）。按先后只报第一个：没有连接行或 mode 不是 manual 409 STATE_CONFLICT（{"reason": "not_manual"}）（只有人工模式要确认，补的）；没有这一行 channel_allocations 409 STATE_CONFLICT（{"reason": "no_allocation"}）（补的）；manual_confirmed_quota 大于当前 quota 409 STATE_CONFLICT（{"reason": "exceeds_quota", "quota": 当前值}）（契约 3.2）；否则写 manual_confirmed_quota 与 manual_confirmed_at（数据库时间），与原值相同也照写、刷新时间（补的：重新核对过就是一次新的确认），同一事务写一条 platform_ops_log：action manual_quota_confirmed，object_type sku、object_id 为 sku_id，before 与 after 为 channel_id、sku_id、manual_confirmed_quota 三个键（before 里原值可为 null），reason 为空，操作主体列取上下文。不改 quota、pending、review_hold，不写 allocation_changes，不调平台。返回这一行的表示：channel_id、sku_id、quota、pending、review_hold、review_reason、review_since、manual_confirmed_quota、manual_confirmed_at（时间用 app/api/catalog.py 的 RFC 3339 微秒 Z，同 CORE-TASK-152），在同一事务里读出拼好，200。 二，接口加在 app/api/admin_allocations.py：POST /api/v1/admin/channel-allocations/confirm-manual-quota，经 CORE-TASK-099 的依赖与 run_admin（operation allocations.confirm_manual_quota，角色 stock_admin，上下文的入口与池为空）。正文如上，多出来的键或值为 null 都 422；channel_id 与 sku_id 按 is_admin_id 判形状。调执行器之前的预检同 CORE-TASK-152（入口不存在 404 NOT_FOUND，别的租户经 admin_not_found 记 cross_tenant 后同样 404；不是 platform 入口 422；SKU 不存在 404 SKU_NOT_FOUND，别的租户同样经 admin_not_found）。 明确不做：随平台新订单减少（CORE-TASK-086、107）；切回人工时清空（CORE-TASK-120）；前端。
+    status: ready
+    depends_on:
+      - CORE-TASK-153
+      - CORE-TASK-120
+    acceptance_criteria:
+      - 只改 allowed_change_paths；接口测试写在 tests/integration/test_admin_manual_quota_api.py，用后台开关为真的生产应用、真实登录，数据用 tests/integration/platform_fixtures.py 建、finally 里 purge_tenant
+      - manual 入口确认等于 quota 的值 200，两列照写、quota 与 pending 不变、没有 allocation_changes，一条 manual_quota_confirmed（三个键、object_type sku、actor_role 为 stock_admin、actor_ref 为账号 ID）；确认小于 quota 的值同样 200
+      - 用新提交键再确认同值时 manual_confirmed_at 更新、多一条日志；大于 quota 409 exceeds_quota、details 带当前 quota；auto 入口 409 not_manual；没有配额行 409 no_allocation；被拒的都不改行、不写日志
+      - 预检：不存在的入口 404、别的租户的入口与别的租户的 SKU 各 404 并各多一条 cross_tenant、backoffice 入口 422、ID 形状不对 422、数量为负或为 true 422；没有会话 401、CSRF 不符 403、缺提交键 400；都不写日志与幂等记录
+      - 同一提交键重放得原响应；后台开关为假的生产应用上这个路径是 404
+      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+      - app/services/allocations.py
+      - app/api/admin_allocations.py
+      - tests/integration/platform_fixtures.py
+      - tests/integration/test_admin_manual_quota_api.py
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-162
+    title: 后台加从平台读规格列表的接口，每个规格带上它在这个入口挂着的平台商品
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 第 9 节 G7、契约 docs/CONTRACT_V1.md 的 8.6 第 2 条平台商品页（从平台拉规格列表逐行确认）与 docs/PLATFORM_CHANNELS.md 第 9、10 节（适配器的读规格列表动作、只在事务外调用、出站脱敏）；CORE-TASK-102 写明这一项留给第 4 组，第 4 组没有登记。本任务只读，不改任何数据。 一，GET /api/v1/admin/connections/{channel_id}/models，加在 CORE-TASK-116 建的 app/api/admin_connections.py（已在 app/main.py 按开关挂上，本任务不改 main）。只要求登录（CORE-TASK-099 的读依赖）；不收查询参数，带了 422。下面各项按先后只报第一个，都在调平台之前判、什么也不写：channel_id 格式按 is_admin_id，不合格 422；入口不存在 404 NOT_FOUND，属于别的租户经 admin_not_found 记 cross_tenant 后同样 404；不是 platform 入口 422 INVALID_REQUEST（这四项同 CORE-TASK-116 断开接口的预检，inactive 的 platform 入口也可以读）；连接的 status 不是 active 时 409 STATE_CONFLICT（details 为 {"reason": "connection_not_active", "status"}，status 为连接当前的值；入口没有连接行时按 not_connected）；capabilities 过不了 normalize_capabilities 或其中 read_models 不是 available 时 409 STATE_CONFLICT（{"reason": "capability_unavailable"}）；主密钥未配置 503 UNAVAILABLE（{"reason": "token_key_missing"}）；没有这个平台的适配器 503 UNAVAILABLE（{"reason": "adapter_missing"}）；access 密文为空或令牌解不开 409 STATE_CONFLICT（{"reason": "token_unreadable"}）。读连接行（status、capabilities、access 密文、platform、platform_shop_id）的查询加在 app/services/admin_queries.py。 二，调平台：服务函数加在 app/services/platform_connections.py，收适配器、主密钥、tenant_id、channel_id、platform_shop_id 与 access 密文，用 CORE-TASK-111 的 decrypt_token（kind 为 access）解出令牌，再调 adapter.list_models(ShopAuth(platform_shop_id, 令牌))，返回 PlatformModel 列表；它不碰数据库，解不开与平台的异常原样往外抛，由接口转成响应。调平台之前先结束读事务（照本模块读接口读完回滚的写法），调平台时本请求的连接上没有打开的事务（设计第 10 节）。平台的异常：AuthRevoked 与 AuthFailed 得 409 STATE_CONFLICT（{"reason": "platform_auth_failed"}）；RateLimited 得 503 UNAVAILABLE（{"reason": "platform_rate_limited", "retry_after_seconds"}）；Unknown 得 503 UNAVAILABLE（{"reason": "platform_unknown"}）；Rejected 与其余 PlatformError 得 503 UNAVAILABLE（{"reason": "platform_rejected", "platform_code"}，platform_code 为平台错误码、没有为 null）。进程日志只经 CORE-TASK-112 的 describe_error 记一行。本接口不改连接状态、不写 platform_ops_log、不记告警（补的：读接口不写；授权失效由刷新令牌与补拉作业发现并改状态，CORE-TASK-115、118）。 三，成功 200，data 为 channel_id、platform 与 items，不分页（V1 的 SKU 少于 100 个，适配器一次给全）。拿到平台的列表之后，再用本请求的连接普通读这个入口的全部平台商品（不论 active 与否，查询加在 app/services/admin_queries.py），按 platform_item_id 与 platform_model_id 这一对对上（sku_listings 上这一对在一个入口里唯一）。items 按 platform_item_id、再按 platform_model_id 升序（按字符的码点比）；平台给的同一对 ID 重复时只留第一条；每项为 platform_item_id、platform_model_id、name 与 listing；两个 ID 与 name 都照适配器给的原样、不改写（没有规格的商品规格 ID 给什么由适配器的协议定，不在本任务；库里存的是减号，契约 2.9）；listing 为这个入口上同一对 ID 的平台商品，表示同 CORE-TASK-084（解除过的 status 为 inactive），没有为 null。页面据此逐行确认：没挂的行带着这两个 ID 去挂上。 明确不做：前端；把平台的规格存进库；列出 Core 里有而平台上没有的平台商品；真实适配器；改连接状态与告警。
+    status: ready
+    depends_on:
+    - CORE-TASK-116
+    - CORE-TASK-155
+    - CORE-TASK-102
+    acceptance_criteria:
+    - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_connection_models_api.py，用后台开关为真的生产应用、真实登录与模拟适配器，数据用 platform_fixtures 建（连接为 active、令牌用主密钥加密）、finally 里 purge_tenant
+    - 成功一条，模拟平台上三个规格：一个挂着、一个解除过、一个没挂，items 按两个 ID 升序，listing 依次为 active 的表示、inactive 的表示与 null；别的入口上同一对 ID 的平台商品不算；测试里包一层适配器记下收到的 ShopAuth，店铺 ID 是这个入口的、令牌是解回的原文；带查询参数 422
+    - 调平台之前的拒绝各一条，状态码、错误码与 details 如 purpose 所写，且适配器都没有被调用：未登录 401、channel_id 格式不对、入口不存在、别的租户（多一条 cross_tenant）、backoffice 入口、连接为 not_connected 与 auth_failed、入口没有连接行、capabilities 不合格、read_models 不是 available、主密钥未配置、没有适配器、access 密文为空与被改过
+    - 平台的五种失败各一条（AuthRevoked、AuthFailed、RateLimited、Unknown、Rejected），状态码与 details 如 purpose 所写；每种之后连接行、platform_ops_log 与 platform_alerts 都没有变化；响应体与 caplog 收到的日志里都没有访问令牌
+    - 后台开关为假的生产应用上这个路径是 404
+    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+    - app/api/admin_connections.py
+    - app/services/platform_connections.py
+    - app/services/admin_queries.py
+    - tests/integration/test_admin_connection_models_api.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-163
+    title: 后台加平台运营日志的列表接口，按主键倒序，可按操作类型筛
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 第 9 节 G9（Kelvin 2026-12-07 定做）与契约 docs/CONTRACT_V1.md 的 3.2 platform_ops_log：后台的运营操作与作业对连接状态的改动都记在这张只追加的表里，现在只能进库查。在 CORE-TASK-109 的 app/api/admin_platform_ops.py 上补 GET /api/v1/admin/platform-ops-log?action=&after=&limit=（模块已在 app/main.py 按开关挂上，本任务不改 main），读查询加在 app/services/admin_queries.py。只读、只要求登录，只列管理员租户的行；按主键 id 倒序（最新在前），分页、游标与 limit 照 CORE-TASK-100 定的后台列表规则，游标为 id 的十进制文本、after 的判法同配额变更记录（app/domain/catalog.py 的 parse_cursor），并把这一条补进后台列表规则的排序键清单；action 可选，取 app/models/platform_ops.py 的 OPS_ACTIONS 之一，不合格 422（补的：十六种操作记在一处，页面要能只看一种）；各参数最多出现一次、别的查询参数 422（照本模块 _parameters 的写法）。每项为 id（整数）、action、object_type、object_id、before、after（JSON 原样输出，为空输出 null）、reason、actor_ref、actor_role、request_id、created_at（app/api/catalog.py 的 RFC 3339 微秒 Z 格式）；不输出 tenant_id 与 credential_id（同配额变更记录）；object_id 原样输出，写入暂停两种动作的 object_id 是本租户自己的租户 ID（CORE-TASK-151），照样输出。前后值照契约 3.2 只有各动作白名单里的键，不含令牌、平台应用凭据与顾客资料，所以原样输出。响应为 items 与 next_cursor。 明确不做：前端；按对象或时间筛；改任何写这张表的命令。
+    status: ready
+    depends_on:
+    - CORE-TASK-109
+    acceptance_criteria:
+    - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_ops_log_api.py，用后台开关为真的生产应用、真实登录，数据用 platform_fixtures 建、finally 里 purge_tenant；日志行有一条经已有的记人工核对接口写出，其余直接插入
+    - 按 id 倒序；limit 为 2 时翻页正确，恰好 limit 条时 next_cursor 为 null；每项的键恰好如 purpose 所写，没有 tenant_id 与 credential_id；before 与 after 为空的行输出 null；作业写的行（actor_ref、actor_role、request_id 为空）照常列出
+    - 带 action 时只给这一种；action 不在十六种里、after 不合格、limit 不合格、未知参数、同一参数给两次各 422
+    - 只列管理员租户的行，别的租户的行不出现；未登录 401；后台开关为假的生产应用上该路径是 404
+    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+    - app/api/admin_platform_ops.py
+    - app/services/admin_queries.py
+    - tests/integration/test_admin_ops_log_api.py
+    allowed_commands:
+    - tests.unit
+    - lint.check
+    - format.check
+    creates_branch: true
+    creates_pull_request: true
   - id: CORE-TASK-128
     title: Core 在后台路径下托管前端构建产物，后台页面响应加完整的内容安全策略
     purpose: >-
@@ -5467,167 +5773,6 @@ tasks:
       - format.check
     creates_branch: true
     creates_pull_request: true
-  - id: CORE-TASK-149
-    title: 库存总览加读取时的数据库时间，并可按一组 SKU 只读这几行
-    purpose: >-
-      按契约 docs/CONTRACT_V1.md 0.23 的 3.1（配额页面标出这些数的读取时间，即数据库时间）与 6.8 余额的 sku_ids 规则，docs/ADMIN_FRONTEND.md 第 9 节缺口 G2、G3（库存总览与 SKU 详情的配额表单，冲突后只重读这一个 SKU）。在 CORE-TASK-100 的 GET /api/v1/admin/pools/{pool_id}/stock-overview 上补，接口在 app/api/admin_allocations.py、查询在 app/services/admin_queries.py；检查顺序、本租户判定（backoffice_entry 与 admin_not_found）、分页规则与每项的表示都不变。 一，as_of：响应的 data 在 items 与 next_cursor 之外加 as_of，是读这一页的只读快照事务里读到的数据库时间（取法同 app/services/reservations.py 的 database_now，在这个事务里读表之前先读它，所以页面上的数不会比它旧），格式用 app/api/catalog.py 的 RFC 3339 微秒 Z 格式化函数。每次响应都带，带不带 sku_ids 都一样。 二，可选查询参数 sku_ids：逗号分隔的 1 到 100 个 sku_id，用 app/domain/stock.py 现有的 parse_sku_ids 判（空串、空项、重复、超过 100 个都 422 INVALID_REQUEST），每一项再按 CORE-TASK-100 的 is_admin_id 判 ID 形状，不合格 422。带 sku_ids 时不分页（补的：100 个正好是一页的上限，一次读完，与 6.8 余额一致）：同时带 after 或 limit 422 INVALID_REQUEST，next_cursor 恒为 null。只返回所列 SKU 中在这个池有余额行的，按 sku_id 升序，每项与不带 sku_ids 时同一 SKU 那一项完全相同；没有余额行的、不存在的、属于别的租户的 SKU 不出现，也不报错、不记安全事件（同契约 6.8 余额与 2.6 第 6 条的 ids：查询本来就限在本租户的池里）。参数的判定在 pool_id 的形状判定之后、查库之前；pool_id 的本租户判定照旧先于读数。 明确不做：平台读数与最近发布结果（CORE-TASK-150）；其余后台接口；前端。
-    status: ready
-    depends_on:
-      - CORE-TASK-100
-    acceptance_criteria:
-      - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_stock_overview_api.py，用后台开关为真的生产应用、真实登录，数据用 tests/integration/platform_fixtures.py 建、finally 里 purge_tenant
-      - as_of：每一页（分页的第一页与第二页、带 sku_ids 的一次）都有 as_of，是 RFC 3339 微秒 Z 文本，不早于请求之前、不晚于请求之后在测试连接上读到的数据库时间
-      - sku_ids：池里三个有余额行的 SKU，参数列其中两个、再加一个没有余额行的本租户 SKU、一个别的租户的 SKU 与一个不存在而形状合格的 ID，只返回那两个，按 sku_id 升序，各项与不带 sku_ids 时同一 SKU 的那一项相同，next_cursor 为 null，没有新的安全事件
-      - sku_ids 为空串、有空项、有重复、有 101 个、某项不合 ID 形状、与 after 或 limit 同时带，各 422；别的租户的池带 sku_ids 照旧 404 POOL_NOT_FOUND 并多一条 cross_tenant
-      - tests/integration/test_admin_allocations_api.py 只改 test_the_stock_overview_lists_every_sku_with_a_balance 里对整个 data 的相等断言，让它们容得下多出来的 as_of（items 与 next_cursor 的期望值不变、照旧逐项断言），别的一字不改、照常通过
-      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-      - app/api/admin_allocations.py
-      - app/services/admin_queries.py
-      - tests/integration/test_admin_allocations_api.py
-      - tests/integration/test_admin_stock_overview_api.py
-    allowed_commands:
-      - tests.unit
-      - lint.check
-      - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-150
-    title: 库存总览每个平台入口加最近一次读回的读数与最近一次发布的结果
-    purpose: >-
-      按契约 docs/CONTRACT_V1.md 0.23 的 8.6 第 2 条库存总览页（平台读数与最近发布结果、异常标记）与 3.2 的 platform_publishes、channel_allocations 的 review_hold 三列，docs/PLATFORM_CHANNELS.md 第 4 节，docs/ADMIN_FRONTEND.md 第 9 节缺口 G1。在 CORE-TASK-149 之后的库存总览上补（接口在 app/api/admin_allocations.py、查询在 app/services/admin_queries.py），只加字段，不改参数、检查顺序与分页。 数据从哪来（写死）：发布与读回的结果都只在 CORE-TASK-110 建的 platform_publishes 里（CORE-TASK-121 写 kind 为 publish 的行，CORE-TASK-122 写 kind 为 readback 的行），不在别处。channels 的每一项先定这个 SKU 在这个入口上当前 active 的平台商品（sku_listings，同一入口同一 SKU 至多一条，契约 2.9），只取 tenant_id、channel_id、sku_id 与 listing_id 都等于它的行（补的：改挂与解除之后，旧平台商品的结果说的不是现在平台上显示的那个规格）；没有 active 平台商品时下面两项都为 null。按 created_at 倒序、再按 publish_id 倒序取第一条。 一，last_publish：kind 为 publish 的最新一条（不论结果）；没有为 null；否则为 target_quantity、platform_quantity（可为 null）、result（confirmed、failed、unknown、unsupported、platform_controlled）、error_code（可为 null）与 published_at（这一行的 created_at；照 CORE-TASK-121，它是写之前读 Q 时的数据库时间，不是平台应答的时间）。 二，last_read：kind 为 readback、result 为 matched 或 mismatched 的最新一条（failed 的读回没有读数，跳过，补的）；没有为 null；否则为 platform_quantity（平台读数）、target_quantity（比对用的 Q）、result 与 read_at（这一行的 created_at）。 三，同时补上 review_reason 与 review_since（channel_allocations 的同名列，没有配额行或没有设上为 null；补的：解除读回待核对时页面要显示原因与时间，并把 review_since 原样交回，见 CORE-TASK-152）。 四，读法：仍在 CORE-TASK-100 的那一个只读快照里读完；一页的 SKU 与全部 platform 入口用固定条数的查询取（例如一条查 active 平台商品、每种 kind 一条用窗口函数各取最新），走 CORE-TASK-110 建的索引 (tenant_id, channel_id, sku_id, created_at, publish_id)，不按 SKU 逐条查（补的）。时间格式用 app/api/catalog.py 的 RFC 3339 微秒 Z。 明确不做：写平台、读平台与设上待核对（CORE-TASK-121、122）；平台读数的历史列表；前端。
-    status: ready
-    depends_on:
-      - CORE-TASK-149
-      - CORE-TASK-122
-    acceptance_criteria:
-      - 只改 allowed_change_paths；测试加在 tests/integration/test_admin_stock_overview_api.py，platform_publishes 的行在测试里直接插入（created_at 由测试给定），用后台开关为真的生产应用、真实登录，finally 里 purge_tenant
-      - SKU 在入口上没有 active 平台商品、或有平台商品而没有任何记录时 last_publish 与 last_read 都为 null；有多条时取 created_at 最新的，created_at 相同时取 publish_id 较大的
-      - last_publish 取最新一条 publish 不论结果，failed 的带 error_code、platform_quantity 为 null；last_read 在最新一条读回为 failed 时仍是它之前那条 matched 或 mismatched 的读数
-      - 改挂：这个 SKU 解除原平台商品后两项为 null，再挂上另一条平台商品后只取新平台商品的记录；原平台商品改挂给别的 SKU 后，它的旧记录不出现在新 SKU 那一行
-      - review_reason 与 review_since：设上待核对的入口与库里一致，没设上的与没有配额行的为 null
-      - 带 sku_ids 读与分页读同一 SKU 的那一项完全相同；后台开关为假的生产应用上这个路径照旧 404
-      - tests/integration/test_admin_allocations_api.py 只在库存总览测试的期望值里给 channels 每一项加 last_publish、last_read、review_reason、review_since 四个键（channel_entry 与用到它的地方），别的一字不改、照常通过
-      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-      - app/api/admin_allocations.py
-      - app/services/admin_queries.py
-      - tests/integration/test_admin_allocations_api.py
-      - tests/integration/test_admin_stock_overview_api.py
-    allowed_commands:
-      - tests.unit
-      - lint.check
-      - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-151
-    title: 自动写平台暂停的设上、解除与读当前状态：命令与后台接口
-    purpose: >-
-      按契约 docs/CONTRACT_V1.md 0.23 的 3.2（platform_write_pause，platform_ops_log 的 write_pause_set 与 write_pause_cleared 及前后值的键）、8.6 第 2 条（后台的运营操作都走后台执行器、写 platform_ops_log）、10 第 3 条的角色表（设上与解除自动写平台暂停只接受 stock_admin）与 12.1 第 3、6 条，docs/PLATFORM_CHANNELS.md 第 5 节，docs/ADMIN_FRONTEND.md 第 9 节缺口 G5 的第一项（连同读当前状态的接口）。 一，新服务模块 app/services/platform_write_pause.py，两个命令体 set_write_pause(execution, body) 与 clear_write_pause(execution, body)（正文只有 reason，已由接口校验）。都在事务里先 FOR UPDATE 这个租户的 platform_write_pause 行（与 CORE-TASK-125 的请求对账锁同一行）；没有这一行即这个租户没有 platform 入口，422 INVALID_REQUEST（同 CORE-TASK-125）。 设上：paused 已为真 409 STATE_CONFLICT，details 为 {"reason": "already_paused"}，什么也不改（设计第 5 节：已设上时再设，不改原来的原因、设上的人与时间）；否则 paused 改为真，set_credential_id 取上下文的操作主体、set_at 为数据库时间、set_reason 为正文的 reason，cleared 三列清空（补的：这一行只表示当前这一轮的设上与解除，历史在 platform_ops_log）。 解除：paused 已为假 409 STATE_CONFLICT（{"reason": "not_paused"}）；不判对账跑没跑完（设计第 5 节解除的前提“恢复后的对账跑完、差异处理完”由管理员判断：人工模式下没有平台对账可跑，服务硬拦会让暂停解不开，只能改库；补的）；否则 paused 改为假，cleared_credential_id、cleared_at（数据库时间）、cleared_reason 照写，set 三列保留。 两种都在同一事务里写一条 platform_ops_log：action 为 write_pause_set 或 write_pause_cleared，object_type 为 tenant、object_id 为 tenant_id（契约没写这两个动作的对象，补的），before 与 after 各为 {"paused"}，reason 为正文的，credential_id、actor_ref、actor_role、request_id 取上下文；与幂等记录同一事务提交。返回这个租户写入暂停的表示（见三），在命令体里、写完之后在同一事务里读出拼好，重放与第一次一字不差。设上与解除都不改配额、发布记录与别的表；停写由 CORE-TASK-121 读 paused 实现，解除之后的写入照 121 的触发条件进行。 二，接口加在 CORE-TASK-109 的 app/api/admin_platform_ops.py：POST /api/v1/admin/write-pause/set 与 POST /api/v1/admin/write-pause/clear，经 CORE-TASK-099 的依赖与 run_admin（operation 分别为 platform_ops.write_pause_set 与 platform_ops.write_pause_clear，角色 stock_admin，上下文的入口与池为空）；正文只有 reason（同契约 2.6 的 reason 惯例：去掉首尾空白后 1 到 500 个字符、不含控制字符，存去空白后的值），多出来的键或值为 null 都 422；成功 200。 三，GET /api/v1/admin/write-pause：只要求登录（CORE-TASK-099 的读依赖）；返回 paused、set_actor_ref、set_at、set_reason、cleared_actor_ref、cleared_at、cleared_reason。两个 actor_ref 是 set_credential_id、cleared_credential_id 对应的管理员账号 ID（按 admin_accounts 的 credential_id 取）；那个主体不是管理员（例如运行手册的 SQL 写的 system 主体）或列为空时为 null；不输出 credential_id；时间用 app/api/catalog.py 的 RFC 3339 微秒 Z。这个租户没有这一行时 paused 为假、其余为 null（补的）。读查询加在 app/services/admin_queries.py。 明确不做：运行手册里设上暂停的 SQL；解除暂停时触发一次全量重写（恢复后的差异由对账与读回设上待核对、解除时按 CORE-TASK-121 的触发 (c) 重写）；前端的按钮与横幅。
-    status: ready
-    depends_on:
-      - CORE-TASK-109
-      - CORE-TASK-125
-      - CORE-TASK-150
-    acceptance_criteria:
-      - 只改 allowed_change_paths；接口测试写在 tests/integration/test_admin_write_pause_api.py，用后台开关为真的生产应用、真实登录，数据用 tests/integration/platform_fixtures.py 建、finally 里 purge_tenant
-      - 设上 200：行上 paused 为真、set 三列如上、cleared 三列为空，一条 write_pause_set（before 的 paused 为假、after 为真，reason 为正文的，操作主体为管理员、actor_ref 为账号 ID、actor_role 为 stock_admin）；已设上时用新提交键再设 409 already_paused，原来的 set 三列不变、不多写日志；同一提交键重放得原响应
-      - 解除：设上之后没有跑完的对账时照样 200（服务不判对账），cleared 三列照写、set 三列保留，一条 write_pause_cleared；未设上时解除 409 not_paused
-      - GET：设上后 set_actor_ref 为管理员账号 ID；测试用 SQL 以租户的 system 主体设上时 set_actor_ref 为 null；响应里没有 credential_id；没有 platform 入口的租户 GET 得 paused 为假、其余为 null，设上 422 INVALID_REQUEST
-      - 没有会话 401、CSRF 不符 403、缺提交键 400、正文多键或 reason 为空白 422，都不改行、不写日志与幂等记录
-      - 后台开关为假的生产应用上这三个路径都是 404
-      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-      - app/services/platform_write_pause.py
-      - app/api/admin_platform_ops.py
-      - app/services/admin_queries.py
-      - tests/integration/test_admin_write_pause_api.py
-    allowed_commands:
-      - tests.unit
-      - lint.check
-      - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-152
-    title: 解除读回待核对：命令与后台接口
-    purpose: >-
-      按契约 docs/CONTRACT_V1.md 0.23 的 3.2（channel_allocations 的 review_hold、review_reason、review_since，platform_ops_log 的 review_hold_cleared 及前后值的键）、3.1 的锁序、8.6 第 2 条与 10 第 3 条的角色表（只接受 stock_admin），docs/PLATFORM_CHANNELS.md 第 4、5 节，docs/ADMIN_FRONTEND.md 第 9 节缺口 G5 的第二项。 一，命令体加在 CORE-TASK-090 的 app/services/allocations.py（正文都已由接口校验并预检过，见二）。 clear_review_hold(execution, body)：正文 channel_id、sku_id、expected_review_since、reason。事务里只 FOR UPDATE 这一行 channel_allocations（契约 3.1 锁序里用不到的层跳过）。没有这一行或 review_hold 为假 409 STATE_CONFLICT（{"reason": "not_on_hold"}）；review_since 不等于 expected_review_since（按 UTC 微秒比）409 STATE_CONFLICT（{"reason": "review_changed", "review_since": 当前值}）（补的：解除之后读回或对账又设上了一次，页面看到的是上一次，不让管理员解除没看过的这一次）；否则 review_hold 改为假、review_reason 与 review_since 清空（CORE-TASK-080 的搭配约束），同一事务写一条 platform_ops_log：action review_hold_cleared，object_type sku、object_id 为 sku_id，before 与 after 为 channel_id、sku_id、review_hold、review_reason 四个键（与 CORE-TASK-122 写 review_hold_set 的形状相同，CORE-TASK-121 的触发 (c) 按它找），reason 为正文的，操作主体列取上下文。不改 quota 与 pending、不写 allocation_changes、不调平台：解除之后由发布作业按 121 的触发 (c) 写一次当前的 Q（设计第 4 节“先核对，再写绝对目标”）。 命令返回这一行的表示：channel_id、sku_id、quota、pending、review_hold、review_reason、review_since、manual_confirmed_quota、manual_confirmed_at（时间用 app/api/catalog.py 的 RFC 3339 微秒 Z，与 CORE-TASK-150 总览里同名键的格式相同），在同一事务里读出拼好，200。 二，接口加在 CORE-TASK-100 的 app/api/admin_allocations.py：POST /api/v1/admin/channel-allocations/clear-review-hold，经 CORE-TASK-099 的依赖与 run_admin（operation 为 allocations.clear_review_hold，角色 stock_admin，上下文的入口与池为空）。正文如上，多出来的键或值为 null 都 422；channel_id 与 sku_id 按 is_admin_id 判形状；expected_review_since 为带时区的 RFC 3339、转成 UTC 微秒，不合格 422；reason 同契约 2.6 的 reason 惯例。调执行器之前用本请求的连接普通读预检（读完结束事务），不合格的都在这里拒绝、什么也不写：入口不存在 404 NOT_FOUND，属于别的租户经 admin_not_found（object_type channel）记 cross_tenant 后同样 404；不是 platform 入口 422 INVALID_REQUEST（inactive 的 platform 入口也可以：只是解除一个标记，补的）；SKU 不存在 404 SKU_NOT_FOUND，属于别的租户经 admin_not_found（object_type sku）同样 404。 明确不做：确认人工配额已生效（契约 3.2 按 manual_confirmed_quota 与 quota 是否相等判“待生效”，平台卖出时 Q 与平台显示量一起减，会误报；先改契约再登记，见登记 PR）；改配额（CORE-TASK-100）；发布与读回（CORE-TASK-121、122）；前端。
-    status: ready
-    depends_on:
-      - CORE-TASK-150
-      - CORE-TASK-090
-    acceptance_criteria:
-      - 只改 allowed_change_paths；接口测试写在 tests/integration/test_admin_channel_allocation_ops_api.py，用后台开关为真的生产应用、真实登录，数据用 tests/integration/platform_fixtures.py 建、finally 里 purge_tenant
-      - 解除待核对：设上 review_hold 之后带库里的 review_since 解除 200，三列清空、quota 与 pending 不变、没有新的 allocation_changes，一条 review_hold_cleared（四个键、object_type sku、actor_role 为 stock_admin、actor_ref 为账号 ID）；之后用模拟适配器跑 CORE-TASK-121 的一轮，这个 SKU 在这个入口写了一次当前的 Q
-      - 没设上时 409 not_on_hold；expected_review_since 与库里不同时 409 review_changed、details 带当前值；两种都不改行、不写日志
-      - 预检：不存在的入口 404、别的租户的入口与别的租户的 SKU 各 404 并各多一条 cross_tenant、backoffice 入口 422、ID 形状不对 422；没有会话 401、CSRF 不符 403、缺提交键 400；都不写日志与幂等记录
-      - 同一提交键重放得原响应；后台开关为假的生产应用上这个路径是 404
-      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-      - app/services/allocations.py
-      - app/api/admin_allocations.py
-      - tests/integration/platform_fixtures.py
-      - tests/integration/test_admin_channel_allocation_ops_api.py
-    allowed_commands:
-      - tests.unit
-      - lint.check
-      - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-153
-    title: 清除已确认平台订单的待处理标记与记已知差异：命令与后台接口
-    purpose: >-
-      按契约 docs/CONTRACT_V1.md 0.23 的 3.2（platform_order_lines 的 known_discrepancy 与说明，platform_ops_log 的 attention_cleared 与 known_discrepancy_marked 及前后值的键）、5.10 第 6 步已确认之后被拒的后台处理（对照卖家后台、必要时用库存命令对回实物并记已知差异，都处理完再清除待处理标记）、8.6 第 2 条（后台的运营操作走后台执行器）、10 第 3 条的角色表（两者都接受 stock_operator 与 stock_admin，断言 stock_admin），docs/PLATFORM_CHANNELS.md 6.2 第 4 条，docs/ADMIN_FRONTEND.md 第 9 节缺口 G5 的后两项。 这两种操作不是平台事件：走 CORE-TASK-099 的 run_admin、写幂等记录，不写收件箱、不经平台事件执行器、不取订单的命名锁（只改一行平台订单与至多一行订单行，行锁已与平台事件执行器的事务串行，补的；区别于 CORE-TASK-108 的三个操作）。 命令体与接口放在一个任务里（同已登记的 109、125：两个小命令、五个文件，分开反而要多一次登记与评审）。 一，新服务模块 app/services/platform_order_ops.py。 clear_attention(execution, platform_order_row_id, body)：正文只有 reason。事务里 FOR UPDATE 这一行平台订单。stage 不是 committed 409 STATE_CONFLICT（{"reason": "not_committed", "stage": 当前值}）（held 单的 attention 由重试、继续处理与关闭解开，CORE-TASK-107；补的）；attention 为空 409 STATE_CONFLICT（{"reason": "no_attention"}）；否则 attention 与 attention_code 一起清空（CORE-TASK-093 的约束），同一事务写一条 platform_ops_log：action attention_cleared，object_type platform_order、object_id 为 platform_order_row_id，before 为 platform_order_row_id、attention、attention_code 三个键的原值，after 同三个键、后两者为 null，reason 为正文的，操作主体列取上下文。不改阶段、件数、配额、pending 与 Core 的账，不确认告警（告警另行确认，CORE-TASK-125）。 mark_known_discrepancy(execution, platform_order_row_id, body)：正文 platform_line_id（1 到 128 个字符、不含控制字符，同 CORE-TASK-106 的 platform_order_id）与 note（同契约 2.6 的 reason 惯例）。事务里先 FOR UPDATE 平台订单行、再 FOR UPDATE 这一行订单行。按先后只报第一个：订单 stage 不是 committed 409 STATE_CONFLICT（{"reason": "not_committed", "stage": 当前值}）（契约 3.2 说的是提交到 Core 之后才发现录错的行；扣数之前录错的用取消或关闭处理，补的）；这个订单没有这一行 404 NOT_FOUND（details 为 {"platform_line_id"}）；这一行已记 409 STATE_CONFLICT（{"reason": "already_marked"}）（只记一次，不改说明、不撤销：契约只有“记”，补的）；否则 known_discrepancy 为真、known_discrepancy_note 为 note（CORE-TASK-093 的搭配约束），同一事务写一条 platform_ops_log：action known_discrepancy_marked，object_type platform_order、object_id 为 platform_order_row_id，before 与 after 为 platform_order_row_id、platform_line_id、known_discrepancy 三个键（假与真），reason 为 note，操作主体列取上下文。不改账、不改 attention（清除标记是另一个操作）；记了已知差异的订单在对账里整单不比（CORE-TASK-123 已实现）。 两个命令都返回这个平台订单在 CORE-TASK-106 详情里的表示（lines 照 106 不含说明文字），在同一事务里读出拼好，200。106 的 read_platform_order（app/services/admin_queries.py）开头要设隔离级别、只能在没有打开的事务时调用，命令体里直接调会出错：把它设完之后的读取部分拆成一个不设隔离级别的函数，read_platform_order 改为先设再调它，两个命令在执行器的事务里调它；两个命令都以 read_committed 为真调 run_admin（同 CORE-TASK-100 的改配额），等到行锁之后读到的各行与各事件才是最新已提交的（补的）。 二，接口加在 CORE-TASK-106 的 app/api/admin_platform_orders.py：POST /api/v1/admin/platform-orders/{platform_order_row_id}/clear-attention 与 POST /api/v1/admin/platform-orders/{platform_order_row_id}/known-discrepancies，经 CORE-TASK-099 的依赖与 run_admin（operation 分别为 platform_orders.clear_attention 与 platform_orders.mark_known_discrepancy，角色 stock_operator 与 stock_admin、断言 stock_admin，上下文的入口与池为空）。正文如上，多出来的键或值为 null 都 422；行 ID 按 is_admin_id 判形状，不合格 422。调执行器之前用本请求的连接普通读预检：不存在 404 PLATFORM_ORDER_NOT_FOUND，属于别的租户经 admin_not_found（object_type platform_order）记 cross_tenant 后同样 404，两种只差 request_id。 明确不做：撤销已知差异、改说明；已知差异的说明文字的读接口；平台运营日志的列表（缺口 G9）；前端。
-    status: ready
-    depends_on:
-      - CORE-TASK-108
-      - CORE-TASK-152
-    acceptance_criteria:
-      - 只改 allowed_change_paths；接口测试写在 tests/integration/test_admin_platform_order_marks_api.py，用后台开关为真的生产应用、真实登录，数据用 tests/integration/platform_fixtures.py 建、finally 里 purge_tenant
-      - 清除标记：经人工登记做出一张已确认、交运被拒而写了 attention 的订单，清除 200：attention 与 attention_code 为空，阶段、各行、流水与配额都不变，一条 attention_cleared（三个键的前后值如上、actor_role 为 stock_admin、actor_ref 为账号 ID）；用新提交键再清 409 no_attention；held 单 409 not_committed 且不改
-      - 记已知差异：已确认订单的一行 200，这一行 known_discrepancy 为真、说明已存，响应的 lines 不含说明文字，一条 known_discrepancy_marked（reason 为说明）；同一行用新提交键再记 409 already_marked；不存在的行 404 NOT_FOUND；unpaid 单 409 not_committed；账面与 attention 都不变
-      - 别的租户的平台订单 404 并多一条 cross_tenant、行 ID 形状不对 422、reason 或 note 为空白 422、没有会话 401、CSRF 不符 403、缺提交键 400，都不改订单、不写日志与幂等记录
-      - 同一提交键重放得原响应、只有一条幂等记录、收件箱没有新行；后台开关为假的生产应用上这两个路径都是 404
-      - app/services/admin_queries.py 只把 read_platform_order 设隔离级别之后的读取部分拆成单独的函数：read_platform_order 的签名、返回与读快照不变，已有的平台订单接口测试一字不改、照常通过；两个命令的响应与随后 GET 同一订单详情的 data 逐键相同
-      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-      - app/services/platform_order_ops.py
-      - app/services/admin_queries.py
-      - app/api/admin_platform_orders.py
-      - tests/integration/platform_fixtures.py
-      - tests/integration/test_admin_platform_order_marks_api.py
-    allowed_commands:
-      - tests.unit
-      - lint.check
-      - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-154
-    title: 确认人工配额已生效：命令与后台接口
-    purpose: >-
-      按契约 docs/CONTRACT_V1.md 0.24 的 3.2（channel_allocations 的 manual_confirmed_quota 与 manual_confirmed_at 代表卖家后台此刻应有的显示量；确认的值不能大于当前 quota；platform_ops_log 的 manual_quota_confirmed 及前后值的键；确认只记这两列、不改 quota）、8.6 第 2 条与 10 第 3 条的角色表（只接受 stock_admin），docs/PLATFORM_CHANNELS.md 6.2 第 1、3 条，docs/ADMIN_FRONTEND.md 第 9 节缺口 G5 的第三项。随平台新订单减少与切回人工时清空不在本任务（CORE-TASK-086、107、120）。 一，命令体 confirm_manual_quota(execution, body) 加在 CORE-TASK-090 的 app/services/allocations.py：正文 channel_id、sku_id、manual_confirmed_quota（0 到 1000000 的整数，bool 不算），已由接口校验并预检。事务里先 FOR SHARE 这个入口的 platform_connections 行（与 CORE-TASK-120 切换模式串行），再 FOR UPDATE 这一行 channel_allocations（契约 3.1 锁序里用不到的层跳过）。按先后只报第一个：没有连接行或 mode 不是 manual 409 STATE_CONFLICT（{"reason": "not_manual"}）（只有人工模式要确认，补的）；没有这一行 channel_allocations 409 STATE_CONFLICT（{"reason": "no_allocation"}）（补的）；manual_confirmed_quota 大于当前 quota 409 STATE_CONFLICT（{"reason": "exceeds_quota", "quota": 当前值}）（契约 3.2）；否则写 manual_confirmed_quota 与 manual_confirmed_at（数据库时间），与原值相同也照写、刷新时间（补的：重新核对过就是一次新的确认），同一事务写一条 platform_ops_log：action manual_quota_confirmed，object_type sku、object_id 为 sku_id，before 与 after 为 channel_id、sku_id、manual_confirmed_quota 三个键（before 里原值可为 null），reason 为空，操作主体列取上下文。不改 quota、pending、review_hold，不写 allocation_changes，不调平台。返回这一行的表示：channel_id、sku_id、quota、pending、review_hold、review_reason、review_since、manual_confirmed_quota、manual_confirmed_at（时间用 app/api/catalog.py 的 RFC 3339 微秒 Z，同 CORE-TASK-152），在同一事务里读出拼好，200。 二，接口加在 app/api/admin_allocations.py：POST /api/v1/admin/channel-allocations/confirm-manual-quota，经 CORE-TASK-099 的依赖与 run_admin（operation allocations.confirm_manual_quota，角色 stock_admin，上下文的入口与池为空）。正文如上，多出来的键或值为 null 都 422；channel_id 与 sku_id 按 is_admin_id 判形状。调执行器之前的预检同 CORE-TASK-152（入口不存在 404 NOT_FOUND，别的租户经 admin_not_found 记 cross_tenant 后同样 404；不是 platform 入口 422；SKU 不存在 404 SKU_NOT_FOUND，别的租户同样经 admin_not_found）。 明确不做：随平台新订单减少（CORE-TASK-086、107）；切回人工时清空（CORE-TASK-120）；前端。
-    status: ready
-    depends_on:
-      - CORE-TASK-153
-      - CORE-TASK-120
-    acceptance_criteria:
-      - 只改 allowed_change_paths；接口测试写在 tests/integration/test_admin_manual_quota_api.py，用后台开关为真的生产应用、真实登录，数据用 tests/integration/platform_fixtures.py 建、finally 里 purge_tenant
-      - manual 入口确认等于 quota 的值 200，两列照写、quota 与 pending 不变、没有 allocation_changes，一条 manual_quota_confirmed（三个键、object_type sku、actor_role 为 stock_admin、actor_ref 为账号 ID）；确认小于 quota 的值同样 200
-      - 用新提交键再确认同值时 manual_confirmed_at 更新、多一条日志；大于 quota 409 exceeds_quota、details 带当前 quota；auto 入口 409 not_manual；没有配额行 409 no_allocation；被拒的都不改行、不写日志
-      - 预检：不存在的入口 404、别的租户的入口与别的租户的 SKU 各 404 并各多一条 cross_tenant、backoffice 入口 422、ID 形状不对 422、数量为负或为 true 422；没有会话 401、CSRF 不符 403、缺提交键 400；都不写日志与幂等记录
-      - 同一提交键重放得原响应；后台开关为假的生产应用上这个路径是 404
-      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-      - app/services/allocations.py
-      - app/api/admin_allocations.py
-      - tests/integration/platform_fixtures.py
-      - tests/integration/test_admin_manual_quota_api.py
-    allowed_commands:
-      - tests.unit
-      - lint.check
-      - format.check
-    creates_branch: true
-    creates_pull_request: true
   - id: CORE-TASK-155
     title: 平台连接切换人工与自动模式的后台接口
     purpose: >-
@@ -5693,151 +5838,6 @@ tasks:
     - app/services/admin_queries.py
     - tests/integration/test_admin_counts_api.py
     - tests/integration/test_admin_count_list_api.py
-    allowed_commands:
-    - tests.unit
-    - lint.check
-    - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-158
-    title: 收件箱加改正事件指向原事件的一列，一个事件最多被改正一次，只有人工行能带
-    purpose: >-
-      按契约 docs/CONTRACT_V1.md 0.26 的 5.10 存放里 platform_events 一行与“改正事件”（第 14 节第 176 条、docs/OPEN_QUESTIONS.md 的 Q-104）的表结构部分。只加列与约束，不写读写它的服务。 迁移 alembic/versions/20261207_0020_platform_event_corrections.py（revision 0020，down_revision 0019，即 CORE-TASK-110 的迁移），模型改 app/models/platform.py 的 PlatformEvent（该模块已在 app/models/__init__.py 与 alembic/env.py 里 import，不用改那两处）。列类型、命名约定与复合外键写法同 CORE-TASK-093。 platform_events 加列 corrects_event_row_id（与 event_row_id 同类型，可空、默认空）：改正事件指向它改正的那个收件箱行。约束：一，唯一约束 (tenant_id, event_row_id)，供下面的复合外键引用（event_row_id 本来就是主键，加它不挡任何现有数据）；二，唯一约束 (tenant_id, corrects_event_row_id)，一个事件最多被改正一次（MySQL 唯一索引允许多个 NULL，别的行不受影响）；三，复合外键 (tenant_id, corrects_event_row_id) 到 platform_events (tenant_id, event_row_id)，照契约 10 第 1 条的租户约定，指向的只能是同租户的收件箱行；四，检查约束：corrects_event_row_id 为空或 source 为 manual（自动来源不会是改正事件，补的）；五，检查约束：corrects_event_row_id 不等于 event_row_id（补的）。约定名超过 MySQL 64 个字符的显式命名，约束名互不为子串（测试按子串认约束，同 CORE-TASK-093）。被指向的行须属于同一订单、动作相同、result 为 attention，这几条跨行，写不成 CHECK，由服务判（CORE-TASK-160）。 downgrade 反向：先删外键，再删两条唯一约束、两条检查约束与这一列。 明确不做：改正事件的规则、服务与接口（CORE-TASK-159、160、161）；改 purge_tenant（它关掉外键检查再删，自引用外键不挡）。
-    status: ready
-    depends_on:
-    - CORE-TASK-110
-    acceptance_criteria:
-    - 新增 alembic/versions/20261207_0020_platform_event_corrections.py（down_revision 0019）与 tests/integration/test_platform_event_corrections_schema.py，只改 allowed_change_paths 里的其余文件；upgrade 后 alembic check 无差异；降到 0019 再升回 head 照常（production 测试库，finally 里升回 head）
-    - test_platform_event_corrections_schema 对每条新约束各插入一行违反的数据，被预期的那条拒绝：两行人工行指向同一个事件、指向不存在的事件行、指向别的租户的事件行、自动来源的行带这一列、指向自己；人工行指向同租户的另一个收件箱行能写入；只用 db 夹具（事务回滚）
-    - 已有的 platform_events 行在升级后这一列为空，新插入的行不给时为空
-    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-    - alembic/versions/20261207_0020_platform_event_corrections.py
-    - app/models/platform.py
-    - tests/integration/test_platform_event_corrections_schema.py
-    allowed_commands:
-    - tests.unit
-    - lint.check
-    - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-159
-    title: 改正事件的规则写成纯函数：能否改正的判定，与再到的同一份数据是否已被改正
-    purpose: >-
-      按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”（第 14 节第 176 条、Q-104）的规则部分。加在 app/domain/platform_events.py（纯模块，不 import 别的），单元测试写在新文件 tests/unit/test_platform_event_corrections.py。 一，常量：CORRECTABLE_ACTIONS 为 shipped、cancelled、return_received；改正事件前提的 details.reason：NOT_COMMITTED 为 not_committed、ATTENTION_CLEARED 为 attention_cleared、NOT_CORRECTABLE 为 not_correctable、ALREADY_CORRECTED 为 already_corrected（events_pending 要查库，由服务沿用已有的判法，不在这里）。 二，correction_conflict(*, stage, attention, target_found, target_action, target_result, corrected_by) 按契约“改正事件”前提表的先后，返回第一个不满足的 reason，都满足为 None：stage 不是 committed 为 not_committed；attention 为空为 attention_cleared；target_found 为假（被改正的事件不存在或不属于这个订单）、target_result 不是 attention、或 target_action 不在 CORRECTABLE_ACTIONS 为 not_correctable；corrected_by 非空（已有改正事件指向它）为 already_corrected。stage 不在 STAGES 抛 ValueError。target_found 为假时 target_action 与 target_result 为空，不看它们。 三，repeats_corrected(action, payload, corrected) 判自动来源再到的已确认后事件是不是被改正过的同一份数据：payload 与 corrected 的每一项都是收件箱存的 JSON 对象（Mapping，不经 parse_payload：被改正的事件可能是人工“平台没有给 ID”的行，按自动的规则解析不了）；action 在 CORRECTABLE_ACTIONS、payload 带这个动作的单据 ID（shipped 的 package_id、cancelled 的 refund_id、return_received 的 return_id，键在且值不为 null），且 corrected 里有一项在两边都去掉 platform_time 键之后与它相等（字典相等：行的顺序、件数、单据 ID 都要相同）时为真；别的动作、不带单据 ID 的为假（契约：不带单据 ID 的分不出是不是另一个包裹，照常进待处理）。 明确不做：查库、写收件箱、调 Core 命令（CORE-TASK-160）；改 parse_payload 与已有的函数。
-    status: ready
-    depends_on: []
-    acceptance_criteria:
-    - 只改 app/domain/platform_events.py 并新增 tests/unit/test_platform_event_corrections.py；测试用 ast 读 app/domain/platform_events.py 的 import，只有标准库里不做 I/O 的模块
-    - correction_conflict：五种情形各一条用例（含都满足为 None）；几种同时不满足时按 not_committed、attention_cleared、not_correctable、already_corrected 的先后报第一个；target_result 为 applied、ignored、held，target_action 为 created、ready_to_ship 各判为 not_correctable；未知 stage 抛 ValueError
-    - repeats_corrected：带包裹 ID 的交运与被改正的那份只差 platform_time 时为真；件数、行的顺序或包裹 ID 不同为假；不带单据 ID 为假（即使与被改正的那份完全相同）；被改正的那份是人工“平台没有给 ID”的取消时为假；退款取消与退货验收各一条为真的用例；created、ready_to_ship 为假；corrected 为空为假
-    - 已有的 tests/unit/test_platform_events.py 一字不改、照常通过
-    - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
-    allowed_change_paths:
-    - app/domain/platform_events.py
-    - tests/unit/test_platform_event_corrections.py
-    allowed_commands:
-    - tests.unit
-    - lint.check
-    - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-160
-    title: 平台事件执行器加改正事件，自动来源再到被改正过的同一份数据时记为忽略
-    purpose: >-
-      按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”与第 6 步“已确认之后”（第 14 节第 176 条、Q-104）的服务层。改 app/services/platform_events.py，集成测试写在新文件 tests/integration/test_platform_events_correction.py。 一，新函数 process_correction(engine, *, tenant_id, platform_order_row_id, corrects_event_row_id, payload, manual_key, request_hash, credential_id, actor_ref, actor_role, no_platform_id, confirm_possible_duplicate, reservation_ttl_seconds)，返回 ManualResult；参数类型不对（两个勾选项不是布尔、字符串参数为空等）是调用方的缺陷，抛 ValueError；被拒抛 ManualRejected，什么也没写；数据库错误与程序异常整笔回滚后原样抛出。先后：1. 照 CORE-TASK-107 的 process_held_operation 第 1、2 步：在没有打开事务的连接上普通读平台订单行，不存在或属于别的租户 404 PLATFORM_ORDER_NOT_FOUND（取锁之前判），读完结束事务，再用它的入口与平台订单号取订单锁，取不到 503 UNAVAILABLE。2. 锁下按提交键去重（同 105 的 _replay：同摘要 replayed、不再处理，不同 409 IDEMPOTENCY_CONFLICT）。3. 锁下普通读订单的 stage 与 attention、被改正的事件（按 tenant_id 与 event_row_id 读，再看它的 channel_id 与 platform_order_id 是不是这个订单）与指向它的改正行，用 CORE-TASK-159 的 correction_conflict 判，有 reason 时 409 STATE_CONFLICT，details 为 {"reason"} 再加：not_committed 带 stage，not_correctable 带 event_row_id（请求里的 corrects_event_row_id），already_corrected 带 corrected_by（指向它的那个改正事件的 event_row_id）；之后这个订单有任何未处理事件 409 events_pending（不豁免 blocked，同人工登记）。前提只照这张表判，不另看被改正的事件当时是在哪个阶段处理的：扣数之前处理、记了 attention 的 cancelled（原因为 unknown_line 或 cancel_exceeds_remaining），订单之后进了 committed 的，也可以改正，改正事件照已确认后的取消处理、做退款回库（预审与独立审查指出契约的说明与前提表在这一点上不一致，Kelvin 2026-12-07 定允许、照前提表）。不判 auto_events_exist（契约 5.10 引用格式第 3 条）。4. 动作取被改正事件的；payload 用 parse_payload(动作, payload, manual_no_id=no_platform_id 且动作为 cancelled) 校验，不合格 422 INVALID_REQUEST、details 为 {"field": "payload"}（接口层不知道动作，payload 的格式只能在这里判，补的）；cancelled 不带 lines 422、field 为 lines（契约：取消要带各行的件数）；单据 ID 与“平台没有给 ID”照 105 的 _check_document_id 按 committed 判（缺单据 ID 422、field 为那个键；勾选时又带了 ID 422；勾选而连接不是人工模式 422、field 为 no_platform_id）；勾选且没确认时照 105 判可能重复 409 POSSIBLE_DUPLICATE。这一步在第 3 步之后：先判状态，再判内容（补的）；这一步里各项按这里写的先后判，先不满足的那一项定 field（例如没勾选平台没有给 ID 时 cancelled 不带 refund_id 而行里带了 quantity 的，勾选了而既不带 refund_id 又不带 lines 的，都先被 parse_payload 拒，field 为 payload，与人工登记的现状一致）。5. 之后照 process_manual_event 的第 7、8 步（共用 _run_manual：预建、开事务写收件箱行、撞唯一约束时重读、重新解析与重做最多一次、再不成 503）：收件箱行 source 为 manual，action 为被改正事件的动作，payload 为这次提交的，platform_line_id 为空串，event_key 与 manual_key 为提交键，corrects_event_row_id 为被改正的事件（给共用的写收件箱行的部分加这个可选字段，人工登记与待处理单的三种操作不传、照旧为空）。写了收件箱行之后、处理之前，锁住平台订单行（FOR UPDATE）再判一次 stage 与 attention，照 CORE-TASK-107 的 _decide_held 的做法：CORE-TASK-153 的清除待处理标记不取订单的命名锁，可能在第 3 步之后把 attention 清空；不满足时整笔回滚、什么也不写，照第 3 步回答 409 not_committed 或 attention_cleared（补的）。处理走 _decide，与同一动作的人工事件相同：执行身份为 credential_id、操作者为 actor_ref 与 actor_role，no_platform_id 照传（m 加数字的编号照 105 在订单锁下数，改正事件也算这个订单的人工事件）；结果照 CORE-TASK-089 记 applied、ignored 或 attention。改正事件不清除订单的 attention 与 attention_code；改正事件也被拒时照 089 写这一行的 result_code、订单上的仍只记第一个原因。 二，被改正过的数据从另一个来源再到：_decide 在 committed 订单上处理 source 为 webhook 或 pull 的已确认后事件（shipped、cancelled；return_received 只能后台登记，record_auto_event 不收，自动来源走不到）时，调 _apply_after_commit 之前，在订单锁与已开的事务里读这个订单同一动作、已被改正（有收件箱行的 corrects_event_row_id 指向它，不论那条改正事件自己的结果，补的）的事件存的 payload，与这一行存的 payload 一起交给 CORE-TASK-159 的 repeats_corrected；为真时这一行记 ignored、result_code 为空，不调 Core、不改订单与订单行。manual 行不做这一判（后台的提交按提交键与前提判，补的）。 明确不做：接口（CORE-TASK-161）；清除已确认单的待处理标记与记已知差异（CORE-TASK-153）；前端。
-    status: ready
-    depends_on:
-    - CORE-TASK-158
-    - CORE-TASK-159
-    acceptance_criteria:
-    - 只改 allowed_change_paths；集成测试写在 tests/integration/test_platform_events_correction.py，数据用 platform_fixtures 建、每个测试用自己的租户并在 finally 里 purge_tenant；为造出已清除待处理标记的订单，测试可以直接把 platform_orders 的 attention 与 attention_code 改为空
-    - 自动交运缺包裹 ID 记 attention 后，带包裹 ID 的改正事件 applied、Core 有对应的发货单与流水，收件箱行 source 为 manual、corrects_event_row_id 指向原事件，订单的 attention 与 attention_code 不变；交运件数超过未发件数被 Core 拒绝后，用同一个包裹 ID、改对件数的改正事件 applied；退款取消（自动来源、被 Core 拒绝后改正）与退货验收（只能后台登记：人工登记被 Core 拒绝后改正）各一条
-    - 改正事件被 Core 拒绝时这一行记 attention，再改正指向这条改正事件能生效；再指向原事件 409 already_corrected、details 的 corrected_by 为第一条改正事件；订单已有 webhook 事件时照样可以改正；扣数之前因 unknown_line 记了 attention 的取消，订单确认之后可以改正、照退款回库处理
-    - 前提：unpaid 的订单 409 not_committed、details 带 stage；attention 已清空 409 attention_cleared；被改正的事件 result 为 applied、属于别的订单、是 created 或不存在各 409 not_correctable；订单有未处理的 webhook 事件 409 events_pending；照已有测试用 _between_prepare_and_lock 钩子在预建之后把 attention 清空时 409 attention_cleared；几种都断言收件箱没有新行、Core 的流水与订单的阶段不变
-    - 内容：payload 不合格 422 field 为 payload；交运缺包裹 ID 422 field 为 package_id；cancelled 不带 lines 422 field 为 lines；自动模式下勾选平台没有给 ID 422 field 为 no_platform_id；人工模式下勾选时生成 m 加数字的引用，与已有没 ID 的同一动作件数相同、时间相近时 409 POSSIBLE_DUPLICATE，确认后照常处理
-    - 再到：被改正的 webhook 交运，同一份数据换了 event_key 与平台时间经 pull 再到时记 ignored、Core 的流水与订单不变；不带包裹 ID 的同一份数据再到照常记 attention；件数不同的照常处理
-    - 同一提交键同内容再交 replayed、不再处理，换内容 409 IDEMPOTENCY_CONFLICT；另一个连接持有订单锁时 503、什么也不写；人工登记、待处理单三种操作与 process_order 的已有集成测试照常通过
-    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-    - app/services/platform_events.py
-    - tests/integration/test_platform_events_correction.py
-    allowed_commands:
-    - tests.unit
-    - lint.check
-    - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-161
-    title: 后台的平台订单改正事件接口，订单详情的每个事件带上它改正的是哪一个
-    purpose: >-
-      按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”的接口、8.6 第 2 条与 10 第 3 条角色表（第 14 节第 176 条、Q-104）的接口层。 一，POST /api/v1/admin/platform-orders/{platform_order_row_id}/corrections，加在 CORE-TASK-106 建的 app/api/admin_platform_orders.py（已在 app/main.py 按开关挂上，本任务不改 main）。请求体 {"corrects_event_row_id", "payload", "no_platform_id", "confirm_possible_duplicate"}，后两项可省略、默认假；corrects_event_row_id 的形状照 is_admin_id 判，payload 须为 JSON 对象，两个勾选项须为布尔，有不认识的键或形状不对 422（与人工登记的请求体同一套规则；payload 的内容由服务按动作判）。检查顺序与响应同 CORE-TASK-106 的人工登记与 CORE-TASK-108 的三种操作：require_admin_csrf → Idempotency-Key → 角色 stock_operator 与 stock_admin、断言 stock_admin → 本租户的平台订单（行 ID 格式不对 422；别的租户的或不存在的 404 PLATFORM_ORDER_NOT_FOUND，两种只差 request_id，前者经 CORE-TASK-099 的 admin_not_found 记 cross_tenant）；request_hash 用 request_digest，路径参数为 {"platform_order_row_id", "operation": "correct"}、正文为原始请求体；不写幂等记录；同键重放带 Idempotency-Replayed；IDEMPOTENCY_CONFLICT 记 idempotency_conflict 安全事件（operation 为 correct）。调 CORE-TASK-160 的 process_correction，credential_id 为管理员的主体、actor_ref 为账号 ID、actor_role 为断言的角色、提交键作 manual_key；ManualRejected 照 106 的 _rejection 原样返回状态、错误码与 details。成功 200 的 data 同 106（event_row_id、result、result_code、platform_order）。 二，平台订单详情（GET 与写接口响应里的 platform_order）的每个事件加 corrects_event_row_id（不是改正事件为 null），加在事件表示的最后一个键：app/services/admin_queries.py 的 PlatformEventRecord 与读事件的查询加这一列，接口的事件表示照加；后台页面据此把改正事件与原事件连起来、标“已改正”。 明确不做：服务层（CORE-TASK-160）；清除待处理标记与记已知差异；前端。
-    status: ready
-    depends_on:
-    - CORE-TASK-160
-    acceptance_criteria:
-    - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_platform_order_corrections_api.py，用后台开关为真的生产应用、真实登录，数据用 platform_fixtures 建、finally 里 purge_tenant；tests/integration/test_admin_platform_orders_api.py 只在 EVENT_KEYS 末尾加 corrects_event_row_id，别的一字不改、照常通过
-    - 自动交运缺包裹 ID 记 attention 后经接口改正 200，data 的 result 为 applied，platform_order 的事件里改正事件的 corrects_event_row_id 为原事件、别的事件为 null；流水上的操作主体为管理员、actor_ref 为账号 ID、actor_role 为 stock_admin
-    - 同键同内容重放 200 带 Idempotency-Replayed、不再处理；对不同订单用同一提交键 409 IDEMPOTENCY_CONFLICT 并多一条安全事件
-    - 没有会话 401、CSRF 不符 403、缺提交键 400、行 ID 格式不对 422、请求体有不认识的键或 corrects_event_row_id 形状不对 422、别的租户的平台订单 404（多一条 cross_tenant），都不写收件箱
-    - CORE-TASK-160 的被拒情形经接口各挑一条得到同样的状态、错误码与 details：409 already_corrected、409 not_committed、422 payload 不合格、409 POSSIBLE_DUPLICATE
-    - 后台开关为假的生产应用上这个路径是 404
-    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-    - app/api/admin_platform_orders.py
-    - app/services/admin_queries.py
-    - tests/integration/test_admin_platform_orders_api.py
-    - tests/integration/test_admin_platform_order_corrections_api.py
-    allowed_commands:
-    - tests.unit
-    - lint.check
-    - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-162
-    title: 后台加从平台读规格列表的接口，每个规格带上它在这个入口挂着的平台商品
-    purpose: >-
-      按 docs/ADMIN_FRONTEND.md 第 9 节 G7、契约 docs/CONTRACT_V1.md 的 8.6 第 2 条平台商品页（从平台拉规格列表逐行确认）与 docs/PLATFORM_CHANNELS.md 第 9、10 节（适配器的读规格列表动作、只在事务外调用、出站脱敏）；CORE-TASK-102 写明这一项留给第 4 组，第 4 组没有登记。本任务只读，不改任何数据。 一，GET /api/v1/admin/connections/{channel_id}/models，加在 CORE-TASK-116 建的 app/api/admin_connections.py（已在 app/main.py 按开关挂上，本任务不改 main）。只要求登录（CORE-TASK-099 的读依赖）；不收查询参数，带了 422。下面各项按先后只报第一个，都在调平台之前判、什么也不写：channel_id 格式按 is_admin_id，不合格 422；入口不存在 404 NOT_FOUND，属于别的租户经 admin_not_found 记 cross_tenant 后同样 404；不是 platform 入口 422 INVALID_REQUEST（这四项同 CORE-TASK-116 断开接口的预检，inactive 的 platform 入口也可以读）；连接的 status 不是 active 时 409 STATE_CONFLICT（details 为 {"reason": "connection_not_active", "status"}，status 为连接当前的值；入口没有连接行时按 not_connected）；capabilities 过不了 normalize_capabilities 或其中 read_models 不是 available 时 409 STATE_CONFLICT（{"reason": "capability_unavailable"}）；主密钥未配置 503 UNAVAILABLE（{"reason": "token_key_missing"}）；没有这个平台的适配器 503 UNAVAILABLE（{"reason": "adapter_missing"}）；access 密文为空或令牌解不开 409 STATE_CONFLICT（{"reason": "token_unreadable"}）。读连接行（status、capabilities、access 密文、platform、platform_shop_id）的查询加在 app/services/admin_queries.py。 二，调平台：服务函数加在 app/services/platform_connections.py，收适配器、主密钥、tenant_id、channel_id、platform_shop_id 与 access 密文，用 CORE-TASK-111 的 decrypt_token（kind 为 access）解出令牌，再调 adapter.list_models(ShopAuth(platform_shop_id, 令牌))，返回 PlatformModel 列表；它不碰数据库，解不开与平台的异常原样往外抛，由接口转成响应。调平台之前先结束读事务（照本模块读接口读完回滚的写法），调平台时本请求的连接上没有打开的事务（设计第 10 节）。平台的异常：AuthRevoked 与 AuthFailed 得 409 STATE_CONFLICT（{"reason": "platform_auth_failed"}）；RateLimited 得 503 UNAVAILABLE（{"reason": "platform_rate_limited", "retry_after_seconds"}）；Unknown 得 503 UNAVAILABLE（{"reason": "platform_unknown"}）；Rejected 与其余 PlatformError 得 503 UNAVAILABLE（{"reason": "platform_rejected", "platform_code"}，platform_code 为平台错误码、没有为 null）。进程日志只经 CORE-TASK-112 的 describe_error 记一行。本接口不改连接状态、不写 platform_ops_log、不记告警（补的：读接口不写；授权失效由刷新令牌与补拉作业发现并改状态，CORE-TASK-115、118）。 三，成功 200，data 为 channel_id、platform 与 items，不分页（V1 的 SKU 少于 100 个，适配器一次给全）。拿到平台的列表之后，再用本请求的连接普通读这个入口的全部平台商品（不论 active 与否，查询加在 app/services/admin_queries.py），按 platform_item_id 与 platform_model_id 这一对对上（sku_listings 上这一对在一个入口里唯一）。items 按 platform_item_id、再按 platform_model_id 升序（按字符的码点比）；平台给的同一对 ID 重复时只留第一条；每项为 platform_item_id、platform_model_id、name 与 listing；两个 ID 与 name 都照适配器给的原样、不改写（没有规格的商品规格 ID 给什么由适配器的协议定，不在本任务；库里存的是减号，契约 2.9）；listing 为这个入口上同一对 ID 的平台商品，表示同 CORE-TASK-084（解除过的 status 为 inactive），没有为 null。页面据此逐行确认：没挂的行带着这两个 ID 去挂上。 明确不做：前端；把平台的规格存进库；列出 Core 里有而平台上没有的平台商品；真实适配器；改连接状态与告警。
-    status: ready
-    depends_on:
-    - CORE-TASK-116
-    - CORE-TASK-155
-    - CORE-TASK-102
-    acceptance_criteria:
-    - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_connection_models_api.py，用后台开关为真的生产应用、真实登录与模拟适配器，数据用 platform_fixtures 建（连接为 active、令牌用主密钥加密）、finally 里 purge_tenant
-    - 成功一条，模拟平台上三个规格：一个挂着、一个解除过、一个没挂，items 按两个 ID 升序，listing 依次为 active 的表示、inactive 的表示与 null；别的入口上同一对 ID 的平台商品不算；测试里包一层适配器记下收到的 ShopAuth，店铺 ID 是这个入口的、令牌是解回的原文；带查询参数 422
-    - 调平台之前的拒绝各一条，状态码、错误码与 details 如 purpose 所写，且适配器都没有被调用：未登录 401、channel_id 格式不对、入口不存在、别的租户（多一条 cross_tenant）、backoffice 入口、连接为 not_connected 与 auth_failed、入口没有连接行、capabilities 不合格、read_models 不是 available、主密钥未配置、没有适配器、access 密文为空与被改过
-    - 平台的五种失败各一条（AuthRevoked、AuthFailed、RateLimited、Unknown、Rejected），状态码与 details 如 purpose 所写；每种之后连接行、platform_ops_log 与 platform_alerts 都没有变化；响应体与 caplog 收到的日志里都没有访问令牌
-    - 后台开关为假的生产应用上这个路径是 404
-    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-    - app/api/admin_connections.py
-    - app/services/platform_connections.py
-    - app/services/admin_queries.py
-    - tests/integration/test_admin_connection_models_api.py
-    allowed_commands:
-    - tests.unit
-    - lint.check
-    - format.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CORE-TASK-163
-    title: 后台加平台运营日志的列表接口，按主键倒序，可按操作类型筛
-    purpose: >-
-      按 docs/ADMIN_FRONTEND.md 第 9 节 G9（Kelvin 2026-12-07 定做）与契约 docs/CONTRACT_V1.md 的 3.2 platform_ops_log：后台的运营操作与作业对连接状态的改动都记在这张只追加的表里，现在只能进库查。在 CORE-TASK-109 的 app/api/admin_platform_ops.py 上补 GET /api/v1/admin/platform-ops-log?action=&after=&limit=（模块已在 app/main.py 按开关挂上，本任务不改 main），读查询加在 app/services/admin_queries.py。只读、只要求登录，只列管理员租户的行；按主键 id 倒序（最新在前），分页、游标与 limit 照 CORE-TASK-100 定的后台列表规则，游标为 id 的十进制文本、after 的判法同配额变更记录（app/domain/catalog.py 的 parse_cursor），并把这一条补进后台列表规则的排序键清单；action 可选，取 app/models/platform_ops.py 的 OPS_ACTIONS 之一，不合格 422（补的：十六种操作记在一处，页面要能只看一种）；各参数最多出现一次、别的查询参数 422（照本模块 _parameters 的写法）。每项为 id（整数）、action、object_type、object_id、before、after（JSON 原样输出，为空输出 null）、reason、actor_ref、actor_role、request_id、created_at（app/api/catalog.py 的 RFC 3339 微秒 Z 格式）；不输出 tenant_id 与 credential_id（同配额变更记录）；object_id 原样输出，写入暂停两种动作的 object_id 是本租户自己的租户 ID（CORE-TASK-151），照样输出。前后值照契约 3.2 只有各动作白名单里的键，不含令牌、平台应用凭据与顾客资料，所以原样输出。响应为 items 与 next_cursor。 明确不做：前端；按对象或时间筛；改任何写这张表的命令。
-    status: ready
-    depends_on:
-    - CORE-TASK-109
-    acceptance_criteria:
-    - 只改 allowed_change_paths；接口测试写在新文件 tests/integration/test_admin_ops_log_api.py，用后台开关为真的生产应用、真实登录，数据用 platform_fixtures 建、finally 里 purge_tenant；日志行有一条经已有的记人工核对接口写出，其余直接插入
-    - 按 id 倒序；limit 为 2 时翻页正确，恰好 limit 条时 next_cursor 为 null；每项的键恰好如 purpose 所写，没有 tenant_id 与 credential_id；before 与 after 为空的行输出 null；作业写的行（actor_ref、actor_role、request_id 为空）照常列出
-    - 带 action 时只给这一种；action 不在十六种里、after 不合格、limit 不合格、未知参数、同一参数给两次各 422
-    - 只列管理员租户的行，别的租户的行不出现；未登录 401；后台开关为假的生产应用上该路径是 404
-    - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
-    allowed_change_paths:
-    - app/api/admin_platform_ops.py
-    - app/services/admin_queries.py
-    - tests/integration/test_admin_ops_log_api.py
     allowed_commands:
     - tests.unit
     - lint.check
