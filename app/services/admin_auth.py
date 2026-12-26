@@ -4,17 +4,21 @@
 各自完成并提交一个事务，出错时回滚并原样抛出；只读的不提交。时间由参数传入，取当前时间只用
 utc_now()。命令（4.6）与接口（第 5 节）只调这里的函数，不另写查询。
 密码、哈希、会话令牌、CSRF 令牌、throttle_key 与 source_key 不进日志与异常消息。
+
+满 90 天的登录尝试由 purge_expired_login_attempts 分批删除（第 6 节），
+定时作业 admin-login-attempt-purge 在 app/main.py 接入。
 """
 
 import hashlib
 import hmac
+import logging
 import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import ColumnElement, Connection, Row, func, insert, select, update
+from sqlalchemy import ColumnElement, Connection, Row, func, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from app.domain.ids import new_id
@@ -63,6 +67,21 @@ NOT_FOUND = "not_found"
 WEAK_PASSWORD = "weak_password"
 
 _USERNAME_UNIQUE = "uq_admin_accounts_username"
+
+# 登录尝试的过期清理（第 6 节；契约 8.6 第 4 条的作业）。
+LOGIN_ATTEMPT_PURGE_JOB = "admin-login-attempt-purge"
+PURGE_BATCH_SIZE = 1000
+
+# 清理结果写到 app.api 的子日志器（同安全事件的清理）：app/api/requests.py 给 app.api 挂了输出。
+_purge_log = logging.getLogger("app.api.retention")
+
+# 按数据库时间：恰好满 90 天的也删。只删 admin_login_attempts，不碰账号与会话。
+_PURGE_BATCH = text(
+    "DELETE FROM admin_login_attempts"
+    " WHERE occurred_at <= CURRENT_TIMESTAMP(6) - INTERVAL 90 DAY"
+    " ORDER BY occurred_at"
+    " LIMIT :batch_size"
+)
 
 
 class AccountError(Exception):
@@ -501,3 +520,23 @@ def get_account(connection: Connection, *, username: str) -> AccountInfo | None:
         username=account.username,
         disabled=account.disabled_at is not None,
     )
+
+
+# --- 登录尝试的过期清理（第 6 节） ---
+
+
+def purge_expired_login_attempts(connection: Connection) -> int:
+    """删除 occurred_at 不晚于数据库当前时间减 90 天的登录尝试，返回删除总数。
+
+    每批最多 PURGE_BATCH_SIZE 行、每批一个短事务，某批不足一批为止；各批都在 connection 上执行。
+    传入时其上不能有打开的事务。多个进程同时清理只是重复删除同一批，结果不变。
+    """
+    total = 0
+    while True:
+        with connection.begin():
+            deleted = connection.execute(_PURGE_BATCH, {"batch_size": PURGE_BATCH_SIZE}).rowcount
+        total += deleted
+        if deleted < PURGE_BATCH_SIZE:
+            break
+    _purge_log.info("purged %d admin login attempts older than 90 days", total)
+    return total

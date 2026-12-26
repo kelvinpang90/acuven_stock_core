@@ -57,6 +57,7 @@ from app.domain.platform_auth import (
     TOKEN_REFRESH_JOB,
 )
 from app.platforms.registry import build_adapters
+from app.services.admin_auth import LOGIN_ATTEMPT_PURGE_JOB, purge_expired_login_attempts
 from app.services.instance import instance_check_error
 from app.services.periodic import PeriodicTask, stop_all
 from app.services.platform_alerts import notify_round
@@ -82,6 +83,14 @@ def _purge_security_events(engine: Engine) -> None:
     """定时任务的一次运行：从连接池取一个连接，清理满 1 年的安全事件（契约 7.2）。"""
     with engine.connect() as connection:
         purge_expired_security_events(connection)
+
+
+def _purge_login_attempts(engine: Engine) -> None:
+    """作业 admin-login-attempt-purge 的一轮：从连接池取一个连接，清理满 90 天的登录尝试
+    （docs/ADMIN_AUTH.md 第 6 节）。
+    """
+    with engine.connect() as connection:
+        purge_expired_login_attempts(connection)
 
 
 def _close_expired_reservations(engine: Engine) -> None:
@@ -272,6 +281,10 @@ def create_app(
                 ALERT_NOTIFY_JOB,
                 lambda: _notify_platform_alerts(app, engine),
                 interval=JOB_INTERVALS[ALERT_NOTIFY_JOB].total_seconds(),
+            )
+            # 间隔与首次等待用默认值，同安全事件的清理。
+            tasks[LOGIN_ATTEMPT_PURGE_JOB] = PeriodicTask(
+                LOGIN_ATTEMPT_PURGE_JOB, lambda: _purge_login_attempts(engine)
             )
         return tasks
 
