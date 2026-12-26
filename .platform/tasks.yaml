@@ -4881,7 +4881,7 @@ tasks:
     title: 库存总览加读取时的数据库时间，并可按一组 SKU 只读这几行
     purpose: >-
       按契约 docs/CONTRACT_V1.md 0.23 的 3.1（配额页面标出这些数的读取时间，即数据库时间）与 6.8 余额的 sku_ids 规则，docs/ADMIN_FRONTEND.md 第 9 节缺口 G2、G3（库存总览与 SKU 详情的配额表单，冲突后只重读这一个 SKU）。在 CORE-TASK-100 的 GET /api/v1/admin/pools/{pool_id}/stock-overview 上补，接口在 app/api/admin_allocations.py、查询在 app/services/admin_queries.py；检查顺序、本租户判定（backoffice_entry 与 admin_not_found）、分页规则与每项的表示都不变。 一，as_of：响应的 data 在 items 与 next_cursor 之外加 as_of，是读这一页的只读快照事务里读到的数据库时间（取法同 app/services/reservations.py 的 database_now，在这个事务里读表之前先读它，所以页面上的数不会比它旧），格式用 app/api/catalog.py 的 RFC 3339 微秒 Z 格式化函数。每次响应都带，带不带 sku_ids 都一样。 二，可选查询参数 sku_ids：逗号分隔的 1 到 100 个 sku_id，用 app/domain/stock.py 现有的 parse_sku_ids 判（空串、空项、重复、超过 100 个都 422 INVALID_REQUEST），每一项再按 CORE-TASK-100 的 is_admin_id 判 ID 形状，不合格 422。带 sku_ids 时不分页（补的：100 个正好是一页的上限，一次读完，与 6.8 余额一致）：同时带 after 或 limit 422 INVALID_REQUEST，next_cursor 恒为 null。只返回所列 SKU 中在这个池有余额行的，按 sku_id 升序，每项与不带 sku_ids 时同一 SKU 那一项完全相同；没有余额行的、不存在的、属于别的租户的 SKU 不出现，也不报错、不记安全事件（同契约 6.8 余额与 2.6 第 6 条的 ids：查询本来就限在本租户的池里）。参数的判定在 pool_id 的形状判定之后、查库之前；pool_id 的本租户判定照旧先于读数。 明确不做：平台读数与最近发布结果（CORE-TASK-150）；其余后台接口；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-100
     acceptance_criteria:
