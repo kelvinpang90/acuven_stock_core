@@ -1,6 +1,6 @@
 """后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单、人工核对、平台连接、
-告警、对账记录与盘点前的收件箱检查（契约 §8.6 第 2 条、§3.1、§3.2、§2.9、§5.10、§8.3 的
-INBOX_NOT_DRAINED，0.22），
+告警、对账记录、自动写平台暂停与盘点前的收件箱检查（契约 §8.6 第 2 条、§3.1、§3.2、§2.9、
+§5.10、§8.3 的 INBOX_NOT_DRAINED，0.22），
 以及之后的后台接口共用的 ID 形状校验与列表分页规则。
 
 ID 形状（is_admin_id）：契约第 1 节的形状，即小写字母前缀、下划线、26 个 Crockford Base32
@@ -37,11 +37,13 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Connection, and_, case, func, or_, select, text, tuple_
+from sqlalchemy.orm import aliased
 
 from app.domain.allocations import manual_check_overdue
 from app.domain.catalog import ACTIVE
 from app.domain.channels import PLATFORM
 from app.domain.platform_events import LINES, PLATFORM_ITEM_ID, PLATFORM_MODEL_ID
+from app.models.admin_auth import AdminAccount
 from app.models.catalog import Sku
 from app.models.inventory import (
     QUANTITIES,
@@ -69,6 +71,7 @@ from app.models.platform_ops import (
     PlatformConnection,
     PlatformOpsLog,
     PlatformPublish,
+    PlatformWritePause,
     ReconciliationRun,
 )
 from app.services.allocations import is_valid_id
@@ -1000,6 +1003,67 @@ def read_reconciliations(
     statement = statement.order_by(*order).limit(limit + 1)
     records = [ReconciliationRecord(**row) for row in connection.execute(statement).mappings()]
     return _page(records, limit, lambda run: timestamp_cursor(run.started_at, run.run_id))
+
+
+# --- 自动写平台暂停 ---
+
+
+@dataclass(frozen=True)
+class WritePauseRecord:
+    """这个租户的写入暂停；两个 actor_ref 是设上与解除的主体对应的管理员账号 ID，
+    主体不是管理员（例如 system 主体）或列为空时为 None。不含 credential_id。
+    """
+
+    paused: bool
+    set_actor_ref: str | None
+    set_at: datetime | None
+    set_reason: str | None
+    cleared_actor_ref: str | None
+    cleared_at: datetime | None
+    cleared_reason: str | None
+
+
+# 这个租户没有写入暂停行（没有 platform 入口）时的表示。
+NO_WRITE_PAUSE = WritePauseRecord(False, None, None, None, None, None, None)
+
+
+def read_write_pause(connection: Connection, tenant_id: str) -> WritePauseRecord:
+    """本租户的写入暂停；没有这一行为 NO_WRITE_PAUSE。一条语句读完：
+    设上与解除的命令体在执行器的事务里用它读写完之后的表示。
+    """
+    set_account = aliased(AdminAccount)
+    cleared_account = aliased(AdminAccount)
+    statement = (
+        select(
+            PlatformWritePause.paused,
+            set_account.admin_account_id.label("set_actor_ref"),
+            PlatformWritePause.set_at,
+            PlatformWritePause.set_reason,
+            cleared_account.admin_account_id.label("cleared_actor_ref"),
+            PlatformWritePause.cleared_at,
+            PlatformWritePause.cleared_reason,
+        )
+        .select_from(PlatformWritePause)
+        .outerjoin(
+            set_account,
+            and_(
+                set_account.tenant_id == PlatformWritePause.tenant_id,
+                set_account.credential_id == PlatformWritePause.set_credential_id,
+            ),
+        )
+        .outerjoin(
+            cleared_account,
+            and_(
+                cleared_account.tenant_id == PlatformWritePause.tenant_id,
+                cleared_account.credential_id == PlatformWritePause.cleared_credential_id,
+            ),
+        )
+        .where(PlatformWritePause.tenant_id == tenant_id)
+    )
+    row = connection.execute(statement).mappings().first()
+    if row is None:
+        return NO_WRITE_PAUSE
+    return WritePauseRecord(**(dict(row) | {"paused": bool(row["paused"])}))
 
 
 # --- 平台连接 ---
