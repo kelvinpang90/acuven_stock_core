@@ -4850,7 +4850,7 @@ tasks:
       GET /api/v1/admin/reconciliations?after=&limit=：只要求登录；按 started_at 倒序、再按 run_id 倒序，分页照 CORE-TASK-100 的后台列表规则，游标文本为 started_at 的 RFC 3339 微秒 Z 文本加竖线再加 run_id；每条为 run_id、trigger、actor_ref（发起的管理员账号 ID，从 reconciliation_started 的日志取，定时的为空）、started_at、finished_at、discrepancy_count。
       五，作业：create_app 在后台开关为真时再建两个定时任务 platform-reconcile（调 ReconcileRunner.run_round）与 platform-alert-notify（调 notify_round，sender 由 build_sender(app.state.platform_secrets) 得出），周期取 JOB_INTERVALS；与现有任务一起启动、并行停止，就绪检查列出它们；开关为假时不建、不列。
       明确不做：解除写入暂停、解除待核对等其余运营操作（第 3 组待登记）；前端。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-123
       - CORE-TASK-124
