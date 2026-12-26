@@ -45,6 +45,11 @@ request_reconciliation；202。
 对账记录（GET reconciliations?after=&limit=）只要求登录：按 started_at、run_id 倒序，
 游标为 started_at 的同样文本加竖线再加 run_id。
 
+运营日志（GET platform-ops-log?action=&after=&limit=，CORE-TASK-163）只要求登录：
+本租户的 platform_ops_log，按主键 id 倒序，游标为 id 的十进制文本（判法同配额变更记录）；
+action 可省略，给了须是 OPS_ACTIONS 之一，否则 422。不输出 tenant_id 与 credential_id；
+前后值照契约 3.2 只有各动作白名单里的键，原样输出。
+
 设上与解除自动写平台暂停（POST write-pause/set 与 write-pause/clear，CORE-TASK-151）：
 正文只有 reason（必填，规则同断开连接），角色 stock_admin，经 run_admin
 （platform_ops.write_pause_set 与 platform_ops.write_pause_clear）调
@@ -90,16 +95,19 @@ from app.domain.catalog import (
     InvalidField,
     InvalidParameter,
     normalize_reason,
+    parse_cursor,
     parse_limit,
 )
 from app.domain.channels import PLATFORM
 from app.domain.reconciliation import WINDOW_MIN
 from app.domain.requests import STOCK_ADMIN, STOCK_OPERATOR
 from app.domain.stock import normalize_note, parse_occurred_at
+from app.models.platform_ops import OPS_ACTIONS
 from app.services import admin_queries
 from app.services.admin_queries import (
     MANUAL_CHECK_CURSOR_SEPARATOR,
     ChannelEntry,
+    OpsLogRecord,
     ReconciliationRecord,
     is_admin_id,
 )
@@ -136,6 +144,7 @@ ALERTS_PATH = "/api/v1/admin/alerts"
 ALERT_ACK_PATH = ALERTS_PATH + "/{alert_id}/ack"
 INCIDENT_DECISIONS_PATH = "/api/v1/admin/incident-decisions"
 RECONCILIATIONS_PATH = "/api/v1/admin/reconciliations"
+OPS_LOG_PATH = "/api/v1/admin/platform-ops-log"
 WRITE_PAUSE_PATH = "/api/v1/admin/write-pause"
 WRITE_PAUSE_SET_PATH = WRITE_PAUSE_PATH + "/set"
 WRITE_PAUSE_CLEAR_PATH = WRITE_PAUSE_PATH + "/clear"
@@ -148,9 +157,11 @@ ALERT_ID = "alert_id"
 ACKED = "acked"
 DECISION = "decision"
 REASON = "reason"
+ACTION = "action"
 LIST_PARAMETERS = (CHANNEL_ID, AFTER, LIMIT)
 ALERT_LIST_PARAMETERS = (ACKED, AFTER, LIMIT)
 RECONCILIATION_LIST_PARAMETERS = (AFTER, LIMIT)
+OPS_LOG_LIST_PARAMETERS = (ACTION, AFTER, LIMIT)
 # acked 的两个取值。
 BOOLEANS = {"true": True, "false": False}
 
@@ -596,6 +607,49 @@ def list_reconciliations(request: Request, principal: CurrentAdmin) -> JSONRespo
         lambda connection: admin_queries.read_reconciliations(connection, tenant_id, after, limit),
     )
     items = [_reconciliation_representation(run) for run in page.items]
+    return ok(request, {"items": items, "next_cursor": page.next_cursor})
+
+
+# --- 运营日志 ---
+
+
+def _ops_log_representation(entry: OpsLogRecord) -> dict[str, Any]:
+    """前后值原样输出（为空为 null）；不含 tenant_id 与 credential_id。"""
+    return {
+        "id": entry.id,
+        "action": entry.action,
+        "object_type": entry.object_type,
+        "object_id": entry.object_id,
+        "before": entry.before,
+        "after": entry.after,
+        "reason": entry.reason,
+        "actor_ref": entry.actor_ref,
+        "actor_role": entry.actor_role,
+        "request_id": entry.request_id,
+        "created_at": format_timestamp(entry.created_at),
+    }
+
+
+@router.get(OPS_LOG_PATH)
+def list_ops_log(request: Request, principal: CurrentAdmin) -> JSONResponse:
+    """本租户的运营日志，按 id 倒序（最新在前）分页；游标为 id 的十进制文本，
+    next_cursor 同告警列表。
+    """
+    values = _parameters(request, OPS_LOG_LIST_PARAMETERS)
+    action = values.get(ACTION)
+    if action is not None and action not in OPS_ACTIONS:
+        raise _invalid_parameter(ACTION)
+    try:
+        after = parse_cursor(values.get(AFTER))
+    except InvalidParameter as error:
+        raise _invalid_parameter(error.parameter) from None
+    limit = _parse_limit(values.get(LIMIT))
+    tenant_id = principal.tenant_id
+    page = _read(
+        request,
+        lambda connection: admin_queries.read_ops_log(connection, tenant_id, action, after, limit),
+    )
+    items = [_ops_log_representation(entry) for entry in page.items]
     return ok(request, {"items": items, "next_cursor": page.next_cursor})
 
 
