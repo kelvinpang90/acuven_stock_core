@@ -44,6 +44,12 @@ acknowledge_alert；⑧ alert_id 不是后台 ID 形状 422，不存在 404 NOT_
 request_reconciliation；202。
 对账记录（GET reconciliations?after=&limit=）只要求登录：按 started_at、run_id 倒序，
 游标为 started_at 的同样文本加竖线再加 run_id。
+
+设上与解除自动写平台暂停（POST write-pause/set 与 write-pause/clear，CORE-TASK-151）：
+正文只有 reason（必填，规则同断开连接），角色 stock_admin，经 run_admin
+（platform_ops.write_pause_set 与 platform_ops.write_pause_clear）调
+app/services/platform_write_pause.py 的命令体；200。
+读当前状态（GET write-pause）只要求登录；这个租户没有这一行时 paused 为假、其余为 null。
 这几个写接口的上下文的入口与池都为空。
 """
 
@@ -97,6 +103,7 @@ from app.services.admin_queries import (
     ReconciliationRecord,
     is_admin_id,
 )
+from app.services.idempotency import CommandResult, Execution
 from app.services.manual_checks import (
     CHANNEL,
     MANUAL_CHECKS_CREATE,
@@ -115,12 +122,23 @@ from app.services.platform_alerts import (
     record_incident_decision,
 )
 from app.services.platform_reconcile import RECONCILE_OPERATION, request_reconciliation
+from app.services.platform_write_pause import (
+    WRITE_PAUSE_CLEAR,
+    WRITE_PAUSE_SET,
+    WritePauseBody,
+    clear_write_pause,
+    set_write_pause,
+    write_pause_representation,
+)
 
 MANUAL_CHECKS_PATH = "/api/v1/admin/manual-checks"
 ALERTS_PATH = "/api/v1/admin/alerts"
 ALERT_ACK_PATH = ALERTS_PATH + "/{alert_id}/ack"
 INCIDENT_DECISIONS_PATH = "/api/v1/admin/incident-decisions"
 RECONCILIATIONS_PATH = "/api/v1/admin/reconciliations"
+WRITE_PAUSE_PATH = "/api/v1/admin/write-pause"
+WRITE_PAUSE_SET_PATH = WRITE_PAUSE_PATH + "/set"
+WRITE_PAUSE_CLEAR_PATH = WRITE_PAUSE_PATH + "/clear"
 
 CHANNEL_ID = "channel_id"
 CHECKED_FROM = "checked_from"
@@ -227,9 +245,21 @@ class IncidentDecisionRequest(RequestBody):
         return normalize_reason(value)
 
 
+class WritePauseRequest(RequestBody):
+    """设上或解除自动写平台暂停：只有 reason。"""
+
+    reason: str
+
+    @field_validator(REASON)
+    @classmethod
+    def check_reason(cls, value: str) -> str:
+        return normalize_reason(value)
+
+
 creation_body = json_body(ManualCheckCreation)
 empty_body = json_body(EmptyRequest)
 decision_body = json_body(IncidentDecisionRequest)
+write_pause_body = json_body(WritePauseRequest)
 
 
 # --- 查库 ---
@@ -567,3 +597,64 @@ def list_reconciliations(request: Request, principal: CurrentAdmin) -> JSONRespo
     )
     items = [_reconciliation_representation(run) for run in page.items]
     return ok(request, {"items": items, "next_cursor": page.next_cursor})
+
+
+# --- 自动写平台暂停 ---
+
+
+def _change_write_pause(
+    request: Request,
+    write: AdminWrite,
+    body: ParsedBody[WritePauseRequest],
+    role: str,
+    operation: str,
+    command: Callable[[Execution, WritePauseBody], CommandResult],
+) -> Response:
+    """设上与解除共用：上下文的入口与池为空。"""
+    command_body = WritePauseBody(reason=body.model.reason)
+    context = admin_context(
+        request,
+        write.principal,
+        role=role,
+        idempotency_key=write.idempotency_key,
+        channel_id=None,
+        pool_id=None,
+    )
+    return run_admin(
+        request,
+        context,
+        operation,
+        lambda execution: command(execution, command_body),
+        body=body,
+    )
+
+
+@router.post(WRITE_PAUSE_SET_PATH)
+def pause_writes(
+    request: Request,
+    write: AdminWriteAccess,
+    body: Annotated[ParsedBody[WritePauseRequest], Depends(write_pause_body)],
+    role: AdminRole,
+) -> Response:
+    """设上 200；已设上 409 STATE_CONFLICT（命令体判出）；重放同记人工核对。"""
+    return _change_write_pause(request, write, body, role, WRITE_PAUSE_SET, set_write_pause)
+
+
+@router.post(WRITE_PAUSE_CLEAR_PATH)
+def resume_writes(
+    request: Request,
+    write: AdminWriteAccess,
+    body: Annotated[ParsedBody[WritePauseRequest], Depends(write_pause_body)],
+    role: AdminRole,
+) -> Response:
+    """解除 200；未设上 409 STATE_CONFLICT（命令体判出）；重放同记人工核对。"""
+    return _change_write_pause(request, write, body, role, WRITE_PAUSE_CLEAR, clear_write_pause)
+
+
+@router.get(WRITE_PAUSE_PATH)
+def get_write_pause(request: Request, principal: CurrentAdmin) -> JSONResponse:
+    """本租户写入暂停的当前状态；不收查询参数。"""
+    _parameters(request, ())
+    tenant_id = principal.tenant_id
+    pause = _read(request, lambda connection: admin_queries.read_write_pause(connection, tenant_id))
+    return ok(request, write_pause_representation(pause))
