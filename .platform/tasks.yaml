@@ -4906,7 +4906,7 @@ tasks:
     title: 收件箱加改正事件指向原事件的一列，一个事件最多被改正一次，只有人工行能带
     purpose: >-
       按契约 docs/CONTRACT_V1.md 0.26 的 5.10 存放里 platform_events 一行与“改正事件”（第 14 节第 176 条、docs/OPEN_QUESTIONS.md 的 Q-104）的表结构部分。只加列与约束，不写读写它的服务。 迁移 alembic/versions/20261207_0020_platform_event_corrections.py（revision 0020，down_revision 0019，即 CORE-TASK-110 的迁移），模型改 app/models/platform.py 的 PlatformEvent（该模块已在 app/models/__init__.py 与 alembic/env.py 里 import，不用改那两处）。列类型、命名约定与复合外键写法同 CORE-TASK-093。 platform_events 加列 corrects_event_row_id（与 event_row_id 同类型，可空、默认空）：改正事件指向它改正的那个收件箱行。约束：一，唯一约束 (tenant_id, event_row_id)，供下面的复合外键引用（event_row_id 本来就是主键，加它不挡任何现有数据）；二，唯一约束 (tenant_id, corrects_event_row_id)，一个事件最多被改正一次（MySQL 唯一索引允许多个 NULL，别的行不受影响）；三，复合外键 (tenant_id, corrects_event_row_id) 到 platform_events (tenant_id, event_row_id)，照契约 10 第 1 条的租户约定，指向的只能是同租户的收件箱行；四，检查约束：corrects_event_row_id 为空或 source 为 manual（自动来源不会是改正事件，补的）；五，检查约束：corrects_event_row_id 不等于 event_row_id（补的）。约定名超过 MySQL 64 个字符的显式命名，约束名互不为子串（测试按子串认约束，同 CORE-TASK-093）。被指向的行须属于同一订单、动作相同、result 为 attention，这几条跨行，写不成 CHECK，由服务判（CORE-TASK-160）。 downgrade 反向：先删外键，再删两条唯一约束、两条检查约束与这一列。 明确不做：改正事件的规则、服务与接口（CORE-TASK-159、160、161）；改 purge_tenant（它关掉外键检查再删，自引用外键不挡）。
-    status: ready
+    status: done
     depends_on:
     - CORE-TASK-110
     acceptance_criteria:
