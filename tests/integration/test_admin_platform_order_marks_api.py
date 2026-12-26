@@ -360,7 +360,10 @@ def test_the_same_key_replays(client, engine, setup, admin, operation, body, nam
     log = ops_log_of(engine, world)
 
     again = client.post(path, json=body, headers=admin.headers(key))
-    assert data_of(again) == data
+    # 重放返回存下的原响应（request_id 是第一次的），不能再用 data_of 对照本次的 X-Request-ID
+    assert again.status_code == 200
+    assert again.json() == first.json()
+    assert again.json()["data"] == data
     assert again.headers["Idempotency-Replayed"] == "true"
     [record] = records_of(engine, world, name)
     assert record["idempotency_key"] == key
