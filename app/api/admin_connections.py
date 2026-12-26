@@ -34,6 +34,16 @@ auto）与 reason（必填，规则同断开），多出来的键或 null 422；
 （platform_connections.mode）调 switch_mode。⑧ 判格式、不存在、别的租户与不是 platform 入口；
 切到 auto 时入口还须 active，切到 manual 时 inactive 的也可以；不判主密钥与适配器。
 200 的 data 为命令体在同一事务里读出的这个连接在列表里的表示；命令体的拒绝原样回。
+
+规格列表（GET {channel_id}/models，后台平台商品页逐行确认）：要求登录、不要求角色，
+不收查询参数。调平台之前按先后只报第一个、什么也不写：预检同断开（inactive 的入口也可以读），
+连接不是 active 409 STATE_CONFLICT（connection_not_active 与连接的 status，没有连接行按
+not_connected），能力不合格或 read_models 不是 available 409（capability_unavailable），
+主密钥未配置、没有适配器 503，access 密文为空或解不开 409（token_unreadable）。读完回滚，
+事务外调平台；平台的失败转成 409 或 503、只经 describe_error 记一行，不改连接、不写运营日志
+与告警（授权失效由刷新令牌与补拉作业发现）。200 的 data 为 channel_id、platform 与 items，
+不分页：平台给的规格按两个 ID 升序、同一对只留第一条，每项带这个入口上同一对 ID 的平台商品
+（不论 active 与否，没有为 null）。
 """
 
 import logging
@@ -69,24 +79,42 @@ from app.api.requests import (
 )
 from app.domain.catalog import ACTIVE, normalize_reason
 from app.domain.channels import PLATFORM
-from app.domain.platform_auth import auto_sync_allowed, normalize_capabilities
+from app.domain.platform_auth import (
+    AVAILABLE,
+    READ_MODELS,
+    auto_sync_allowed,
+    normalize_capabilities,
+)
+from app.domain.platform_cipher import TokenDecryptError
 from app.domain.requests import STOCK_ADMIN
-from app.models.platform_ops import AUTO, MODES
-from app.platforms.base import PlatformAdapter
+from app.models.platform_ops import AUTO, MODES, NOT_CONNECTED
+from app.platforms.base import (
+    AuthFailed,
+    AuthRevoked,
+    PlatformAdapter,
+    PlatformError,
+    PlatformModel,
+    RateLimited,
+    Unknown,
+    describe_error,
+)
 from app.services import admin_queries
 from app.services.admin_queries import ChannelEntry, ConnectionRecord, is_admin_id
 from app.services.idempotency import CommandResult, Execution
+from app.services.listings import ListingRecord, listing_representation
 from app.services.platform_connections import (
     ADAPTER_MISSING,
     CHANNEL,
     EXPIRED,
     FAILED,
     REDIRECT_OK,
+    STATE_CONFLICT,
     TOKEN_KEY_MISSING,
     DisconnectBody,
     ModeBody,
     authorize_redirect,
     disconnect_connection,
+    list_platform_models,
     start_authorization,
     switch_mode,
 )
@@ -96,6 +124,7 @@ CONNECTION_PATH = CONNECTIONS_PATH + "/{channel_id}"
 AUTHORIZE_PATH = CONNECTION_PATH + "/authorize"
 DISCONNECT_PATH = CONNECTION_PATH + "/disconnect"
 MODE_PATH = CONNECTION_PATH + "/mode"
+MODELS_PATH = CONNECTION_PATH + "/models"
 AUTHORIZE_REDIRECT_PATH = CONNECTIONS_PATH + "/authorize-redirect"
 # 后台的连接页；跳转不成时回到这里，带上 oauth=<结果>。
 CONNECTIONS_PAGE = "/admin/connections"
@@ -110,6 +139,15 @@ OAUTH_STATE_ID = "oauth_state_id"
 OAUTH = "oauth"
 REASON = "reason"
 REDIRECT_PARAMETERS = (OAUTH_STATE_ID,)
+
+# 规格列表拒绝时 details.reason（另有 TOKEN_KEY_MISSING、ADAPTER_MISSING）。
+CONNECTION_NOT_ACTIVE = "connection_not_active"
+CAPABILITY_UNAVAILABLE = "capability_unavailable"
+TOKEN_UNREADABLE = "token_unreadable"
+PLATFORM_AUTH_FAILED = "platform_auth_failed"
+PLATFORM_RATE_LIMITED = "platform_rate_limited"
+PLATFORM_UNKNOWN = "platform_unknown"
+PLATFORM_REJECTED = "platform_rejected"
 
 # 整页跳转的 303 都带这两个头：不缓存，跳到平台时不带 Referer。
 REDIRECT_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
@@ -440,3 +478,112 @@ def change_mode(
         pool_id=None,
     )
     return run_admin(request, context, CONNECTIONS_MODE, command, body=body)
+
+
+# --- 规格列表 ---
+
+
+def _conflict(details: dict[str, Any], message: str) -> ApiError:
+    return ApiError(409, STATE_CONFLICT, message, details=details)
+
+
+def _reads_models(stored: Any) -> bool:
+    """能力过得了 normalize，且 read_models 是 available。"""
+    try:
+        capabilities = normalize_capabilities(stored)
+    except (TypeError, ValueError):
+        return False
+    return capabilities[READ_MODELS] == AVAILABLE
+
+
+def _platform_failure(exc: PlatformError) -> ApiError:
+    if isinstance(exc, AuthRevoked | AuthFailed):
+        return _conflict({"reason": PLATFORM_AUTH_FAILED}, "the platform refused the token")
+    if isinstance(exc, RateLimited):
+        details = {
+            "reason": PLATFORM_RATE_LIMITED,
+            "retry_after_seconds": exc.retry_after_seconds,
+        }
+        return ApiError(503, UNAVAILABLE, "the platform is rate limiting", details=details)
+    if isinstance(exc, Unknown):
+        details = {"reason": PLATFORM_UNKNOWN}
+        return ApiError(503, UNAVAILABLE, "the platform result is unknown", details=details)
+    # Rejected 与其余 PlatformError。
+    details = {"reason": PLATFORM_REJECTED, "platform_code": exc.code}
+    return ApiError(503, UNAVAILABLE, "the platform rejected the call", details=details)
+
+
+def _model_items(
+    models: Sequence[PlatformModel], listings: Sequence[ListingRecord]
+) -> list[dict[str, Any]]:
+    """按 (item_id, model_id) 升序（字符的码点）；同一对只留第一条，ID 与名字照原样。"""
+    linked = {(row.platform_item_id, row.platform_model_id): row for row in listings}
+    first: dict[tuple[str, str], PlatformModel] = {}
+    for model in models:
+        first.setdefault((model.item_id, model.model_id), model)
+    items = []
+    for pair in sorted(first):
+        model, listing = first[pair], linked.get(pair)
+        items.append(
+            {
+                "platform_item_id": model.item_id,
+                "platform_model_id": model.model_id,
+                "name": model.name,
+                "listing": None if listing is None else listing_representation(listing),
+            }
+        )
+    return items
+
+
+@router.get(MODELS_PATH)
+def list_models(request: Request, channel_id: str, principal: CurrentAdmin) -> JSONResponse:
+    """这个入口在平台上的全部规格，每项带这个入口上挂着的平台商品；不分页、什么也不写。"""
+    _parameters(request, ())
+    _platform_channel(request, principal, channel_id, active_only=False)
+    tenant_id = principal.tenant_id
+    access = _read(
+        request,
+        lambda connection: admin_queries.read_connection_access(connection, tenant_id, channel_id),
+    )
+    status = NOT_CONNECTED if access is None else access.status
+    if access is None or status != ACTIVE:
+        details = {"reason": CONNECTION_NOT_ACTIVE, "status": status}
+        raise _conflict(details, "the connection is not active")
+    if not _reads_models(access.capabilities):
+        raise _conflict({"reason": CAPABILITY_UNAVAILABLE}, "the connection cannot read models")
+    key = _token_key(request)
+    if key is None:
+        raise _not_configured(TOKEN_KEY_MISSING, "the platform token key is not configured")
+    adapter = _adapters(request).get(access.platform)
+    if adapter is None:
+        raise _not_configured(ADAPTER_MISSING, "no adapter for the platform")
+    # _read 读完已回滚：调平台时本请求的连接上没有打开的事务。
+    try:
+        models = list_platform_models(
+            adapter,
+            key,
+            tenant_id=tenant_id,
+            channel_id=channel_id,
+            platform_shop_id=access.platform_shop_id,
+            access_token_ciphertext=access.access_token_ciphertext,
+        )
+    except TokenDecryptError:
+        raise _conflict({"reason": TOKEN_UNREADABLE}, "the access token cannot be read") from None
+    except PlatformError as exc:
+        _log.warning(
+            "list models %s: %s (request_id=%s)",
+            channel_id,
+            describe_error(exc),
+            request.state.request_id,
+        )
+        raise _platform_failure(exc) from None
+    listings = _read(
+        request,
+        lambda connection: admin_queries.read_channel_listings(connection, tenant_id, channel_id),
+    )
+    data = {
+        "channel_id": channel_id,
+        "platform": access.platform,
+        "items": _model_items(models, listings),
+    }
+    return ok(request, data)

@@ -20,6 +20,8 @@
 - switch_mode：人工与自动之间切换模式，给 run_admin 用的命令体（设计 6.2 第 5 条，契约 0.22
   §3.2）。切到自动时记下接管点、定补拉游标；从自动切到人工时清空这个入口各配额行的人工确认值
   （契约 0.24 §3.2）。写 connection_mode_changed 运营日志。
+- list_platform_models：解出 access 令牌、调适配器读店铺的规格列表（后台平台商品页用）。
+  不碰数据库，调用方先结束读事务；解不开与平台的异常原样往外抛。不改连接、不写日志与告警。
 
 平台只经 app/platforms/base.py 的协议调用，且都在数据库事务之外（设计第 10 节）。
 日志与告警里不带令牌与平台返回的原文，异常只经 describe_error 记类名与错误码。
@@ -97,8 +99,10 @@ from app.platforms.base import (
     AuthRevoked,
     PlatformAdapter,
     PlatformError,
+    PlatformModel,
     RateLimited,
     Rejected,
+    ShopAuth,
     TokenGrant,
     Unknown,
     describe_error,
@@ -914,6 +918,35 @@ def complete_authorization(
         return FAILED
     _log.info("oauth callback %s/%s: authorized", pending.tenant_id, pending.channel_id)
     return AUTHORIZED
+
+
+# --- 读规格列表 ---
+
+
+def list_platform_models(
+    adapter: PlatformAdapter,
+    key: bytes,
+    *,
+    tenant_id: str,
+    channel_id: str,
+    platform_shop_id: str,
+    access_token_ciphertext: bytes | None,
+) -> list[PlatformModel]:
+    """店铺在平台上的全部规格，照适配器给的原样返回。
+
+    access 密文为空或解不开抛 TokenDecryptError；平台的异常原样往外抛。不碰数据库：
+    调用时连接上没有打开的事务（设计第 10 节）。
+    """
+    if not access_token_ciphertext:
+        raise TokenDecryptError("no access token")
+    access_token = decrypt_token(
+        key,
+        access_token_ciphertext,
+        tenant_id=tenant_id,
+        channel_id=channel_id,
+        kind=ACCESS,
+    )
+    return adapter.list_models(ShopAuth(platform_shop_id, access_token))
 
 
 # --- 断开 ---

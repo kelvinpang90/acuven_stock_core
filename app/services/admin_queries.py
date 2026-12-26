@@ -1,4 +1,5 @@
-"""后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单、人工核对、平台连接、
+"""后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单、人工核对、平台连接
+（连同读规格列表要的连接行与入口的全部平台商品）、
 告警、对账记录、自动写平台暂停与盘点前的收件箱检查（契约 §8.6 第 2 条、§3.1、§3.2、§2.9、
 §5.10、§8.3 的 INBOX_NOT_DRAINED，0.22），
 以及之后的后台接口共用的 ID 形状校验与列表分页规则。
@@ -32,7 +33,7 @@ read_* 都按租户过滤（read_channel_entry 与各“所属租户”的查询
 """
 
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any
 
@@ -1167,6 +1168,61 @@ def read_connections(
         values["inbox_backlog"] = int(values["inbox_backlog"])
         records.append(ConnectionRecord(**values))
     return records
+
+
+@dataclass(frozen=True)
+class ConnectionAccess:
+    """读平台规格列表要的连接行与入口的列；access 密文只交给服务解密，repr 不带它。"""
+
+    platform: str
+    platform_shop_id: str
+    status: str
+    capabilities: Any  # 库里存的原样，由接口 normalize
+    access_token_ciphertext: bytes | None = field(repr=False)
+
+
+def read_connection_access(
+    connection: Connection, tenant_id: str, channel_id: str
+) -> ConnectionAccess | None:
+    """本租户这个 platform 入口的连接行连同入口的平台与店铺 ID；没有连接行为 None。"""
+    statement = (
+        select(
+            SalesChannel.platform,
+            SalesChannel.platform_shop_id,
+            PlatformConnection.status,
+            PlatformConnection.capabilities,
+            PlatformConnection.access_token_ciphertext,
+        )
+        .select_from(SalesChannel)
+        .join(
+            PlatformConnection,
+            and_(
+                PlatformConnection.tenant_id == SalesChannel.tenant_id,
+                PlatformConnection.channel_id == SalesChannel.channel_id,
+            ),
+        )
+        .where(
+            SalesChannel.tenant_id == tenant_id,
+            SalesChannel.channel_id == channel_id,
+            SalesChannel.kind == PLATFORM,
+        )
+    )
+    row = connection.execute(statement).mappings().first()
+    return None if row is None else ConnectionAccess(**row)
+
+
+def read_channel_listings(
+    connection: Connection, tenant_id: str, channel_id: str
+) -> list[ListingRecord]:
+    """本租户这个入口的全部平台商品（不论 active 与否），按 platform_item_id、
+    platform_model_id 升序；这一对在一个入口里唯一。不分页（V1 的 SKU 少于 100 个）。
+    """
+    statement = (
+        select(*_LISTING_COLUMNS)
+        .where(SkuListing.tenant_id == tenant_id, SkuListing.channel_id == channel_id)
+        .order_by(SkuListing.platform_item_id, SkuListing.platform_model_id)
+    )
+    return [ListingRecord(**row) for row in connection.execute(statement).mappings()]
 
 
 # --- 盘点单 ---
