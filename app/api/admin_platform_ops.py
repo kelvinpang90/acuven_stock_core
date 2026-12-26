@@ -1,5 +1,8 @@
 """后台的平台运营操作：记人工核对与人工核对列表（契约 §8.6 第 2 条的运营操作、§3.2 的
-manual_checks 与人工核对逾期规则，Q-99，0.22）。
+manual_checks 与人工核对逾期规则，Q-99，0.22），
+以及告警列表与确认、继续销售或停售的决定、手动发起对账与对账记录
+（§8.6 第 2 条的运营操作与自查页、§3.2 的 platform_alerts、reconciliation_runs
+与 platform_ops_log，CORE-TASK-125）。
 
 只在后台开关为真时由 create_app 挂上；检查顺序与执行器见 app/api/admin_executor.py。
 
@@ -21,6 +24,27 @@ found_discrepancy 为布尔；note 可省略，给了就去首尾空白后 1 到
 分页照后台列表规则（app/services/admin_queries.py），游标为 checked_until 的 RFC 3339
 微秒 Z 文本加竖线再加 manual_check_id：两段都要合格，时间同样不早于 2000-01-01T00:00:00Z，
 否则 422。响应另带 overdue（这个入口的人工核对是否逾期）。
+
+告警列表（GET alerts?acked=&after=&limit=）只要求登录：
+acked 取 true 或 false（不带为 false），其余值 422；按 created_at、alert_id 倒序，
+游标为 created_at 的同样文本加竖线再加 alert_id，判法同人工核对列表的游标。
+确认告警（POST alerts/{alert_id}/ack）：正文为空对象，角色同记人工核对，
+经 run_admin（platform_alerts.ack）调 app/services/platform_alerts.py 的
+acknowledge_alert；⑧ alert_id 不是后台 ID 形状 422，不存在 404 NOT_FOUND，
+属于别的租户经 admin_not_found。
+
+继续销售或停售的决定（POST incident-decisions）：正文 decision
+（continue_selling 或 stop_selling）、channel_id（可省略，不能为 null）与 reason
+（必填，规则同断开连接），角色同上，经 run_admin（platform_ops.incident_decision）
+调 record_incident_decision。⑧ 给了 channel_id 时判法同断开连接：不存在 404，
+别的租户另记 cross_tenant，不是 platform 入口 422，inactive 的也可以。
+
+手动发起对账（POST reconciliations）：正文为空对象，角色 stock_admin，
+经 run_admin（platform_ops.reconcile）调 app/services/platform_reconcile.py 的
+request_reconciliation；202。
+对账记录（GET reconciliations?after=&limit=）只要求登录：按 started_at、run_id 倒序，
+游标为 started_at 的同样文本加竖线再加 run_id。
+这几个写接口的上下文的入口与池都为空。
 """
 
 import logging
@@ -43,6 +67,7 @@ from app.api.admin_executor import (
     run_admin,
 )
 from app.api.admin_session import AdminPrincipal, require_admin
+from app.api.catalog import format_timestamp
 from app.api.errors import NOT_FOUND, ApiError, invalid_request, ok
 from app.api.requests import (
     ParsedBody,
@@ -52,7 +77,15 @@ from app.api.requests import (
     request_connection,
     unavailable,
 )
-from app.domain.catalog import ACTIVE, AFTER, LIMIT, InvalidField, InvalidParameter, parse_limit
+from app.domain.catalog import (
+    ACTIVE,
+    AFTER,
+    LIMIT,
+    InvalidField,
+    InvalidParameter,
+    normalize_reason,
+    parse_limit,
+)
 from app.domain.channels import PLATFORM
 from app.domain.reconciliation import WINDOW_MIN
 from app.domain.requests import STOCK_ADMIN, STOCK_OPERATOR
@@ -61,6 +94,7 @@ from app.services import admin_queries
 from app.services.admin_queries import (
     MANUAL_CHECK_CURSOR_SEPARATOR,
     ChannelEntry,
+    ReconciliationRecord,
     is_admin_id,
 )
 from app.services.manual_checks import (
@@ -70,14 +104,37 @@ from app.services.manual_checks import (
     manual_check_representation,
     record_manual_check,
 )
+from app.services.platform_alerts import (
+    ALERT,
+    ALERTS_ACK,
+    DECISIONS,
+    INCIDENT_DECISIONS_CREATE,
+    IncidentDecisionBody,
+    acknowledge_alert,
+    alert_representation,
+    record_incident_decision,
+)
+from app.services.platform_reconcile import RECONCILE_OPERATION, request_reconciliation
 
 MANUAL_CHECKS_PATH = "/api/v1/admin/manual-checks"
+ALERTS_PATH = "/api/v1/admin/alerts"
+ALERT_ACK_PATH = ALERTS_PATH + "/{alert_id}/ack"
+INCIDENT_DECISIONS_PATH = "/api/v1/admin/incident-decisions"
+RECONCILIATIONS_PATH = "/api/v1/admin/reconciliations"
 
 CHANNEL_ID = "channel_id"
 CHECKED_FROM = "checked_from"
 CHECKED_UNTIL = "checked_until"
 NOTE = "note"
+ALERT_ID = "alert_id"
+ACKED = "acked"
+DECISION = "decision"
+REASON = "reason"
 LIST_PARAMETERS = (CHANNEL_ID, AFTER, LIMIT)
+ALERT_LIST_PARAMETERS = (ACKED, AFTER, LIMIT)
+RECONCILIATION_LIST_PARAMETERS = (AFTER, LIMIT)
+# acked 的两个取值。
+BOOLEANS = {"true": True, "false": False}
 
 _log = logging.getLogger("app.api")
 
@@ -86,6 +143,7 @@ router = APIRouter()
 CurrentAdmin = Annotated[AdminPrincipal, Depends(require_admin)]
 AdminWriteAccess = Annotated[AdminWrite, Depends(require_admin_write)]
 StockRole = Annotated[str, Depends(assert_role({STOCK_OPERATOR, STOCK_ADMIN}))]
+AdminRole = Annotated[str, Depends(assert_role({STOCK_ADMIN}))]
 
 
 # --- 请求体 ---
@@ -130,7 +188,48 @@ class ManualCheckCreation(RequestBody):
         return normalize_note(value)
 
 
+class EmptyRequest(RequestBody):
+    """确认告警与手动发起对账的正文：空对象，有键 422。"""
+
+
+class IncidentDecisionRequest(RequestBody):
+    """继续销售或停售的决定；channel_id 可省略，不能为 null。"""
+
+    decision: str
+    channel_id: str | None = None
+    reason: str
+
+    @field_validator(DECISION)
+    @classmethod
+    def check_decision(cls, value: str) -> str:
+        if value not in DECISIONS:
+            raise InvalidField(DECISION)
+        return value
+
+    @field_validator(CHANNEL_ID, mode="before")
+    @classmethod
+    def reject_null_channel_id(cls, value: Any) -> Any:
+        # 省略时取默认值、不经校验；只有显式的 null 走到这里。
+        if value is None:
+            raise InvalidField(CHANNEL_ID)
+        return value
+
+    @field_validator(CHANNEL_ID)
+    @classmethod
+    def check_channel_id(cls, value: str | None) -> str | None:
+        if not is_admin_id(value):
+            raise InvalidField(CHANNEL_ID)
+        return value
+
+    @field_validator(REASON)
+    @classmethod
+    def check_reason(cls, value: str) -> str:
+        return normalize_reason(value)
+
+
 creation_body = json_body(ManualCheckCreation)
+empty_body = json_body(EmptyRequest)
+decision_body = json_body(IncidentDecisionRequest)
 
 
 # --- 查库 ---
@@ -266,20 +365,29 @@ def _invalid_parameter(parameter: str) -> ApiError:
 
 
 def _parse_cursor(value: str | None) -> tuple[datetime, str] | None:
-    """after：checked_until 的 RFC 3339 文本加竖线再加 manual_check_id；不带为 None。"""
+    """after：排序时间（人工核对的 checked_until、告警的 created_at、对账的 started_at）的
+    RFC 3339 文本加竖线再加 ID；不带为 None。
+    """
     if value is None:
         return None
     parts = value.split(MANUAL_CHECK_CURSOR_SEPARATOR)
     if len(parts) != 2:
         raise _invalid_parameter(AFTER)
-    timestamp, manual_check_id = parts
+    timestamp, object_id = parts
     try:
-        checked_until = parse_occurred_at(timestamp)
+        at = parse_occurred_at(timestamp)
     except InvalidField:
         raise _invalid_parameter(AFTER) from None
-    if checked_until < WINDOW_MIN or not is_admin_id(manual_check_id):
+    if at < WINDOW_MIN or not is_admin_id(object_id):
         raise _invalid_parameter(AFTER)
-    return checked_until, manual_check_id
+    return at, object_id
+
+
+def _parse_limit(value: str | None) -> int:
+    try:
+        return parse_limit(value)
+    except InvalidParameter as error:
+        raise _invalid_parameter(error.parameter) from None
 
 
 # --- 读接口 ---
@@ -295,10 +403,7 @@ def list_manual_checks(request: Request, principal: CurrentAdmin) -> JSONRespons
     if channel_id is None or not is_admin_id(channel_id):
         raise _invalid_parameter(CHANNEL_ID)
     after = _parse_cursor(values.get(AFTER))
-    try:
-        limit = parse_limit(values.get(LIMIT))
-    except InvalidParameter as error:
-        raise _invalid_parameter(error.parameter) from None
+    limit = _parse_limit(values.get(LIMIT))
     entry = _read(
         request, lambda connection: admin_queries.read_channel_entry(connection, channel_id)
     )
@@ -313,3 +418,152 @@ def list_manual_checks(request: Request, principal: CurrentAdmin) -> JSONRespons
     items = [manual_check_representation(check) for check in checks.page.items]
     data = {"items": items, "next_cursor": checks.page.next_cursor, "overdue": checks.overdue}
     return ok(request, data)
+
+
+# --- 告警 ---
+
+
+@router.get(ALERTS_PATH)
+def list_alerts(request: Request, principal: CurrentAdmin) -> JSONResponse:
+    """本租户未确认（默认）或已确认的告警，按 created_at、alert_id 倒序分页；
+    有第 limit+1 条时 next_cursor 为这一页最后一条的游标文本，否则为 null。
+    """
+    values = _parameters(request, ALERT_LIST_PARAMETERS)
+    acked_value = values.get(ACKED, "false")
+    if acked_value not in BOOLEANS:
+        raise _invalid_parameter(ACKED)
+    acked = BOOLEANS[acked_value]
+    after = _parse_cursor(values.get(AFTER))
+    limit = _parse_limit(values.get(LIMIT))
+    tenant_id = principal.tenant_id
+    page = _read(
+        request,
+        lambda connection: admin_queries.read_alerts(connection, tenant_id, acked, after, limit),
+    )
+    items = [alert_representation(alert) for alert in page.items]
+    return ok(request, {"items": items, "next_cursor": page.next_cursor})
+
+
+@router.post(ALERT_ACK_PATH)
+def acknowledge(
+    request: Request,
+    alert_id: str,
+    write: AdminWriteAccess,
+    body: Annotated[ParsedBody[EmptyRequest], Depends(empty_body)],
+    role: StockRole,
+) -> Response:
+    """确认 200；已确认 409 STATE_CONFLICT（命令体判出）；重放同记人工核对。"""
+    principal = write.principal
+    if not is_admin_id(alert_id):
+        raise _invalid_parameter(ALERT_ID)
+    owner = _read(request, lambda connection: admin_queries.alert_owner(connection, alert_id))
+    if owner is None:
+        raise ApiError(404, NOT_FOUND, f"{ALERT} not found")
+    if owner != principal.tenant_id:
+        raise admin_not_found(
+            request, principal, object_type=ALERT, object_id=alert_id, code=NOT_FOUND
+        )
+    context = admin_context(
+        request,
+        principal,
+        role=role,
+        idempotency_key=write.idempotency_key,
+        channel_id=None,
+        pool_id=None,
+    )
+    return run_admin(
+        request,
+        context,
+        ALERTS_ACK,
+        lambda execution: acknowledge_alert(execution, alert_id),
+        body=body,
+    )
+
+
+# --- 继续销售或停售的决定 ---
+
+
+@router.post(INCIDENT_DECISIONS_PATH)
+def create_incident_decision(
+    request: Request,
+    write: AdminWriteAccess,
+    body: Annotated[ParsedBody[IncidentDecisionRequest], Depends(decision_body)],
+    role: StockRole,
+) -> Response:
+    """记下 201；只写一条运营日志；重放同记人工核对。"""
+    principal = write.principal
+    model = body.model
+    channel_id = model.channel_id
+    if channel_id is not None:
+        entry = _read(
+            request, lambda connection: admin_queries.read_channel_entry(connection, channel_id)
+        )
+        _platform_channel(request, principal, channel_id, entry, active_only=False)
+    command_body = IncidentDecisionBody(
+        decision=model.decision, channel_id=channel_id, reason=model.reason
+    )
+    context = admin_context(
+        request,
+        principal,
+        role=role,
+        idempotency_key=write.idempotency_key,
+        channel_id=None,
+        pool_id=None,
+    )
+    return run_admin(
+        request,
+        context,
+        INCIDENT_DECISIONS_CREATE,
+        lambda execution: record_incident_decision(execution, command_body),
+        body=body,
+    )
+
+
+# --- 对账 ---
+
+
+def _reconciliation_representation(run: ReconciliationRecord) -> dict[str, Any]:
+    return {
+        "run_id": run.run_id,
+        "trigger": run.trigger,
+        "actor_ref": run.actor_ref,
+        "started_at": format_timestamp(run.started_at),
+        "finished_at": None if run.finished_at is None else format_timestamp(run.finished_at),
+        "discrepancy_count": run.discrepancy_count,
+    }
+
+
+@router.post(RECONCILIATIONS_PATH)
+def start_reconciliation(
+    request: Request,
+    write: AdminWriteAccess,
+    body: Annotated[ParsedBody[EmptyRequest], Depends(empty_body)],
+    role: AdminRole,
+) -> Response:
+    """发起 202（作业在一分钟内执行）；已有未完成的 409 STATE_CONFLICT；
+    重放同记人工核对。
+    """
+    context = admin_context(
+        request,
+        write.principal,
+        role=role,
+        idempotency_key=write.idempotency_key,
+        channel_id=None,
+        pool_id=None,
+    )
+    return run_admin(request, context, RECONCILE_OPERATION, request_reconciliation, body=body)
+
+
+@router.get(RECONCILIATIONS_PATH)
+def list_reconciliations(request: Request, principal: CurrentAdmin) -> JSONResponse:
+    """本租户的对账，按 started_at、run_id 倒序分页；next_cursor 同告警列表。"""
+    values = _parameters(request, RECONCILIATION_LIST_PARAMETERS)
+    after = _parse_cursor(values.get(AFTER))
+    limit = _parse_limit(values.get(LIMIT))
+    tenant_id = principal.tenant_id
+    page = _read(
+        request,
+        lambda connection: admin_queries.read_reconciliations(connection, tenant_id, after, limit),
+    )
+    items = [_reconciliation_representation(run) for run in page.items]
+    return ok(request, {"items": items, "next_cursor": page.next_cursor})

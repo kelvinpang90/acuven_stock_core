@@ -1,5 +1,5 @@
-"""后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单、人工核对、平台连接
-与盘点前的收件箱检查（契约 §8.6 第 2 条、§3.1、§3.2、§2.9、§5.10、§8.3 的
+"""后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单、人工核对、平台连接、
+告警、对账记录与盘点前的收件箱检查（契约 §8.6 第 2 条、§3.1、§3.2、§2.9、§5.10、§8.3 的
 INBOX_NOT_DRAINED，0.22），
 以及之后的后台接口共用的 ID 形状校验与列表分页规则。
 
@@ -19,7 +19,9 @@ next_cursor 的原样文本，即上一页最后一条的排序键，按列表�
   平台订单：platform_order_row_id 倒序（最新在前），游标为 platform_order_row_id；
   人工核对：checked_until 倒序、再按 manual_check_id 倒序，游标为 checked_until 的
   RFC 3339 微秒 Z 文本加竖线再加 manual_check_id；
-  盘点单：count_id 倒序（最新在前），游标为 count_id。
+  盘点单：count_id 倒序（最新在前），游标为 count_id；
+  告警：created_at 倒序、再按 alert_id 倒序，游标为 created_at 的同样文本加竖线再加 alert_id；
+  对账：started_at 倒序、再按 run_id 倒序，游标为 started_at 的同样文本加竖线再加 run_id。
 
 read_* 都按租户过滤（read_channel_entry 与各“所属租户”的查询除外：它们判跨租户），
 不管事务的结束：调用方在自己的连接上读完再结束事务；都是普通读，不加锁。
@@ -59,7 +61,13 @@ from app.models.platform import (
     PoolAllocation,
     SkuListing,
 )
-from app.models.platform_ops import ManualCheck, PlatformConnection
+from app.models.platform_ops import (
+    ManualCheck,
+    PlatformAlert,
+    PlatformConnection,
+    PlatformOpsLog,
+    ReconciliationRun,
+)
 from app.services.allocations import is_valid_id
 from app.services.counts import CountLineRecord, CountRecord
 from app.services.listings import ListingRecord, listing_owner, read_listing
@@ -68,6 +76,7 @@ from app.services.manual_checks import (
     ManualCheckRecord,
     manual_check_record,
 )
+from app.services.platform_alerts import AlertRecord, alerts_statement
 from app.services.stock import format_timestamp
 
 # 没有 pool_allocations 行时的安全库存：同一个列默认值（契约 §3.1，字面量 2）；
@@ -709,6 +718,111 @@ def read_manual_checks(
     records = [manual_check_record(row) for row in connection.execute(statement).mappings()]
     overdue = _manual_check_overdue(connection, tenant_id, channel_id)
     return ManualCheckList(_page(records, limit, manual_check_cursor), overdue)
+
+
+# --- 告警 ---
+
+
+def timestamp_cursor(at: datetime, object_id: str) -> str:
+    """时间的 RFC 3339 微秒 Z 文本加竖线再加 ID（告警与对账列表的游标）。"""
+    return f"{format_timestamp(at)}{MANUAL_CHECK_CURSOR_SEPARATOR}{object_id}"
+
+
+def alert_owner(connection: Connection, alert_id: str) -> str | None:
+    """这条告警所属的租户（不存在为 None）；不按租户过滤，供接口判跨租户。"""
+    statement = select(PlatformAlert.tenant_id).where(PlatformAlert.alert_id == alert_id)
+    return connection.execute(statement).scalar_one_or_none()
+
+
+def read_alerts(
+    connection: Connection,
+    tenant_id: str,
+    acked: bool,
+    after: tuple[datetime, str] | None,
+    limit: int,
+) -> Page[AlertRecord]:
+    """本租户已确认（acked 为真）或未确认的告警，按 (created_at, alert_id) 倒序、
+    严格在 after 之后；after 是已校验过的 (created_at, alert_id)。一条语句读完。
+    """
+    statement = alerts_statement(tenant_id)
+    if acked:
+        statement = statement.where(PlatformAlert.acked_at.is_not(None))
+    else:
+        statement = statement.where(PlatformAlert.acked_at.is_(None))
+    if after is not None:
+        created_at, alert_id = after
+        statement = statement.where(
+            or_(
+                PlatformAlert.created_at < created_at,
+                and_(PlatformAlert.created_at == created_at, PlatformAlert.alert_id < alert_id),
+            )
+        )
+    order = (PlatformAlert.created_at.desc(), PlatformAlert.alert_id.desc())
+    statement = statement.order_by(*order).limit(limit + 1)
+    records = [AlertRecord(**row) for row in connection.execute(statement).mappings()]
+    return _page(records, limit, lambda alert: timestamp_cursor(alert.created_at, alert.alert_id))
+
+
+# --- 对账记录 ---
+
+
+@dataclass(frozen=True)
+class ReconciliationRecord:
+    """reconciliation_runs 的一行；actor_ref 取 reconciliation_started 运营日志的，
+    定时的为空。
+    """
+
+    run_id: str
+    trigger: str
+    actor_ref: str | None
+    started_at: datetime
+    finished_at: datetime | None
+    discrepancy_count: int | None
+
+
+def read_reconciliations(
+    connection: Connection,
+    tenant_id: str,
+    after: tuple[datetime, str] | None,
+    limit: int,
+) -> Page[ReconciliationRecord]:
+    """本租户的对账，按 (started_at, run_id) 倒序、严格在 after 之后；
+    after 是已校验过的 (started_at, run_id)。一条语句读完。
+    """
+    # action 与 object_type 同 platform_reconcile 的常量；那里的导入链连到平台连接服务，
+    # 而平台连接服务导入本模块，所以这里不导入它。
+    actor_ref = (
+        select(PlatformOpsLog.actor_ref)
+        .where(
+            PlatformOpsLog.tenant_id == ReconciliationRun.tenant_id,
+            PlatformOpsLog.action == "reconciliation_started",
+            PlatformOpsLog.object_type == "reconciliation",
+            PlatformOpsLog.object_id == ReconciliationRun.run_id,
+        )
+        .order_by(PlatformOpsLog.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    statement = select(
+        ReconciliationRun.run_id,
+        ReconciliationRun.trigger,
+        actor_ref.label("actor_ref"),
+        ReconciliationRun.started_at,
+        ReconciliationRun.finished_at,
+        ReconciliationRun.discrepancy_count,
+    ).where(ReconciliationRun.tenant_id == tenant_id)
+    if after is not None:
+        at, run_id = after
+        statement = statement.where(
+            or_(
+                ReconciliationRun.started_at < at,
+                and_(ReconciliationRun.started_at == at, ReconciliationRun.run_id < run_id),
+            )
+        )
+    order = (ReconciliationRun.started_at.desc(), ReconciliationRun.run_id.desc())
+    statement = statement.order_by(*order).limit(limit + 1)
+    records = [ReconciliationRecord(**row) for row in connection.execute(statement).mappings()]
+    return _page(records, limit, lambda run: timestamp_cursor(run.started_at, run.run_id))
 
 
 # --- 平台连接 ---

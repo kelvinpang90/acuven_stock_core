@@ -17,10 +17,24 @@ notify_round 是作业 platform-alert-notify 的一轮（CORE-TASK-124，设计�
 下一轮再试。之后把首次发出（没发出过的按 created_at）满 1 小时仍未确认的设上 escalated_at，
 即超时待办（补的落法：没发出过的也照 created_at 转，后台才看得到），之后照常每 15 分钟提醒。
 sender 为空即 Telegram 未配置：只记一行警告、不发送，照常转超时待办。
+
+后台的两个命令体（CORE-TASK-125，契约 §8.6 第 2 条、§3.2）：
+接口在 app/api/admin_platform_ops.py，经后台执行器 run_admin 调，
+在执行器已开的事务里用 execution.connection 运行，操作主体列取上下文。
+- acknowledge_alert（platform_alerts.ack）：FOR UPDATE 这一行；
+  已确认 409 STATE_CONFLICT（{"reason": "already_acked"}），
+  否则写 acked_credential_id 与 acked_at（数据库时间）和一条 alert_acknowledged 运营日志
+  （object_type alert，after 为 alert_id、kind、acked_at）；200 与这条告警在列表里的表示。
+- record_incident_decision（platform_ops.incident_decision）：
+  只写一条 incident_decision 运营日志（object_type 为 channel 或为空，
+  after 为 decision 与 channel_id），不改别的（设计第 8 节：Core 故障时记下继续销售
+  或手动停售的决定）；201 与这条日志的表示。入口由接口预检。
 """
 
 import json
 import logging
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from sqlalchemy import (
@@ -36,16 +50,37 @@ from sqlalchemy import (
     update,
 )
 
+from app.api.errors import NOT_FOUND, ApiError
 from app.domain.ids import new_id
 from app.domain.platform_auth import ALERT_KINDS
+from app.domain.requests import Actor
 from app.models.catalog import NOW
 from app.models.inventory import SalesChannel
 from app.models.platform import PlatformOrder
-from app.models.platform_ops import PlatformAlert
+from app.models.platform_ops import PlatformAlert, PlatformOpsLog
+from app.services.idempotency import CommandResult, Execution
+from app.services.stock import format_timestamp  # 同 app/api/catalog.py 的时间格式
 from app.services.telegram import TelegramError
 
 ALERT_ID_PREFIX = "alr"
 AUTH_FAILED = "auth_failed"
+
+# 操作类型（§7.1）。
+ALERTS_ACK = "platform_alerts.ack"
+INCIDENT_DECISIONS_CREATE = "platform_ops.incident_decision"
+
+# 运营日志的 action 与 object_type（§3.2）。
+ALERT_ACKNOWLEDGED = "alert_acknowledged"
+INCIDENT_DECISION = "incident_decision"
+ALERT = "alert"
+CHANNEL = "channel"
+
+CONTINUE_SELLING = "continue_selling"
+STOP_SELLING = "stop_selling"
+DECISIONS = (CONTINUE_SELLING, STOP_SELLING)
+
+STATE_CONFLICT = "STATE_CONFLICT"
+ALREADY_ACKED = "already_acked"
 
 # 一轮最多推送的条数。
 NOTIFY_LIMIT = 20
@@ -257,3 +292,218 @@ def notify_round(engine: Engine, sender: AlertSender | None, *, limit: int = NOT
     escalated = _escalate(engine)
     if sent or escalated:
         _log.info("platform alerts notified: %d, escalated: %d", sent, escalated)
+
+
+# --- 后台：告警的表示 ---
+
+
+@dataclass(frozen=True)
+class AlertRecord:
+    """一条告警连同入口的平台、平台订单的 order_ref 与确认的管理员账号 ID。"""
+
+    alert_id: str
+    kind: str
+    channel_id: str | None
+    platform: str | None
+    sku_id: str | None
+    platform_order_row_id: str | None
+    order_ref: str | None
+    detail: dict[str, Any] | None
+    created_at: datetime
+    first_sent_at: datetime | None
+    last_notified_at: datetime | None
+    notify_count: int
+    escalated_at: datetime | None
+    acked_at: datetime | None
+    acked_actor_ref: str | None
+
+
+def alerts_statement(tenant_id: str):
+    """本租户告警的查询（列同 AlertRecord），调用方再加条件、排序与条数。
+
+    acked_actor_ref 取这条告警的 alert_acknowledged 运营日志的 actor_ref，没有为空。
+    """
+    acked_actor = (
+        select(PlatformOpsLog.actor_ref)
+        .where(
+            PlatformOpsLog.tenant_id == PlatformAlert.tenant_id,
+            PlatformOpsLog.action == ALERT_ACKNOWLEDGED,
+            PlatformOpsLog.object_type == ALERT,
+            PlatformOpsLog.object_id == PlatformAlert.alert_id,
+        )
+        .order_by(PlatformOpsLog.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return (
+        select(
+            PlatformAlert.alert_id,
+            PlatformAlert.kind,
+            PlatformAlert.channel_id,
+            SalesChannel.platform,
+            PlatformAlert.sku_id,
+            PlatformAlert.platform_order_row_id,
+            PlatformOrder.order_ref,
+            PlatformAlert.detail,
+            PlatformAlert.created_at,
+            PlatformAlert.first_sent_at,
+            PlatformAlert.last_notified_at,
+            PlatformAlert.notify_count,
+            PlatformAlert.escalated_at,
+            PlatformAlert.acked_at,
+            acked_actor.label("acked_actor_ref"),
+        )
+        .select_from(PlatformAlert)
+        .outerjoin(
+            SalesChannel,
+            and_(
+                SalesChannel.tenant_id == PlatformAlert.tenant_id,
+                SalesChannel.channel_id == PlatformAlert.channel_id,
+            ),
+        )
+        .outerjoin(
+            PlatformOrder,
+            and_(
+                PlatformOrder.tenant_id == PlatformAlert.tenant_id,
+                PlatformOrder.platform_order_row_id == PlatformAlert.platform_order_row_id,
+            ),
+        )
+        .where(PlatformAlert.tenant_id == tenant_id)
+    )
+
+
+def read_alert(connection: Connection, tenant_id: str, alert_id: str) -> AlertRecord | None:
+    """普通读本租户的一条告警；不存在或属于别的租户为 None。"""
+    statement = alerts_statement(tenant_id).where(PlatformAlert.alert_id == alert_id)
+    row = connection.execute(statement).mappings().first()
+    return None if row is None else AlertRecord(**row)
+
+
+def _optional_timestamp(value: datetime | None) -> str | None:
+    return None if value is None else format_timestamp(value)
+
+
+def alert_representation(alert: AlertRecord) -> dict[str, Any]:
+    """告警的表示：键固定且都出现。不读库。"""
+    return {
+        "alert_id": alert.alert_id,
+        "kind": alert.kind,
+        "channel_id": alert.channel_id,
+        "platform": alert.platform,
+        "sku_id": alert.sku_id,
+        "platform_order_row_id": alert.platform_order_row_id,
+        "order_ref": alert.order_ref,
+        "detail": alert.detail,
+        "created_at": format_timestamp(alert.created_at),
+        "first_sent_at": _optional_timestamp(alert.first_sent_at),
+        "last_notified_at": _optional_timestamp(alert.last_notified_at),
+        "notify_count": alert.notify_count,
+        "escalated_at": _optional_timestamp(alert.escalated_at),
+        "acked_at": _optional_timestamp(alert.acked_at),
+        "acked_actor_ref": alert.acked_actor_ref,
+    }
+
+
+# --- 后台：命令体 ---
+
+
+def _actor(execution: Execution) -> Actor:
+    """后台执行器总带操作者（账号 ID 与断言的角色）。"""
+    actor = execution.context.actor
+    if actor is None:
+        raise RuntimeError("a platform ops command needs the actor")
+    return actor
+
+
+def _operator(execution: Execution) -> dict[str, Any]:
+    """运营日志的操作主体列，都取上下文。"""
+    context = execution.context
+    actor = _actor(execution)
+    return {
+        "credential_id": context.credential_id,
+        "actor_ref": actor.ref,
+        "actor_role": actor.role,
+        "request_id": context.request_id,
+    }
+
+
+def acknowledge_alert(execution: Execution, alert_id: str) -> CommandResult:
+    """确认一条告警（platform_alerts.ack）：200 与这条告警的表示。"""
+    connection = execution.connection
+    context = execution.context
+    where = (PlatformAlert.tenant_id == context.tenant_id, PlatformAlert.alert_id == alert_id)
+    row = connection.execute(
+        select(PlatformAlert.kind, PlatformAlert.acked_at).where(*where).with_for_update()
+    ).first()
+    # 告警不删，接口已判过存在与租户；这里只是兜底。
+    if row is None:
+        raise ApiError(404, NOT_FOUND, f"{ALERT} not found")
+    if row.acked_at is not None:
+        details = {"reason": ALREADY_ACKED}
+        raise ApiError(409, STATE_CONFLICT, "the alert is already acknowledged", details=details)
+    connection.execute(
+        update(PlatformAlert)
+        .where(*where)
+        .values(acked_credential_id=context.credential_id, acked_at=NOW)
+    )
+    acked_at = connection.execute(select(PlatformAlert.acked_at).where(*where)).scalar_one()
+    after = {"alert_id": alert_id, "kind": row.kind, "acked_at": format_timestamp(acked_at)}
+    connection.execute(
+        insert(PlatformOpsLog).values(
+            tenant_id=context.tenant_id,
+            action=ALERT_ACKNOWLEDGED,
+            object_type=ALERT,
+            object_id=alert_id,
+            before=None,
+            after=after,
+            reason=None,
+            **_operator(execution),
+        )
+    )
+    # 同一事务里普通读，看得到本命令的写入。
+    alert = read_alert(connection, context.tenant_id, alert_id)
+    return CommandResult(alert_representation(alert), 200)
+
+
+@dataclass(frozen=True)
+class IncidentDecisionBody:
+    """接口校验并预检过的正文；channel_id 给了就是本租户的 platform 入口。"""
+
+    decision: str
+    channel_id: str | None
+    reason: str
+
+
+def record_incident_decision(execution: Execution, body: IncidentDecisionBody) -> CommandResult:
+    """记下继续销售或手动停售的决定（platform_ops.incident_decision）：只写一条运营日志，
+    201 与这条日志的 id、decision、channel_id、reason、actor_ref、created_at。
+    """
+    connection = execution.connection
+    context = execution.context
+    result = connection.execute(
+        insert(PlatformOpsLog).values(
+            tenant_id=context.tenant_id,
+            action=INCIDENT_DECISION,
+            object_type=None if body.channel_id is None else CHANNEL,
+            object_id=body.channel_id,
+            before=None,
+            after={"decision": body.decision, "channel_id": body.channel_id},
+            reason=body.reason,
+            **_operator(execution),
+        )
+    )
+    log_id = result.inserted_primary_key[0]
+    row = connection.execute(
+        select(PlatformOpsLog.actor_ref, PlatformOpsLog.created_at).where(
+            PlatformOpsLog.tenant_id == context.tenant_id, PlatformOpsLog.id == log_id
+        )
+    ).one()
+    data = {
+        "id": log_id,
+        "decision": body.decision,
+        "channel_id": body.channel_id,
+        "reason": body.reason,
+        "actor_ref": row.actor_ref,
+        "created_at": format_timestamp(row.created_at),
+    }
+    return CommandResult(data, 201)

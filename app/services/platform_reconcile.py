@@ -34,6 +34,17 @@
 
 预留有效期由调用方以 settings 传入（处理订单与读回要用，同 PublishRunner）。
 平台只在事务外调；日志与告警里不带令牌与平台返回的原文，异常只经 describe_error 记。
+
+request_reconciliation 是后台“手动发起对账”的命令体
+（platform_ops.reconcile，CORE-TASK-125）：接口在 app/api/admin_platform_ops.py，
+经 run_admin 调，在执行器已开的事务里运行。
+先 FOR UPDATE 这个租户的 platform_write_pause 行：同时来的两个请求串行；
+没有这一行即租户没有平台入口，422 INVALID_REQUEST。
+已有 15 分钟之内发起、还没跑完的 manual 行时 409 STATE_CONFLICT
+（{"reason": "reconcile_pending"}；15 分钟还没完成的多半是出错了，不再挡，补的）。
+否则插入一行 manual（credential_id 取上下文、started_at 为数据库时间），
+并写 reconciliation_started 运营日志；202 与 run_id、started_at。
+对账本身由作业 platform-reconcile 在事务外执行（一分钟内取到）。
 """
 
 import logging
@@ -56,6 +67,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.errors import ApiError, invalid_request
 from app.config import Settings
 from app.domain.allocations import unallocated
 from app.domain.channels import PLATFORM
@@ -82,6 +94,7 @@ from app.models.platform_ops import (
     ReconciliationRun,
 )
 from app.platforms.base import OrderSnapshot, PlatformAdapter, PlatformError, ShopAuth
+from app.services.idempotency import CommandResult, Execution
 from app.services.invariants import _begin_snapshot, check_invariants
 from app.services.platform_alerts import ALERT_ID_PREFIX, record_alert
 from app.services.platform_config import PlatformSecrets
@@ -107,8 +120,17 @@ from app.services.platform_pull import (
     _split,
     pull_channel,
 )
+from app.services.stock import format_timestamp  # 同 app/api/catalog.py 的时间格式
 
 RUN_ID_PREFIX = "rcn"
+# 操作类型（§7.1）与运营日志的 action、object_type（§3.2）。
+RECONCILE_OPERATION = "platform_ops.reconcile"
+RECONCILIATION_STARTED = "reconciliation_started"
+RECONCILIATION = "reconciliation"
+# 这么久之内发起、还没跑完的 manual 行挡住再次发起（秒，补的）。
+PENDING_SECONDS = 15 * 60
+STATE_CONFLICT = "STATE_CONFLICT"
+RECONCILE_PENDING = "reconcile_pending"
 # 第 1、2 步合计最多的秒数（补的）。
 BUDGET_SECONDS = 4 * 60
 
@@ -129,6 +151,9 @@ DEFAULT_SAFETY_STOCK = 2
 
 _DB_NOW = literal_column("CURRENT_TIMESTAMP(6)", DateTime())
 _DAY_AGO = literal_column("(CURRENT_TIMESTAMP(6) - INTERVAL 24 HOUR)", DateTime())
+_PENDING_SINCE = literal_column(
+    f"(CURRENT_TIMESTAMP(6) - INTERVAL {PENDING_SECONDS} SECOND)", DateTime()
+)
 
 # 写到 app.api 的子日志器：app/api/requests.py 给 app.api 挂了输出，生产上看得到。
 _log = logging.getLogger("app.api.platform_reconcile")
@@ -737,6 +762,70 @@ def execute_run(
     except Exception:
         _log.warning("reconcile run %s failed", run_id, exc_info=True)
         return None
+
+
+# --- 后台：手动发起对账 ---
+
+
+def request_reconciliation(execution: Execution) -> CommandResult:
+    """手动发起对账（platform_ops.reconcile）：插入一行 manual，202 与 run_id、started_at。"""
+    connection = execution.connection
+    context = execution.context
+    actor = context.actor
+    if actor is None:
+        raise RuntimeError("a reconciliation request needs the actor")
+    tenant_id = context.tenant_id
+    pause = connection.execute(
+        select(PlatformWritePause.tenant_id)
+        .where(PlatformWritePause.tenant_id == tenant_id)
+        .with_for_update()
+    ).first()
+    if pause is None:
+        raise invalid_request("the tenant has no platform channel")
+    pending = connection.execute(
+        select(ReconciliationRun.run_id)
+        .where(
+            ReconciliationRun.tenant_id == tenant_id,
+            ReconciliationRun.trigger == MANUAL,
+            ReconciliationRun.finished_at.is_(None),
+            ReconciliationRun.started_at > _PENDING_SINCE,
+        )
+        .limit(1)
+    ).first()
+    if pending is not None:
+        details = {"reason": RECONCILE_PENDING}
+        raise ApiError(
+            409, STATE_CONFLICT, "a manual reconciliation is still pending", details=details
+        )
+    run_id = new_id(RUN_ID_PREFIX)
+    connection.execute(
+        insert(ReconciliationRun).values(
+            run_id=run_id,
+            tenant_id=tenant_id,
+            trigger=MANUAL,
+            credential_id=context.credential_id,
+            started_at=NOW,
+        )
+    )
+    started_at = connection.execute(
+        select(ReconciliationRun.started_at).where(ReconciliationRun.run_id == run_id)
+    ).scalar_one()
+    connection.execute(
+        insert(PlatformOpsLog).values(
+            tenant_id=tenant_id,
+            action=RECONCILIATION_STARTED,
+            object_type=RECONCILIATION,
+            object_id=run_id,
+            before=None,
+            after={"run_id": run_id, "trigger": MANUAL},
+            reason=None,
+            credential_id=context.credential_id,
+            actor_ref=actor.ref,
+            actor_role=actor.role,
+            request_id=context.request_id,
+        )
+    )
+    return CommandResult({"run_id": run_id, "started_at": format_timestamp(started_at)}, 202)
 
 
 # --- 作业 ---

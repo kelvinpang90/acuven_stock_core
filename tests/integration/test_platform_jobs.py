@@ -1,5 +1,6 @@
 """收件箱处理、补拉、库存发布与读回四个作业的接入（契约 0.22 §8.6 第 4 条，
-docs/PLATFORM_CHANNELS.md 第 3、4 节工作包 P4c、P4d 的作业部分）。
+docs/PLATFORM_CHANNELS.md 第 3、4 节工作包 P4c、P4d 的作业部分），
+以及对账与告警推送两个作业的接入（第 7、8 节工作包 P4e，CORE-TASK-125）。
 
 就绪检查用后台开关为真、为假的生产应用（照 test_platform_callback_api）；两个 Runner 的一轮
 在真 MySQL 上直接调，平台用 app/platforms/mock.py 的模拟适配器。造数与观察借
@@ -32,6 +33,8 @@ INBOX = "platform-inbox"
 ORDER_PULL = "platform-order-pull"
 PUBLISH = "platform-publish"
 READBACK = "platform-readback"
+RECONCILE = "platform-reconcile"
+ALERT_NOTIFY = "platform-alert-notify"
 OTHER_PLATFORM_JOBS = ["platform-oauth-state-purge", "platform-token-refresh"]
 
 
@@ -69,7 +72,7 @@ def test_the_switch_on_lists_the_jobs_and_runs_them_with_the_app(engine):
     try:
         client = TestClient(app, base_url=BASE_URL)
         jobs = [INBOX, ORDER_PULL, PUBLISH, READBACK]
-        expected = sorted([*BASE_TASKS, *OTHER_PLATFORM_JOBS, *jobs])
+        expected = sorted([*BASE_TASKS, *OTHER_PLATFORM_JOBS, *jobs, RECONCILE, ALERT_NOTIFY])
         # 没进入 lifespan 时也列出（alive 为 false）。
         assert task_names(client) == expected
         # 与现有任务一起启动、一起停止（首次等 60 秒，测试里不会自己跑）。
@@ -92,6 +95,34 @@ def test_the_switch_off_does_not_list_them(engine):
         assert names == BASE_TASKS
         for name in (INBOX, ORDER_PULL, PUBLISH, READBACK):
             assert name not in names
+    finally:
+        app.state.engine.dispose()
+
+
+def test_the_switch_on_lists_the_reconcile_and_alert_jobs_and_runs_them_with_the_app(engine):
+    app = production_app(engine, admin_enabled=True)
+    try:
+        client = TestClient(app, base_url=BASE_URL)
+        jobs = [RECONCILE, ALERT_NOTIFY]
+        names = task_names(client)
+        assert all(name in names for name in jobs)
+        # 与现有任务一起启动、并行停止（首次等 60 秒，测试里不会自己跑）。
+        with client:
+            running = {task["name"]: task for task in ready_tasks(client)}
+            assert all(running[name]["alive"] is True for name in jobs)
+        stopped = {task["name"]: task for task in ready_tasks(client)}
+        assert all(stopped[name]["alive"] is False for name in jobs)
+    finally:
+        app.state.engine.dispose()
+
+
+def test_the_switch_off_does_not_list_the_reconcile_and_alert_jobs(engine):
+    app = production_app(engine, admin_enabled=False)
+    try:
+        client = TestClient(app, base_url=BASE_URL)
+        names = task_names(client)
+        assert names == BASE_TASKS
+        assert RECONCILE not in names and ALERT_NOTIFY not in names
     finally:
         app.state.engine.dispose()
 
