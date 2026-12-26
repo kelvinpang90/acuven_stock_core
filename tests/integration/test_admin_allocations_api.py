@@ -508,18 +508,18 @@ def test_the_stock_overview_lists_every_sku_with_a_balance(client, engine, setup
     items = [expected[sku_id] for sku_id in order]
 
     data = data_of(get(client, admin, overview_path(world.pool_id)))
-    assert data == {"items": items, "next_cursor": None}
+    assert data | {"as_of": None} == {"items": items, "next_cursor": None, "as_of": None}
     # 断言字面量：没有 pool_allocations 行的 SKU。
     [bare_item] = [item for item in data["items"] if item["sku_id"] == bare]
     assert bare_item["safety_stock"] == 2
     assert bare_item["allocation_version"] == 0
 
     first = data_of(get(client, admin, overview_path(world.pool_id), limit=2))
-    assert first == {"items": items[:2], "next_cursor": order[1]}
+    assert first | {"as_of": None} == {"items": items[:2], "next_cursor": order[1], "as_of": None}
     second = data_of(
         get(client, admin, overview_path(world.pool_id), limit=2, after=first["next_cursor"])
     )
-    assert second == {"items": items[2:], "next_cursor": None}
+    assert second | {"as_of": None} == {"items": items[2:], "next_cursor": None, "as_of": None}
 
 
 def test_the_stock_overview_rejects_bad_parameters_and_foreign_pools(client, engine, setup, admin):

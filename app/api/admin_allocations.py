@@ -13,6 +13,7 @@
 读接口只要求已登录的管理员、不要求角色：查询参数各最多一次、不收别的参数；
 ID 形状与 after、limit 的格式先于查库判（422，details.parameter），
 再按 backoffice_entry 判池属于本租户（池列表不带池，限在本租户）。
+库存总览的 sku_ids 也在 pool_id 的形状之后、查库之前判。
 """
 
 import logging
@@ -49,6 +50,7 @@ from app.domain.allocations import unallocated
 from app.domain.catalog import AFTER, LIMIT, InvalidParameter, parse_cursor, parse_limit
 from app.domain.quantities import Quantities
 from app.domain.requests import STOCK_ADMIN
+from app.domain.stock import SKU_IDS, parse_sku_ids
 from app.services import admin_queries
 from app.services.admin_queries import (
     AdminPoolRecord,
@@ -184,6 +186,24 @@ def _limit(values: dict[str, str]) -> int:
         raise _invalid_parameter(error.parameter) from None
 
 
+def _sku_ids(values: dict[str, str]) -> list[str]:
+    """库存总览的 sku_ids：同 §6.8 余额（1 到 100 个、逗号分隔、无空项与重复），
+    每项再按 ID 形状判；带它时不分页，不能同带 after 或 limit。
+    """
+    for parameter in PAGE_PARAMETERS:
+        if parameter in values:
+            raise invalid_request(
+                f"{parameter} cannot be combined with {SKU_IDS}", {"parameter": parameter}
+            )
+    try:
+        sku_ids = parse_sku_ids(values[SKU_IDS])
+    except InvalidParameter as error:
+        raise _invalid_parameter(error.parameter) from None
+    if not all(is_admin_id(sku_id) for sku_id in sku_ids):
+        raise _invalid_parameter(SKU_IDS)
+    return sku_ids
+
+
 # --- 表示 ---
 
 
@@ -282,9 +302,16 @@ def list_pools(request: Request, principal: CurrentAdmin) -> JSONResponse:
 
 @router.get(STOCK_OVERVIEW_PATH)
 def get_stock_overview(request: Request, pool_id: str, principal: CurrentAdmin) -> JSONResponse:
-    """这个池有余额行的 SKU，按 sku_id 升序分页；游标为 sku_id。"""
+    """这个池有余额行的 SKU，按 sku_id 升序分页；游标为 sku_id。
+
+    带 sku_ids 时只列其中有余额行的、不分页（next_cursor 为 null）。
+    as_of 是读这一页的读快照里读表之前的数据库时间。
+    """
     _require_id(pool_id, POOL_ID)
-    values = _parameters(request, (), PAGE_PARAMETERS)
+    values = _parameters(request, (), (SKU_IDS, *PAGE_PARAMETERS))
+    sku_ids: list[str] | None = None
+    if SKU_IDS in values:
+        sku_ids = _sku_ids(values)
     after = values.get(AFTER)
     _require_id(after, AFTER)
     limit = _limit(values)
@@ -293,11 +320,18 @@ def get_stock_overview(request: Request, pool_id: str, principal: CurrentAdmin) 
     overview = _read(
         request,
         lambda connection: admin_queries.read_stock_overview(
-            connection, tenant_id, pool_id, after, limit
+            connection, tenant_id, pool_id, after, limit, sku_ids
         ),
     )
     items = [overview_representation(record, overview.channels) for record in overview.page.items]
-    return ok(request, {"items": items, "next_cursor": overview.page.next_cursor})
+    return ok(
+        request,
+        {
+            "items": items,
+            "next_cursor": overview.page.next_cursor,
+            "as_of": format_timestamp(overview.as_of),
+        },
+    )
 
 
 @router.get(ALLOCATION_CHANGES_PATH)
