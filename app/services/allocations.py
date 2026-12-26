@@ -55,6 +55,19 @@ object_id 为 sku_id，前后值为 channel_id、sku_id、review_hold、review_r
 同 review_hold_set；CORE-TASK-121 的触发 (c) 按它找），操作主体列取上下文。
 不改 quota 与 pending、不写 allocation_changes、不调平台：解除之后由发布作业写一次当前的 Q。
 200 与同一事务里读出的这一行的表示。
+
+确认人工配额已生效（allocations.confirm_manual_quota，契约 0.24 §3.2，CORE-TASK-154）：
+正文已由接口校验并预检过（同解除待核对）。事务里先 FOR SHARE 这个入口的 platform_connections 行
+（与切换模式串行），再 FOR UPDATE 这一行 channel_allocations。按先后只报第一个：
+没有连接行或 mode 不是 manual 409 STATE_CONFLICT（{"reason": "not_manual"}，补的）；
+没有这一行 409 STATE_CONFLICT（{"reason": "no_allocation"}，补的）；确认的值大于当前 quota
+409 STATE_CONFLICT（{"reason": "exceeds_quota", "quota": 当前值}）。否则写 manual_confirmed_quota
+与 manual_confirmed_at（数据库时间），与原值相同也照写、刷新时间
+（补的：重新核对过就是一次新的确认），同一事务写一条 manual_quota_confirmed 运营日志
+（object_type sku、object_id 为 sku_id，前后值为 channel_id、sku_id、manual_confirmed_quota，
+reason 为空），操作主体列取上下文。
+不改 quota、pending 与 review_hold，不写 allocation_changes，不调平台。
+200 与同一事务里读出的这一行的表示。
 """
 
 import re
@@ -92,7 +105,7 @@ from app.domain.requests import Actor
 from app.models.catalog import NOW, Sku
 from app.models.inventory import SalesChannel, StockBalance, StockPool
 from app.models.platform import AllocationChange, ChannelAllocation, PoolAllocation, SkuListing
-from app.models.platform_ops import ManualCheck, PlatformConnection, PlatformOpsLog
+from app.models.platform_ops import MANUAL, ManualCheck, PlatformConnection, PlatformOpsLog
 from app.services.catalog import sku_owner
 from app.services.idempotency import BeforeTransaction, CommandResult, Execution
 from app.services.security_events import CROSS_TENANT
@@ -102,13 +115,18 @@ from app.services.stock_queries import pool_owner
 # 操作类型（§7.1、§3.1、§3.2）。
 ALLOCATIONS_UPDATE = "allocations.update"
 ALLOCATIONS_CLEAR_REVIEW_HOLD = "allocations.clear_review_hold"
+ALLOCATIONS_CONFIRM_MANUAL_QUOTA = "allocations.confirm_manual_quota"
 
-# 解除待核对的运营日志（§3.2）与 409 的原因。
+# 解除待核对与确认人工配额的运营日志（§3.2）与 409 的原因。
 REVIEW_HOLD_CLEARED = "review_hold_cleared"
+MANUAL_QUOTA_CONFIRMED = "manual_quota_confirmed"
 SKU = "sku"
 STATE_CONFLICT = "STATE_CONFLICT"
 NOT_ON_HOLD = "not_on_hold"
 REVIEW_CHANGED = "review_changed"
+NOT_MANUAL = "not_manual"
+NO_ALLOCATION = "no_allocation"
+EXCEEDS_QUOTA = "exceeds_quota"
 
 # 错误码（§3.1、§8.3，0.22）与消息；判定在 app/domain/allocations.py 的纯函数里。
 CONFLICT_MESSAGES = {
@@ -677,6 +695,87 @@ def clear_review_hold(execution: Execution, body: ReviewHoldClearBody) -> Comman
             before=before,
             after=before | {"review_hold": False, "review_reason": None},
             reason=body.reason,
+            credential_id=context.credential_id,
+            actor_ref=actor.ref,
+            actor_role=actor.role,
+            request_id=context.request_id,
+        )
+    )
+    # 同一事务里普通读，看得到本命令的写入。
+    current = connection.execute(select(*_CHANNEL_ALLOCATION_COLUMNS).where(*where)).one()
+    return CommandResult(channel_allocation_representation(current), 200)
+
+
+# --- 确认人工配额已生效 ---
+
+
+@dataclass(frozen=True)
+class ManualQuotaConfirmBody:
+    """接口校验并预检过的正文；manual_confirmed_quota 在 0 到 1000000 之间。"""
+
+    channel_id: str
+    sku_id: str
+    manual_confirmed_quota: int
+
+
+def _share_connection_mode(execution: Execution, channel_id: str) -> str | None:
+    """FOR SHARE 读这个入口的连接行（与切换模式串行）；没有连接行为 None。"""
+    statement = (
+        select(PlatformConnection.mode)
+        .where(
+            PlatformConnection.tenant_id == _tenant_id(execution),
+            PlatformConnection.channel_id == channel_id,
+        )
+        .with_for_update(read=True)
+    )
+    return execution.connection.execute(statement).scalar_one_or_none()
+
+
+def confirm_manual_quota(execution: Execution, body: ManualQuotaConfirmBody) -> CommandResult:
+    """确认这个“SKU × 入口”卖家后台此刻的显示量（allocations.confirm_manual_quota）：
+    200 与这一行的表示。
+    """
+    connection = execution.connection
+    context = execution.context
+    actor = _actor(execution)
+    tenant_id = _tenant_id(execution)
+    if _share_connection_mode(execution, body.channel_id) != MANUAL:
+        raise _review_conflict("the channel is not in manual mode", {"reason": NOT_MANUAL})
+
+    where = (
+        ChannelAllocation.tenant_id == tenant_id,
+        ChannelAllocation.channel_id == body.channel_id,
+        ChannelAllocation.sku_id == body.sku_id,
+    )
+    row = connection.execute(
+        select(ChannelAllocation.quota, ChannelAllocation.manual_confirmed_quota)
+        .where(*where)
+        .with_for_update()
+    ).first()
+    if row is None:
+        details = {"reason": NO_ALLOCATION}
+        raise _review_conflict("the sku has no allocation on the channel", details)
+    quantity = body.manual_confirmed_quota
+    if quantity > row.quota:
+        details = {"reason": EXCEEDS_QUOTA, "quota": row.quota}
+        raise _review_conflict("the confirmed quantity exceeds the quota", details)
+
+    # 与原值相同也照写：重新核对过就是一次新的确认。
+    connection.execute(
+        update(ChannelAllocation)
+        .where(*where)
+        .values(manual_confirmed_quota=quantity, manual_confirmed_at=NOW, updated_at=NOW)
+    )
+    keys = {"channel_id": body.channel_id, "sku_id": body.sku_id}
+    connection.execute(
+        insert(PlatformOpsLog).values(
+            tenant_id=tenant_id,
+            action=MANUAL_QUOTA_CONFIRMED,
+            object_type=SKU,
+            object_id=body.sku_id,
+            before=keys | {"manual_confirmed_quota": row.manual_confirmed_quota},
+            after=keys | {"manual_confirmed_quota": quantity},
+            reason=None,
             credential_id=context.credential_id,
             actor_ref=actor.ref,
             actor_role=actor.role,
