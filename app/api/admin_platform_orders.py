@@ -19,6 +19,12 @@ PLATFORM_ORDER_NOT_FOUND，属于别的租户经 admin_not_found 记 cross_tenan
 ⑨ 换成 process_held_operation（对应的 operation）。请求摘要的路径参数为
 {"platform_order_row_id", "operation"}、正文为 null：同一个键用于别的订单或别的操作是冲突。
 
+改正事件（POST {platform_order_row_id}/corrections，§5.10“改正事件”，0.26）：检查顺序与
+响应同待处理单的操作，但有请求体；⑨ 换成 process_correction。请求摘要的路径参数为
+{"platform_order_row_id", "operation": "correct"}、正文为请求正文。corrects_event_row_id
+按 is_admin_id 判形状，payload 只要求是 JSON 对象（内容由服务按被改正事件的动作判）。
+平台订单的表示里每个事件带 corrects_event_row_id（不是改正事件为 null）。
+
 请求模型同 /v1 的请求模型：多出来的键或值为 null 都 422。platform_order_id 为 1 到 128 个
 字符、不含控制字符；payload 用 parse_payload(action, payload, manual_no_id=no_platform_id)
 校验。
@@ -93,6 +99,7 @@ from app.services.platform_events import (
     STATE_CONFLICT,
     ManualRejected,
     ManualResult,
+    process_correction,
     process_held_operation,
     process_manual_event,
 )
@@ -104,12 +111,14 @@ EVENTS_PATH = PLATFORM_ORDERS_PATH + "/events"
 # 请求摘要的路径参数：操作名进摘要（manual_key 的作用域不含它）。
 OPERATION = "operation"
 REGISTER = "register"
+CORRECT = "correct"
 
 CHANNEL = "channel"
 PLATFORM_ORDER = "platform_order"
 CHANNEL_ID = "channel_id"
 PLATFORM_ORDER_ID = "platform_order_id"
 PLATFORM_ORDER_ROW_ID = "platform_order_row_id"
+CORRECTS_EVENT_ROW_ID = "corrects_event_row_id"
 ACTION = "action"
 STAGE = "stage"
 ATTENTION = "attention"
@@ -178,6 +187,25 @@ class ManualEventRegistration(RequestBody):
 registration_body = json_body(ManualEventRegistration)
 
 
+class CorrectionSubmission(RequestBody):
+    """改正一个事件；两个勾选项可省略，默认假。payload 的内容由服务按被改正事件的动作判。"""
+
+    corrects_event_row_id: str
+    payload: dict[str, Any]
+    no_platform_id: bool = False
+    confirm_possible_duplicate: bool = False
+
+    @field_validator(CORRECTS_EVENT_ROW_ID)
+    @classmethod
+    def check_corrects_event_row_id(cls, value: str) -> str:
+        if not is_admin_id(value):
+            raise ValueError(f"invalid {CORRECTS_EVENT_ROW_ID}")
+        return value
+
+
+correction_body = json_body(CorrectionSubmission)
+
+
 # --- 表示 ---
 
 
@@ -229,6 +257,7 @@ def _event(event: PlatformEventRecord) -> dict[str, Any]:
         "applied_at": _optional_timestamp(event.applied_at),
         "result": event.result,
         "result_code": event.result_code,
+        CORRECTS_EVENT_ROW_ID: event.corrects_event_row_id,
     }
 
 
@@ -473,6 +502,51 @@ def close_platform_order(
 ) -> Response:
     """关闭平台已取消的待处理单 200；重放同上。"""
     return _held_operation(request, write, platform_order_row_id, role, CLOSE)
+
+
+# --- 改正事件 ---
+
+
+@router.post(f"{PLATFORM_ORDER_PATH}/corrections")
+def correct_platform_order(
+    request: Request,
+    platform_order_row_id: str,
+    write: AdminWriteAccess,
+    body: Annotated[ParsedBody[CorrectionSubmission], Depends(correction_body)],
+    role: StockRole,
+) -> Response:
+    """提交改正事件并处理 200；同一提交键同内容再交 200 带 Idempotency-Replayed。"""
+    model = body.model
+    principal = write.principal
+    _platform_order(request, principal, platform_order_row_id)
+    path = {PLATFORM_ORDER_ROW_ID: platform_order_row_id, OPERATION: CORRECT}
+    request_hash = request_digest(path, body.raw)
+    try:
+        result = process_correction(
+            request.app.state.engine,
+            tenant_id=principal.tenant_id,
+            platform_order_row_id=platform_order_row_id,
+            corrects_event_row_id=model.corrects_event_row_id,
+            payload=model.payload,
+            manual_key=write.idempotency_key,
+            request_hash=request_hash,
+            credential_id=principal.credential_id,
+            actor_ref=principal.account_id,
+            actor_role=role,
+            no_platform_id=model.no_platform_id,
+            confirm_possible_duplicate=model.confirm_possible_duplicate,
+            reservation_ttl_seconds=request.app.state.reservation_ttl_seconds,
+        )
+    except ManualRejected as rejected:
+        if rejected.code == IDEMPOTENCY_CONFLICT:
+            record_admin_event(request, principal, IDEMPOTENCY_CONFLICT_EVENT, {OPERATION: CORRECT})
+        raise _rejection(rejected) from None
+    except Exception:
+        _log.exception(
+            "correcting a platform event failed (request_id=%s)", request.state.request_id
+        )
+        raise internal_error() from None
+    return _manual_response(request, principal.tenant_id, result)
 
 
 # --- 查询参数 ---

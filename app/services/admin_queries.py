@@ -561,6 +561,7 @@ class PlatformEventRecord:
     applied_at: datetime | None
     result: str | None
     result_code: str | None
+    corrects_event_row_id: str | None  # 改正事件指向被改正的事件，别的为 None
 
 
 @dataclass(frozen=True)

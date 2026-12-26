@@ -68,6 +68,7 @@ EVENT_KEYS = (
     "applied_at",
     "result",
     "result_code",
+    "corrects_event_row_id",
 )
 
 
