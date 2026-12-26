@@ -4975,7 +4975,7 @@ tasks:
     title: 后台的平台订单改正事件接口，订单详情的每个事件带上它改正的是哪一个
     purpose: >-
       按契约 docs/CONTRACT_V1.md 0.26 的 5.10“改正事件”的接口、8.6 第 2 条与 10 第 3 条角色表（第 14 节第 176 条、Q-104）的接口层。 一，POST /api/v1/admin/platform-orders/{platform_order_row_id}/corrections，加在 CORE-TASK-106 建的 app/api/admin_platform_orders.py（已在 app/main.py 按开关挂上，本任务不改 main）。请求体 {"corrects_event_row_id", "payload", "no_platform_id", "confirm_possible_duplicate"}，后两项可省略、默认假；corrects_event_row_id 的形状照 is_admin_id 判，payload 须为 JSON 对象，两个勾选项须为布尔，有不认识的键或形状不对 422（与人工登记的请求体同一套规则；payload 的内容由服务按动作判）。检查顺序与响应同 CORE-TASK-106 的人工登记与 CORE-TASK-108 的三种操作：require_admin_csrf → Idempotency-Key → 角色 stock_operator 与 stock_admin、断言 stock_admin → 本租户的平台订单（行 ID 格式不对 422；别的租户的或不存在的 404 PLATFORM_ORDER_NOT_FOUND，两种只差 request_id，前者经 CORE-TASK-099 的 admin_not_found 记 cross_tenant）；request_hash 用 request_digest，路径参数为 {"platform_order_row_id", "operation": "correct"}、正文为原始请求体；不写幂等记录；同键重放带 Idempotency-Replayed；IDEMPOTENCY_CONFLICT 记 idempotency_conflict 安全事件（operation 为 correct）。调 CORE-TASK-160 的 process_correction，credential_id 为管理员的主体、actor_ref 为账号 ID、actor_role 为断言的角色、提交键作 manual_key；ManualRejected 照 106 的 _rejection 原样返回状态、错误码与 details。成功 200 的 data 同 106（event_row_id、result、result_code、platform_order）。 二，平台订单详情（GET 与写接口响应里的 platform_order）的每个事件加 corrects_event_row_id（不是改正事件为 null），加在事件表示的最后一个键：app/services/admin_queries.py 的 PlatformEventRecord 与读事件的查询加这一列，接口的事件表示照加；后台页面据此把改正事件与原事件连起来、标“已改正”。 明确不做：服务层（CORE-TASK-160）；清除待处理标记与记已知差异；前端。
-    status: ready
+    status: done
     depends_on:
     - CORE-TASK-160
     acceptance_criteria:
