@@ -13,7 +13,7 @@ next_cursor 的原样文本，即上一页最后一条的排序键，按列表�
 （升序取大于、倒序取小于）；每次多读一条，有第 limit+1 条时 next_cursor 为这一页
 最后一条的排序键文本，否则为 null；游标不绑定筛选条件；after 格式不合格 422（由接口判）。
 各列表的排序键与游标文本：
-  库存总览：sku_id 升序，游标为 sku_id；
+  库存总览：sku_id 升序，游标为 sku_id（带 sku_ids 时不分页，next_cursor 恒为 null）；
   配额变更记录：主键 id 倒序（最新在前），游标为 id 的十进制文本；
   平台商品：listing_id 升序，游标为 listing_id；
   平台订单：platform_order_row_id 倒序（最新在前），游标为 platform_order_row_id；
@@ -77,6 +77,7 @@ from app.services.manual_checks import (
     manual_check_record,
 )
 from app.services.platform_alerts import AlertRecord, alerts_statement
+from app.services.reservations import database_now
 from app.services.stock import format_timestamp
 
 # 没有 pool_allocations 行时的安全库存：同一个列默认值（契约 §3.1，字面量 2）；
@@ -245,6 +246,7 @@ class OverviewRecord:
 class StockOverview:
     channels: tuple[PlatformChannel, ...]  # 这个池全部 platform 入口，按 channel_id 升序
     page: Page[OverviewRecord]
+    as_of: datetime  # 读快照里读表之前读到的数据库时间
 
 
 def _platform_channels(
@@ -263,9 +265,16 @@ def _platform_channels(
 
 
 def _balance_rows(
-    connection: Connection, tenant_id: str, pool_id: str, after: str | None, limit: int
+    connection: Connection,
+    tenant_id: str,
+    pool_id: str,
+    after: str | None,
+    limit: int,
+    sku_ids: Sequence[str] | None,
 ) -> list[Mapping[str, Any]]:
-    """有余额行的 SKU，按 sku_id 升序、严格在 after 之后，最多 limit+1 条。"""
+    """有余额行的 SKU，按 sku_id 升序、严格在 after 之后，最多 limit+1 条；
+    sku_ids 不为 None 时只取其中的。
+    """
     statement = (
         select(
             StockBalance.sku_id,
@@ -287,6 +296,8 @@ def _balance_rows(
         )
         .where(StockBalance.tenant_id == tenant_id, StockBalance.pool_id == pool_id)
     )
+    if sku_ids is not None:
+        statement = statement.where(StockBalance.sku_id.in_(list(sku_ids)))
     if after is not None:
         statement = statement.where(StockBalance.sku_id > after)
     statement = statement.order_by(StockBalance.sku_id).limit(limit + 1)
@@ -334,15 +345,26 @@ def _or_default(value: int | None, default: int) -> int:
 
 
 def read_stock_overview(
-    connection: Connection, tenant_id: str, pool_id: str, after: str | None, limit: int
+    connection: Connection,
+    tenant_id: str,
+    pool_id: str,
+    after: str | None,
+    limit: int,
+    sku_ids: Sequence[str] | None = None,
 ) -> StockOverview:
-    """库存总览的一页：这个池有余额行的 SKU（sku_id 升序）与这个池全部 platform 入口。
+    """库存总览的一页：这个池有余额行的 SKU（sku_id 升序）与这个池全部 platform 入口，
+    以及读表之前在同一读快照里读到的数据库时间（页面上的数不比它旧）。
 
-    after 是已校验过形状的 sku_id，没带为 None。
+    after 是已校验过形状的 sku_id，没带为 None。sku_ids 不为 None 时（已校验、1 到 100 个、
+    不与 after 同带）只取其中有余额行的，一次读完、不分页；不存在或属于别的租户的 SKU
+    不出现：查询限在本租户的池里。
     """
     _begin_snapshot(connection)
+    as_of = database_now(connection)
+    if sku_ids is not None:
+        limit = len(sku_ids)
     channels = _platform_channels(connection, tenant_id, pool_id)
-    rows = _balance_rows(connection, tenant_id, pool_id, after, limit)
+    rows = _balance_rows(connection, tenant_id, pool_id, after, limit, sku_ids)
     allocations = _channel_allocations(
         connection,
         tenant_id,
@@ -362,7 +384,7 @@ def read_stock_overview(
         )
         for row in rows
     ]
-    return StockOverview(channels, _page(records, limit, lambda record: record.sku_id))
+    return StockOverview(channels, _page(records, limit, lambda record: record.sku_id), as_of)
 
 
 # --- 配额变更记录 ---
