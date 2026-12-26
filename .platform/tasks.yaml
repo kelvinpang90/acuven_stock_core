@@ -5187,7 +5187,7 @@ tasks:
     title: Core 在后台路径下托管前端构建产物，后台页面响应加完整的内容安全策略
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 1.4 节（由谁提供）、第 6.1 节（响应头）与第 9 节 G11，契约 docs/CONTRACT_V1.md 0.23 的 8.6 第 2 条（后台页面在 /admin/，前端构建出的静态文件）。工作包 P3i 的后端部分。 一，新模块 app/api/admin_static.py：create_app 只在后台开关为真时挂上（同登录接口的挂法），目录默认为进程工作目录下的 admin_static（镜像的 WORKDIR），create_app 增加一个仅供测试的关键字参数 admin_static_dir 指定别的目录。 GET 与 HEAD /admin/assets/{name}：name 只收 [A-Za-z0-9._-]、不含两个连续的点，目录里有这个普通文件就回它（按扩展名定 Content-Type），Cache-Control 为 public, max-age=31536000, immutable；不合格或不存在回 Core 格式的 404。 GET 与 HEAD /admin/ 与 /admin/{页面路径}（最后一段不含点）：回 index.html，Content-Type 为 text/html; charset=utf-8，Cache-Control 为 no-cache；页面路由在浏览器里分，服务端不认页面名。/admin/ 下其他方法回 Core 格式的 405。 开关为真而目录里没有 index.html：/admin/ 下回 Core 格式的 404，启动时记一条警告，不拒绝启动。静态文件不要求登录（里面没有数据）。 二，app/api/requests.py：/admin/ 前缀下的响应把 CORE-TASK-098 加的 Content-Security-Policy 替换成设计第 6.1 节的完整策略（default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'），并加 X-Content-Type-Options: nosniff 与 Referrer-Policy: same-origin；是替换不是再加一条；X-Frame-Options: DENY 照旧；/api/ 前缀的响应照 098 不变。 不新增配置项（不碰 app/config.py）。明确不做：Dockerfile 与 CI（CORE-TASK-130）；前端代码。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-098
       - CORE-TASK-125
