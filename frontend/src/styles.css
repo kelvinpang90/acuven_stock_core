@@ -1,0 +1,22 @@
+/* 全站唯一的样式文件。只用系统字体：内容安全策略不许从别处加载字体（docs/ADMIN_FRONTEND.md 第 6.1 节）。 */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family:
+    system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
+    sans-serif;
+  line-height: 1.5;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
