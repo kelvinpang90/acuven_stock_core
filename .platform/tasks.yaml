@@ -6138,7 +6138,7 @@ tasks:
       按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节 SKU 详情与配额一行、第 4.2、4.3 节（提交键、结果未知）、第 5.3 节的配额冲突，契约 3.1（改配额、两种冲突自动重读）。从 CORE-TASK-134 拆出。调 CORE-TASK-100 的 GET pools、stock-overview、allocation-changes 与 POST allocations，CORE-TASK-149 加的 sku_ids 与 as_of，CORE-TASK-102 的 GET listings。
       外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-stock/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 SkuAllocation、SkuAllocationPhone、SkuConflict、SkuConflictPhone、SkuAllocationStates。
       一，新页面 pages/stock/SkuAllocationPage.tsx（/admin/stock/{sku_id}），用 sku_ids 只读这一个 SKU；回答里没有这一行时写这个 SKU 不存在或还没有记录，给回总览的链接。总览页的 SKU 编码改成到这里的链接。
-      二，改配额表单：安全库存与每个平台入口的配额，旁边写现在的数与已售未扣，待生效与待核对的标记写在入口名下；reason 必填；数字是 0 到 1000000 的整数；一个数都没改时不发请求、写没有改动。正文只带改了的项，expected_version 取 allocation_version，expected_quota 取页面上最近一次读到的值。预览按新值算未分配（纯函数），为负时变红、标超额，有配额增加时再写少加几件（契约 3.1 只在有配额增加时才拒，只提高安全库存或只减配额时不写这句）；按钮照样能点，判定以服务端为准。
+      二，改配额表单：安全库存与每个平台入口的配额，旁边写现在的数与已售未扣，待生效与待核对的标记写在入口名下；reason 必填；数字是 0 到 1000000 的整数；一个数都没改时不发请求、写没有改动。正文只带改了的项，expected_version 取 allocation_version，expected_quota 取页面上最近一次读到的值。预览按新值算未分配（纯函数），为负时变红、标超额，有配额增加时再写少加几件（契约 3.1 只在有配额增加时才拒，只提高安全库存或只减配额时不写这句）；现在的未分配本来就为负时不写少加几件，改写现在已经超额，不能再加配额；按钮照样能点，判定以服务端为准。
       三，VERSION_CONFLICT 与 QUOTA_CHANGED：自动只重读这一个 SKU，变了的数新旧并排、标黄，按钮改写核对过了，保存配额；管理员改过的项与原因保留，没动过的项换成新读到的数；算不算改了一律按填的数与刚读到的数比，填的数正好等于新数的那一项不再提交，全都相等时按没有改动处理；再交用新的提交键。重读失败时不许提交，给重试。
       四，其余被拒：ALLOCATION_EXCEEDS_UNALLOCATED 列出 details 的五个数；NO_ACTIVE_LISTING 与 MANUAL_CHECK_OVERDUE 写出是哪个平台（取 details 的 channel_id），下一步先只写文字；视觉稿里到平台商品页与人工核对页的链接由 CORE-TASK-148 接上（那时两页已有，CORE-TASK-137、143）；其余的码用 lib/errorText.ts。提示的标题与说明由 api/stock.ts 的纯函数给出，中英各一份，不改 errorText.ts。
       五，保存成功后重读这一个 SKU 与变更记录、清空原因；这次改了配额、读回后仍是待生效的人工模式入口，每个写一句还要到卖家后台把库存改成多少。结果未知时锁定表单，可用同一提交重试，也可放弃，放弃前提示先看下面的变更记录。
@@ -6153,7 +6153,7 @@ tasks:
       - CORE-TASK-102
     acceptance_criteria:
       - 改配额正文的测试：只含改了的入口且带 expected_quota，只改安全库存时不带 quotas，一个都没改时不提交；数字与原因的格式检查有测试
-      - 未分配的预览用契约 3.1 例子一第 6 步得 2、第 6 撇步得负 1，各一条测试；少加几件的提示只在有配额增加且未分配为负时出现，有测试
+      - 未分配的预览用契约 3.1 例子一第 6 步得 2、第 6 撇步得负 1，各一条测试；少加几件的提示只在有配额增加且未分配为负时出现，原来就超额时改用另一句，有测试
       - 两种冲突的处理写成纯函数并有测试：重读后哪些数变了、新旧值并排，改过的项保留、没动过的换成新数，填的数等于新数的项不进正文，确认后换新提交键且 expected_version 与 expected_quota 取新读到的值
       - ALLOCATION_EXCEEDS_UNALLOCATED 显示 details 的五个数；NO_ACTIVE_LISTING 与 MANUAL_CHECK_OVERDUE 按 channel_id 写出平台与下一步，中英各一份，有测试
       - 保存成功后的提醒有测试：自动模式不提醒，人工模式且待生效的每个入口一句、写出件数；变更记录的 changes 解析成改动前后的文字，中英各一份，有测试
