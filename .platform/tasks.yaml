@@ -5328,7 +5328,7 @@ tasks:
   - id: CORE-TASK-133
     title: 后台前端外壳与登录：路由与导航，登录页、会话到期与重新登录
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 1.3 节（Layout 与 ReloginDialog 两个文件，其余组件在 CORE-TASK-171）、第 2.1 节（路由、导航、顶栏、横幅区的位置）、第 3 节（登录与会话，含验证码一栏）、第 4.7 节（界面语言）。工作包 P3i 的登录页（契约 8.6 第 2 条页面表的登录一行，ADMIN_AUTH 第 5 节的四个接口，CORE-TASK-098、169）。外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-login-shell/（同名的 png 看样子，html 查颜色与尺寸；哪几张对应哪个状态见那里的 README.md；名字以 En 结尾的是英文）：登录页照 Main、LoginPhone、LoginPhoneError、LoginStates、LoginCaptcha、LoginCaptchaPhone、LoginCaptchaStates，外壳照 Shell、ShellPhone、MenuPhone、Expiring、ExpiringPhone，重新登录照 Relogin、ReloginPhone、ReloginError、ReloginCaptcha；ShellFull、ShellFullPhone 是后面的页面都做完之后的样子，本任务只照它的导航分组与横幅样式，不提前列没有的页面；MenuPhone 与 Expiring 里的导航同样只列已有的。 src/App.tsx 改为路由表加外壳；src/components/ 下 Layout.tsx、ReloginDialog.tsx，输入框、按钮与提示条用 CORE-TASK-171 的组件；src/pages/login/LoginPage.tsx；src/api/session.ts 与测试（读会话、登录、取验证码、退出四个调用与回答的解析，会话三项只放内存）；src/lib/errorText.ts 加四个新的码 invalid_credentials_captcha_required、captcha_required、captcha_invalid、captcha_expired，中英各一份；styles.css 补外壳、登录页与重新登录的样式。 打开任何页面先读会话，401 跳登录页带 next；登录回答按设计第 3.1 节的表显示；登录的提示是标题加可有可无的一行说明，由 session.ts 的纯函数给出（中英各一份）：错满 3 次时标题为用户名或密码错误、说明为已经错了至少 3 次那一句；锁定时标题为登录尝试过多，已锁定、说明为最早一次失败满 60 分钟后自动解除，不改 errorText.ts 里 login_locked 的整句。errorText.ts 里 invalid_credentials_captcha_required 只写已经错了至少 3 次那一句，不与前一句拼在一起。验证码一栏照第 3.1 节：平时不显示、也不取图，回答要求时才取一张，之后留到登录成功或刷新页面，每次提交得到 200 以外的回答都清空并换一张，取图失败显示图片没读出来并可重试，没填或没有图片时编号与答案两个字段都不带；重新登录的对话框同样适用。语言切换照第 4.7 节：按钮写另一种语言的名字，登录页在顶部深色条右边，登录后桌面在用户名与退出之间、手机在展开的菜单里，重新登录的对话框里不放；切换不丢已填的内容、不发请求；用 CORE-TASK-170 的 lib/lang.tsx，文字写在用它的文件里、中英各一份。401 not_authenticated 时弹出重新登录、保留页面与提交键；403 csrf_failed 时重新读会话，用户名相同才同键重发一次，这次读得到 401 时按重新登录处理，得到别的失败时不重发、保留表单并显示会话校验失败；会话到期前 10 分钟顶栏变警告色；退出得到 204 或 401 时清空内存回登录页，别的回答（csrf_failed、503、网络错误）留在原页、显示提示、可以再点；登录得到表里没有的回答（500 等）时显示服务暂时不可用，验证码一栏显示着的话同样换一张。顶栏的池选择本任务不做（V1 每租户一个池，本来就不显示）。 导航先只列已有页面（总览占位）；横幅区留位置，内容由后面的页面任务填。 上线后人工点检（不挡合并）：用管理员账号登录、刷新页面仍在、退出后回到登录页；故意错 3 次密码后出现验证码，图里的数字人眼认得出，填对后能登录；中英切换后刷新仍是选的语言。
+      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 1.3 节（Layout 与 ReloginDialog 两个文件，其余组件在 CORE-TASK-171）、第 2.1 节（路由、导航、顶栏、横幅区的位置）、第 3 节（登录与会话，含验证码一栏）、第 4.7 节（界面语言）。工作包 P3i 的登录页（契约 8.6 第 2 条页面表的登录一行，ADMIN_AUTH 第 5 节的四个接口，CORE-TASK-098、169）。外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-login-shell/（同名的 png 看样子，html 查颜色与尺寸；哪几张对应哪个状态见那里的 README.md；名字以 En 结尾的是英文）：登录页照 Main、LoginPhone、LoginPhoneError、LoginStates、LoginCaptcha、LoginCaptchaPhone、LoginCaptchaStates，外壳照 Shell、ShellPhone、MenuPhone、Expiring、ExpiringPhone，重新登录照 Relogin、ReloginPhone、ReloginError、ReloginCaptcha；ShellFull、ShellFullPhone 是后面的页面都做完之后的样子，本任务只照它的导航分组与横幅样式，不提前列没有的页面；MenuPhone 与 Expiring 里的导航同样只列已有的。 src/App.tsx 改为路由表加外壳；src/components/ 下 Layout.tsx、ReloginDialog.tsx，输入框、按钮与提示条用 CORE-TASK-171 的组件；src/pages/login/LoginPage.tsx；src/api/session.ts 与测试（读会话、登录、取验证码、退出四个调用与回答的解析，会话三项只放内存）；src/lib/errorText.ts 加四个新的码 invalid_credentials_captcha_required、captcha_required、captcha_invalid、captcha_expired，中英各一份；styles.css 补外壳、登录页与重新登录的样式。 打开任何页面先读会话，401 跳登录页带 next，得到 503、网络错误等别的失败时不当作未登录、不显示页面，照视觉稿 LoginStates 的打开页面时确认失败给提示与重试；登录回答按设计第 3.1 节的表显示；登录的提示是标题加可有可无的一行说明，由 session.ts 的纯函数给出（中英各一份）：错满 3 次时标题为用户名或密码错误、说明为已经错了至少 3 次那一句；锁定时标题为登录尝试过多，已锁定、说明为最早一次失败满 60 分钟后自动解除，不改 errorText.ts 里 login_locked 的整句。errorText.ts 里 invalid_credentials_captcha_required 只写已经错了至少 3 次那一句，不与前一句拼在一起。验证码一栏照第 3.1 节：平时不显示、也不取图，回答要求时才取一张，之后留到登录成功或刷新页面，每次提交得到 200 以外的回答都清空并换一张，取图失败显示图片没读出来并可重试，没填或没有图片时编号与答案两个字段都不带；重新登录的对话框同样适用；对话框里点先不登录只关掉对话框，表单内容与提交键不变，再提交得到 401 时再弹出。语言切换照第 4.7 节：按钮写另一种语言的名字，登录页在顶部深色条右边，登录后桌面在用户名与退出之间、手机在展开的菜单里，重新登录的对话框里不放；切换不丢已填的内容、不发请求；用 CORE-TASK-170 的 lib/lang.tsx，文字写在用它的文件里、中英各一份。401 not_authenticated 时弹出重新登录、保留页面与提交键；403 csrf_failed 时重新读会话，用户名相同才同键重发一次，这次读得到 401 时按重新登录处理，得到别的失败时不重发、保留表单并显示会话校验失败；会话到期前 10 分钟顶栏变警告色；退出得到 204 或 401 时清空内存回登录页，得到 csrf_failed 时先重新读会话：用户名相同就更新令牌、再退出一次，用户名变了按换了别的账号处理，读会话得到 401 时按已退出处理；别的回答（503、网络错误）留在原页、显示提示、可以再点；登录得到表里没有的回答（500 等）时显示服务暂时不可用，验证码一栏显示着的话同样换一张。顶栏的池选择本任务不做（V1 每租户一个池，本来就不显示）。 导航先只列已有页面（总览占位）；横幅区留位置，内容由后面的页面任务填。 上线后人工点检（不挡合并）：用管理员账号登录、刷新页面仍在、退出后回到登录页；故意错 3 次密码后出现验证码，图里的数字人眼认得出，填对后能登录；中英切换后刷新仍是选的语言。
     status: ready
     depends_on:
       - CORE-TASK-131
@@ -5337,11 +5337,11 @@ tasks:
       - CORE-TASK-170
       - CORE-TASK-171
     acceptance_criteria:
-      - session.ts 的测试：登录 200 存三项、401、429、503 login_busy 与 database_unreachable、网络错误各得到对应的结果；读会话 401 得到未登录；退出 204 与 401 都清空
+      - session.ts 的测试：登录 200 存三项、401、429、503 login_busy 与 database_unreachable、网络错误各得到对应的结果；读会话 401 得到未登录，503 与网络错误得到确认失败、不当作未登录；退出 204 与 401 都清空
       - 验证码一栏的判断写在 session.ts 的纯函数里并有测试：四个新的码各得到显示验证码一栏；没显示时不取图；显示之后每种不是 200 的回答（含网络错误）都要换图、清空答案；取图失败得到可重试；没填答案或没有编号时请求体两个字段都不带，都有时都带
       - errorText.test.ts 补四个新的码，中英各一份，与设计第 3.1、4.7 节的表逐字一致；登录提示的标题与说明各种回答各一条测试
       - 登录表单的用户名与密码字段带 autocomplete 的 username 与 current-password，提交后密码从状态里清掉（组件里的这段逻辑放在可测的函数里并有测试）
-      - 重新登录与 csrf_failed 的处理按设计第 3.3 节，判断写成纯函数并有测试：用户名不同不重发，重新读会话得到 401 与得到别的失败各一条；退出得到 503 或网络错误时不清空
+      - 重新登录与 csrf_failed 的处理按设计第 3.3 节，判断写成纯函数并有测试：用户名不同不重发，重新读会话得到 401 与得到别的失败各一条；退出得到 503 或网络错误时不清空，得到 csrf_failed 时用户名相同才更新令牌再退出一次
       - 页面与组件里没有 localStorage、sessionStorage 等的使用（ESLint 通过即证）
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
@@ -6091,9 +6091,9 @@ tasks:
       按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准）第 1.3 节（通用组件）、第 4.1 至 4.4、4.6 节（错误带请求编号、结果未知时只许同键重试、时间、翻页）、第 4.7 节（界面语言）。这是设计第 11 节 F06 里的通用组件部分：加上验证码与语言切换后 F06 估计约 2000 行，超过一个任务 1500 行的上限，所以从 CORE-TASK-133 拆出来先做。
       外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-login-shell/ 的 Components、ComponentsPhone（名字以 En 结尾的是英文；png 看样子，html 查颜色与尺寸，说明见那里的 README.md）。
       一，src/components/table.tsx：DataTable（列定义、空状态、读取中、读失败）与 Pager（上一页、下一页，用 lib/paging.ts）。
-      二，src/components/form.tsx：FormField（标签、提示、字段错误）、SubmitButton（收 lib/submission.ts 的状态：submitting 与 waiting 禁用并显示提交中；unknown 变成用同一提交重试，canAbandon 为真时旁边另给放弃这次提交，点了交给页面处理；editing、notApplied、session 为平时的样子）、ConfirmDialog（原生 dialog）、SkuPicker（输入 SKU 编码，经 GET /api/v1/admin/skus?sku_code= 换成 sku_id，用 lib/request.ts 发请求；查到、没有这个编码、读失败三种结果的判断写成纯函数并导出：服务端以 422 拒绝的编码也显示为没有这个编码；停用的 SKU 算查到，把状态一起交给页面，能不能用由页面判；请求在路上时编码又改了，迟到的回答丢掉）。
-      三，src/components/display.tsx：Notice（成功、说明、警告、错误四种提示条，标题加可有可无的一行说明与按钮，错误带 request_id）、TimeText（第 4.4 节，悬停显示服务端原文）、Qty（整数，负数红色）。
-      四，src/styles.css 补这些组件的样式；视觉稿里的内联样式只为出图，内容安全策略不许内联样式，组件里不写 style 属性。
+      二，src/components/form.tsx：FormField（标签、提示、字段错误；里面可以放自定义内容，例如 CORE-TASK-133 验证码一栏的输入框、图片与按钮排成一行；错误与提示能同时显示）、SubmitButton（按钮文字与进行中的文字由页面传入，进行中的缺省为提交中；收 lib/submission.ts 的状态：submitting 与 waiting 禁用并显示提交中；unknown 变成用同一提交重试，canAbandon 为真时旁边另给放弃这次提交，点了交给页面处理；editing、notApplied、session 为平时的样子；没有提交键状态机的表单也能用：不给状态、只给是否进行中，CORE-TASK-133 的登录按钮就这样用，进行中写登录中）、ConfirmDialog（原生 dialog）、SkuPicker（输入 SKU 编码，经 GET /api/v1/admin/skus?sku_code= 换成 sku_id，用 lib/request.ts 发请求；查到、没有这个编码、读失败三种结果的判断写成纯函数并导出：浏览器里先照服务端的编码格式检查，不合格的不发请求、在字段下写明格式；真收到 422 时照设计第 5.2 节显示。停用的与已合并的 SKU 都算查到，把 sku_id、编码、名称、状态与合并到的 SKU 一起交给页面，能不能用由页面判；请求在路上时编码又改了，迟到的回答丢掉）。
+      三，src/components/display.tsx：Notice（成功、说明、警告、错误四种提示条，标题加可有可无的一行说明与按钮，错误带 request_id）、TimeText（第 4.4 节，悬停显示服务端原文）、Qty（整数，负数红色；视觉稿上的超额两字由页面另给，Qty 自己不加，流水里的负数不是超额）。
+      四，src/styles.css 补这些组件的样式；视觉稿里的内联样式只为出图，样式统一写在 styles.css，组件里不写 style 属性。
       页面文字中英各一份，用 CORE-TASK-170 的 lib/lang.tsx 写在用它的文件里，用词照第 4.7 节的表。本任务不改 App.tsx，组件由 CORE-TASK-133 起的页面使用。
       明确不做：Layout、ReloginDialog、登录页与路由（CORE-TASK-133）；任何页面。
     status: ready
@@ -6102,8 +6102,8 @@ tasks:
       - CORE-TASK-132
       - CORE-TASK-170
     acceptance_criteria:
-      - components/form.test.ts 测 SkuPicker 的纯函数：查到一个得到 sku_id 与编码；没有这个编码、读失败、会话类拒绝各得到对应的结果；编码去掉首尾空白，空的不发请求；迟到的回答丢掉的判断有测试
-      - 同一文件测 SubmitButton 的状态换算（纯函数）：六个 phase 各得到按钮文字的中英两份与能不能点，放弃这次提交只在 canAbandon 为真时出现；display.test.ts 测 Qty 的正数、零、负数与 TimeText 对不合格式的文本显示原文
+      - components/form.test.ts 测 SkuPicker 的纯函数：查到一个得到 sku_id、编码、名称、状态与合并到的 SKU；没有这个编码、422、读失败、会话类拒绝各得到对应的结果；编码去掉首尾空白，空的与格式不合格的不发请求；迟到的回答丢掉的判断有测试
+      - 同一文件测 SubmitButton 的状态换算（纯函数）：六个 phase 各得到按钮文字的中英两份与能不能点，放弃这次提交只在 canAbandon 为真时出现；不给状态、只给是否进行中的用法与页面传入的进行中文字各一条；display.test.ts 测 Qty 的正数、零、负数与 TimeText 对不合格式的文本显示原文
       - 组件里没有 style 属性、localStorage 与 dangerouslySetInnerHTML；对话框用原生 dialog，输入框都有关联的 label，提示条的错误与警告能被读屏软件读到（role 或 aria-live）
       - 外观与视觉稿 Components、ComponentsPhone 一致，由独立审查对照；视觉稿上的示例内容不写进组件
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表

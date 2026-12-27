@@ -4,7 +4,7 @@ Kelvin 2026-12-27 确认（中文 20 张、英文 20 张）。给 `CORE-TASK-133
 
 - 每张有同名的 `png`（看样子）与 `html`（查颜色、尺寸、间距）。名字以 `En` 结尾的是英文界面，其余是中文界面。
 - 桌面宽 1280，手机宽 390。
-- `html` 里的样式是内联写的，只为出图；后台的内容安全策略不许内联样式，实现时写进 `frontend/src/styles.css`。
+- `html` 里的样式是内联写的，只为出图；实现时统一写进 `frontend/src/styles.css`。
 - 图里的用户名、时间、SKU 与验证码数字都是示例。
 - `LoginStates`、`LoginCaptchaStates`、`Components`、`ComponentsPhone` 是把几种状态排在一起看的，上面的中文小标题是给看图的人的说明，不是页面文字。
 
