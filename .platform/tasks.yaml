@@ -5400,29 +5400,45 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CORE-TASK-135
-    title: 后台商品与 SKU 页：按编码或条码查找，新建、修改、停用与重新启用
+    title: 后台商品与 SKU 列表和 SKU 页：按编码或条码查找，修改、停用与重新启用 SKU
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节商品与 SKU 一行，契约 2.6（目录命令）、8.6 第 2 条（不做 SKU 合并）。调 CORE-TASK-101 沿用 /v1 的目录读写路径（在 /api/v1/admin 下）。 新页面 pages/catalog/CatalogSearchPage.tsx（/admin/catalog：按 sku_code 或条码查找，另列出库存总览里有余额行的 SKU）、pages/catalog/ProductPage.tsx（/admin/catalog/products/{product_id}：商品与它的 SKU，新建 SKU）、pages/catalog/SkuPage.tsx（/admin/catalog/skus/{sku_id}）；新建商品的表单放在查找页。 修改带 expected_version；VERSION_CONFLICT 重读后让管理员确认；停用遇 SKU_HAS_ACTIVE_LISTINGS 链到按这个 SKU 过滤的平台商品页；SKU_CODE_TAKEN、SKU_CODE_RETIRED、BARCODE_TAKEN 标在对应字段上。说明类字段旁提示不写顾客资料。 上线后人工点检（不挡合并）：查到一个 SKU、改一次名称成功。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节商品与 SKU 一行，契约 2.6（目录命令）、8.6 第 2 条（不做 SKU 合并）。调 CORE-TASK-101 沿用 /v1 的 SKU 读写路径（在 /api/v1/admin 下）与 CORE-TASK-156 的 SKU 列表。新建商品与商品页拆成 CORE-TASK-173（画完视觉稿后合计估计超过一个任务 1500 行的上限）。
+      外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-catalog/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 Catalog、CatalogPhone、CatalogStates（最后一块除外）、Sku、SkuPhone、EditStates 里 SKU 页的几块。
+      一，新页面 pages/catalog/CatalogSearchPage.tsx（/admin/catalog）。查找：选 SKU 编码或条码，填完整的值，浏览器里先按契约 2.6 第 1 条检查，不合格的不发请求；带 sku_code 或 barcode 调 GET skus，查到就打开那个 SKU 的页，没查到在输入框下写明现在没有 SKU 用它、编码的另写改掉的旧编码查不到，下面的列表不变；查找的内容只放内存，不进查询串。列表：不带查找参数的 GET skus，用 Pager 翻页，可按状态筛（全部、启用、停用，换了回第一页，状态放查询串）；SKU 编码链到 SKU 页，没有条码或参考价的写未填，SKU 启用而 product_status 为 inactive 的写启用，商品已停用。读取中（含翻页与换状态）与读失败都不留旧内容，迟到的回答丢掉。手机上每个 SKU 一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
+      二，新页面 pages/catalog/SkuPage.tsx（/admin/catalog/skus/{sku_id}）：SKU ID、新建与更新时间、状态，到库存与配额页（CORE-TASK-172）的链接。修改编码、名称、条码、参考价，原因可不填；四个字段的输入框写成共用组件 pages/catalog/SkuFields.tsx，CORE-TASK-173 也用。正文只带改了的字段与 expected_version；一个都没改时不发请求、写没有改动；清空条码或金额就是提交 null。
+      三，参考价分币种与金额两格：金额留空就是没有参考价，币种不影响；新填时币种预填 MYR。小数位取浏览器 Intl 按这个币种给的位数，用文本换算成 amount_minor，不经过浮点数。
+      四，VERSION_CONFLICT：自动重读这个 SKU，管理员改过的字段与原因保留、旁边写刚被改成什么，没动过的换成新内容、旁边写原来是什么，按钮改写核对过了，保存修改；填的正好等于新内容的不再提交；再交用新的提交键与新的版本。重读失败时不许提交，给重试。标题由页面自己写（别人刚改过这个 SKU），不用 errorText.ts 里讲配额的那句，也不改它。
+      五，SKU_CODE_TAKEN、SKU_CODE_RETIRED、BARCODE_TAKEN 按 details.conflicts 的 field 标在对应字段下，几处一起标。
+      六，停用与重新启用没有请求体、没有原因，也不弹确认框，旁边写清后果；成功后重读。SKU_HAS_ACTIVE_LISTINGS 写还挂着几个平台商品（details.listing_ids 的个数）与先解除再停用，到平台商品页的链接由 CORE-TASK-137 接上，本任务只写文字。停用的 SKU 照样可以改。改 SKU 的表单与停用各有自己的提交键；其中一个在路上或结果未知时另一个不能点。
+      七，所属商品已停用的在页面最上面写明；merged_into_sku_id 不为空的只能清空条码，另读一次合并到的那个 SKU 显示它的编码与链接（读不到时显示 ID），不显示重新启用。
+      八，src/App.tsx 的路由表与 src/components/Layout.tsx 的导航各加上；styles.css 补样式，组件里不写 style 属性。
+      明确不做：新建商品按钮、看商品的链接（CORE-TASK-173）；去目录导入的链接（CORE-TASK-136）；SKU 合并。还没有 SKU 时本任务只写目录里还没有 SKU；所属商品已停用的提示本任务只写文字。
+      上线后人工点检（不挡合并）：查到一个 SKU、改一次名称成功。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
       - CORE-TASK-172
       - CORE-TASK-133
       - CORE-TASK-101
+      - CORE-TASK-156
     acceptance_criteria:
-      - api/catalog.ts 的测试：新建与修改商品、新建与修改 SKU 的正文拼法（只带改了的字段、带 expected_version），停用与重新启用无正文
-      - 字段级错误（编码被占用、编码已退役、条码被占用）映射到对应字段，有测试
-      - 浏览器里的格式检查与契约 2.6 第 1 条一致（名称与原因的长度、去首尾空白、控制字符），有测试
-      - 没有 SKU 合并的入口
-      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
+      - api/catalog.ts 的测试：修改 SKU 的正文只带改了的字段与 expected_version，清空条码与金额得 null，一个都没改时不提交；停用与重新启用无正文；查找与列表的查询参数各一条，两种不混用
+      - 浏览器里的格式检查与契约 2.6 第 1 条一致（名称与原因的长度、编码与条码只收可打印 ASCII、去首尾空白、控制字符），中英文字各一份，有测试
+      - 参考价的换算有测试：MYR 39.90 与 3990 互换、没有小数的币种（如 JPY）、小数位过多、超过上限、金额为空得 null，不经过浮点数
+      - 版本冲突的处理写成纯函数并有测试：改过的保留、没动过的换成新内容、新旧值并排，填的等于新内容的不进正文，确认后换新提交键与新版本
+      - 三个占用码按 details.conflicts 映射到对应字段，两处同时冲突都标出；SKU_HAS_ACTIVE_LISTINGS 写出个数，有测试
+      - 已合并的 SKU 只有清空条码一个动作，页面上没有 SKU 合并的入口；输入框都有关联的 label，没有 style 属性
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
       - frontend/src/api/catalog.ts
       - frontend/src/api/catalog.test.ts
       - frontend/src/pages/catalog/CatalogSearchPage.tsx
-      - frontend/src/pages/catalog/ProductPage.tsx
+      - frontend/src/pages/catalog/SkuFields.tsx
       - frontend/src/pages/catalog/SkuPage.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
+      - frontend/src/styles.css
     allowed_commands:
       - tests.unit
       - lint.check
@@ -5432,14 +5448,15 @@ tasks:
   - id: CORE-TASK-136
     title: 后台目录导入页：浏览器里解析 CSV，预览逐行结果，再确认执行
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节目录导入一行、第 4.6 节 CSV，契约 2.3（正文、逐行结果、预览有效期）。调 CORE-TASK-101 沿用 /v1 的 catalog-imports 预览、查看与确认。 新页面 pages/catalog/CatalogImportNewPage.tsx（/admin/catalog/imports/new：选文件、浏览器里解析、超过 100 行直接提示拆开不发请求、预览）与 pages/catalog/CatalogImportPage.tsx（/admin/catalog/imports/{import_id}：逐行结果与汇总、确认、确认结果）。 确认结果未知时只许同键重试（设计第 4.3 节）；IMPORT_EXPIRED 提示重新预览。 上线后人工点检（不挡合并）：导入一个两行的 CSV 并确认。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节目录导入一行、第 4.6 节 CSV，契约 2.3（正文、逐行结果、预览有效期）。调 CORE-TASK-101 沿用 /v1 的 catalog-imports 预览、查看与确认。 新页面 pages/catalog/CatalogImportNewPage.tsx（/admin/catalog/imports/new：选文件、浏览器里解析、超过 100 行直接提示拆开不发请求、预览）与 pages/catalog/CatalogImportPage.tsx（/admin/catalog/imports/{import_id}：逐行结果与汇总、确认、确认结果）。 确认结果未知时只许同键重试（设计第 4.3 节）；IMPORT_EXPIRED 提示重新预览。 另接上 CORE-TASK-135 留下的链接（视觉稿 docs/design/admin-catalog/ 的 CatalogStates）：商品与 SKU 列表还没有 SKU 时加上先导入目录一句与去目录导入的链接。 上线后人工点检（不挡合并）：导入一个两行的 CSV 并确认。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
-      - CORE-TASK-135
+      - CORE-TASK-173
     acceptance_criteria:
       - api/catalogImports.ts 的测试：CSV 的列（external_ref、product_ref、product_name、sku_code、sku_name、barcode、reference_price）转成 rows，空的可选列为 null 或不带
       - 预览结果的六种行状态与汇总解析正确；确认结果逐行解析
+      - 商品与 SKU 列表没有内容时有到目录导入页的链接
       - 101 行的文件不发请求并提示拆开（判断在纯函数里，有测试）
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
     allowed_change_paths:
@@ -5447,6 +5464,7 @@ tasks:
       - frontend/src/api/catalogImports.test.ts
       - frontend/src/pages/catalog/CatalogImportNewPage.tsx
       - frontend/src/pages/catalog/CatalogImportPage.tsx
+      - frontend/src/pages/catalog/CatalogSearchPage.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
     allowed_commands:
@@ -5458,7 +5476,7 @@ tasks:
   - id: CORE-TASK-137
     title: 后台平台商品页：按入口、SKU 与状态列出，挂上、改挂与解除
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节平台商品一行，契约 2.9。调 CORE-TASK-102 的 GET listings 与单个读，POST listings、listings/relink、listings/unlink；入口取 CORE-TASK-100 的 GET pools。 新页面 pages/listings/ListingsPage.tsx（/admin/listings，筛选放查询串）与 pages/listings/ListingFormPage.tsx（挂上、改挂、解除三种表单）。 挂上：入口、平台商品 ID、规格 ID（没有规格填减号）、SKU（SkuPicker）、原因；改挂与解除带 expected_version。LISTING_ALREADY_LINKED、LISTING_SKU_TAKEN、LISTING_HAS_QUOTA 各给一句说明与下一步链接（后者链到 SKU 的配额页）。 从平台拉规格列表不在本任务（设计第 9 节 G7）。 上线后人工点检（不挡合并）：挂上一个平台规格再解除。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节平台商品一行，契约 2.9。调 CORE-TASK-102 的 GET listings 与单个读，POST listings、listings/relink、listings/unlink；入口取 CORE-TASK-100 的 GET pools。 新页面 pages/listings/ListingsPage.tsx（/admin/listings，筛选放查询串）与 pages/listings/ListingFormPage.tsx（挂上、改挂、解除三种表单）。 挂上：入口、平台商品 ID、规格 ID（没有规格填减号）、SKU（SkuPicker）、原因；改挂与解除带 expected_version。LISTING_ALREADY_LINKED、LISTING_SKU_TAKEN、LISTING_HAS_QUOTA 各给一句说明与下一步链接（后者链到 SKU 的配额页）。 从平台拉规格列表不在本任务（设计第 9 节 G7）。 另接上 CORE-TASK-135、173 留下的链接（设计第 5.3 节，视觉稿 docs/design/admin-catalog/ 的 EditStates）：SKU 页与商品页停用遇 SKU_HAS_ACTIVE_LISTINGS 时去平台商品页，按那个 SKU 过滤（商品页取 details 的 sku_id）。 上线后人工点检（不挡合并）：挂上一个平台规格再解除。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
@@ -5468,6 +5486,7 @@ tasks:
     acceptance_criteria:
       - api/listings.ts 的测试：三种正文的拼法；平台商品与规格 ID 的字符集与长度检查（1 到 64 个，规格 ID 可为减号）与 CORE-TASK-102 一致
       - 列表筛选与查询串互相转换（只放 ID 与状态），有测试
+      - SKU 页与商品页不能停用的提示都有到平台商品页的链接，地址由纯函数生成（按 SKU 过滤）并有测试
       - 三个专有 409 的说明与链接生成有测试
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
     allowed_change_paths:
@@ -5475,6 +5494,8 @@ tasks:
       - frontend/src/api/listings.test.ts
       - frontend/src/pages/listings/ListingsPage.tsx
       - frontend/src/pages/listings/ListingFormPage.tsx
+      - frontend/src/pages/catalog/ProductPage.tsx
+      - frontend/src/pages/catalog/SkuPage.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
     allowed_commands:
@@ -6164,6 +6185,48 @@ tasks:
       - frontend/src/api/stock.test.ts
       - frontend/src/pages/stock/SkuAllocationPage.tsx
       - frontend/src/pages/stock/StockOverviewPage.tsx
+      - frontend/src/App.tsx
+      - frontend/src/styles.css
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-173
+    title: 后台新建商品与商品页：一次建商品和几个 SKU，加 SKU、改名称、停用与重新启用
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节商品与 SKU 一行，契约 2.6（目录命令）。从 CORE-TASK-135 拆出。调 CORE-TASK-101 沿用 /v1 的商品读写与加规格路径（在 /api/v1/admin 下）。
+      外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-catalog/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 ProductNew、ProductNewPhone、Product、ProductPhone、CatalogStates 的最后一块、EditStates 里商品页的几块与加一个 SKU；Catalog 与 Sku 里的新建商品按钮、看商品链接也由本任务加上。
+      一，新建商品：组件 pages/catalog/ProductNewForm.tsx，在 CatalogSearchPage.tsx 里点新建商品后展开，展开时收起查找一栏与这个按钮，取消收起。商品名称、1 到 100 个 SKU（用 CORE-TASK-135 的 SkuFields.tsx，可加可移除，只剩一个时不能移除）、原因可不填；空的条码与参考价不带。提交前在浏览器里查格式，并查表单里编码互相重复、非空条码互相重复（按 ASCII 不分大小写），标在后一个上。409 的 details.conflicts 按 index 与 field 标到对应的 SKU，全部一次标出，上面写没有新建与有几处冲突；移除或加了 SKU 之后旧的标记清掉。成功后打开新商品的页。
+      二，新页面 pages/catalog/ProductPage.tsx（/admin/catalog/products/{product_id}）：商品 ID、新建与更新时间、状态，它的 SKU（编码链到 SKU 页；手机上排成一条一条，不左右滑）；加一个 SKU 在列表下面展开，冲突不带 index、直接按 field 标；改名称，原因可不填，正文带 expected_version，没改时不发请求。写成功后都重读。
+      三，改名称遇 VERSION_CONFLICT 与 SKU 页同一套处理，用 CORE-TASK-135 写好的纯函数；标题写别人刚改过这个商品。
+      四，停用与重新启用没有请求体、没有原因，也不弹确认框，旁边写清后果（它的 SKU 都不能再接新订单，SKU 自己的状态不变）。SKU_HAS_ACTIVE_LISTINGS 的 details.sku_id 换成编码（从这个商品的 SKU 里找，找不到时重读一次，仍没有就显示 ID），写出是哪个 SKU、还挂着几个；到平台商品页的链接由 CORE-TASK-137 接上，本任务只写文字。商品停用时照样可以改名称、加 SKU。加 SKU、改名称、停用各有自己的提交键；其中一个在路上或结果未知时另外两个不能提交。
+      五，补上 CORE-TASK-135 留下的：列表每行与 SKU 页的看商品链接，SKU 页上所属商品已停用提示里的看所属商品，列表页还没有 SKU 时加一句新建商品。
+      六，src/App.tsx 的路由表加商品页（导航不加新项）；styles.css 补样式，组件里不写 style 属性。
+      明确不做：删除商品或 SKU（契约没有）；去目录导入的链接（CORE-TASK-136）。
+      上线后人工点检（不挡合并）：新建一个带两个 SKU 的商品，再停用。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
+      页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
+    status: ready
+    depends_on:
+      - CORE-TASK-135
+    acceptance_criteria:
+      - api/catalog.ts 的测试补：新建商品、加一个 SKU、改商品名称的正文拼法，空的条码、参考价与原因不带，改名称带 expected_version，没改时不提交
+      - 表单里编码或条码互相重复的检查不分大小写，标在后一个上，空条码不算重复，有测试
+      - 409 的几处冲突按 index 与 field 标到对应的 SKU，一次全标；加一个 SKU 时没有 index 也能标，有测试
+      - 停用商品被拒时写出是哪个 SKU 的编码与还挂着几个平台商品，找不到编码时显示 ID，有测试
+      - 改名称的版本冲突用 CORE-TASK-135 的同一套纯函数，有一条商品的测试
+      - 列表与 SKU 页的看商品链接、停用提示里的看所属商品都接上；输入框都有关联的 label，没有 style 属性
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
+    allowed_change_paths:
+      - frontend/src/api/catalog.ts
+      - frontend/src/api/catalog.test.ts
+      - frontend/src/pages/catalog/ProductNewForm.tsx
+      - frontend/src/pages/catalog/ProductPage.tsx
+      - frontend/src/pages/catalog/CatalogSearchPage.tsx
+      - frontend/src/pages/catalog/SkuFields.tsx
+      - frontend/src/pages/catalog/SkuPage.tsx
       - frontend/src/App.tsx
       - frontend/src/styles.css
     allowed_commands:
