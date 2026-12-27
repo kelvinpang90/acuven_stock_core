@@ -5404,7 +5404,7 @@ tasks:
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节商品与 SKU 一行，契约 2.6（目录命令）、8.6 第 2 条（不做 SKU 合并）。调 CORE-TASK-101 沿用 /v1 的 SKU 读写路径（在 /api/v1/admin 下）与 CORE-TASK-156 的 SKU 列表。新建商品与商品页拆成 CORE-TASK-173（画完视觉稿后合计估计超过一个任务 1500 行的上限）。
       外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-catalog/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 Catalog、CatalogPhone、CatalogStates（最后一块除外）、Sku、SkuPhone、EditStates 里 SKU 页的几块。
-      一，新页面 pages/catalog/CatalogSearchPage.tsx（/admin/catalog）。查找：选 SKU 编码或条码，填完整的值，浏览器里先按契约 2.6 第 1 条检查，不合格的不发请求（长度按 Unicode 码点数，不按 UTF-16 单元；首尾空白用 trim，它与 Python 的 strip 只差几个少见字符，以服务端为准）；带 sku_code 或 barcode 调 GET skus，查到就打开那个 SKU 的页，没查到在输入框下写明现在没有 SKU 用它、编码的另写改掉的旧编码查不到，下面的列表不变；查找的内容只放内存，不进查询串。列表：不带查找参数的 GET skus，用 Pager 翻页，可按状态筛（全部、启用、停用，换了回第一页，状态放查询串）；SKU 编码链到 SKU 页，没有条码或参考价的写未填，SKU 启用而 product_status 为 inactive 的写启用，商品已停用。读取中（含翻页与换状态）与读失败都不留旧内容，迟到的回答丢掉。手机上每个 SKU 一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
+      一，新页面 pages/catalog/CatalogSearchPage.tsx（/admin/catalog）。查找：选 SKU 编码或条码，填完整的值，浏览器里先按契约 2.6 第 1 条检查，不合格的不发请求（长度按 Unicode 码点数，不按 UTF-16 单元；首尾空白用 trim，它与 Python 的 strip 只差几个少见字符，以服务端为准）；查找时编码与条码都不能为空，空的不发请求、写请填编码或条码，不能变成不带参数的列表请求；带 sku_code 或 barcode 调 GET skus，查到就打开那个 SKU 的页，没查到在输入框下写明现在没有 SKU 用它、编码的另写改掉的旧编码查不到，下面的列表不变；查找的内容只放内存，不进查询串。列表：不带查找参数的 GET skus，用 Pager 翻页，可按状态筛（全部、启用、停用，换了回第一页，状态放查询串）；SKU 编码链到 SKU 页，没有条码或参考价的写未填，SKU 启用而 product_status 为 inactive 的写启用，商品已停用。读取中（含翻页与换状态）与读失败都不留旧内容，迟到的回答丢掉。手机上每个 SKU 一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
       二，新页面 pages/catalog/SkuPage.tsx（/admin/catalog/skus/{sku_id}）：SKU ID、新建与更新时间、状态，到库存与配额页（CORE-TASK-172）的链接。修改编码、名称、条码、参考价，原因可不填；四个字段的输入框写成共用组件 pages/catalog/SkuFields.tsx，CORE-TASK-173 也用。正文只带改了的字段与 expected_version；一个都没改时不发请求、写没有改动；清空条码或金额就是提交 null。
       三，参考价分币种与金额两格：金额留空就是没有参考价，币种不影响；新填时币种预填 MYR。小数位取浏览器 Intl 按这个币种给的位数，用文本换算成 amount_minor，不经过浮点数。
       四，VERSION_CONFLICT：自动重读这个 SKU，管理员改过的字段与原因保留、旁边写刚被改成什么，没动过的换成新内容、旁边写原来是什么，按钮改写核对过了，保存修改；填的正好等于新内容的不再提交；再交用新的提交键与新的版本。重读失败时不许提交，给重试。标题由页面自己写（别人刚改过这个 SKU），不用 errorText.ts 里讲配额的那句，也不改它。
@@ -5423,7 +5423,7 @@ tasks:
       - CORE-TASK-101
       - CORE-TASK-156
     acceptance_criteria:
-      - api/catalog.ts 的测试：修改 SKU 的正文只带改了的字段与 expected_version，清空条码与金额得 null，一个都没改时不提交；停用与重新启用无正文；查找与列表的查询参数各一条，两种不混用
+      - api/catalog.ts 的测试：修改 SKU 的正文只带改了的字段与 expected_version，清空条码与金额得 null，一个都没改时不提交；停用与重新启用无正文；查找与列表的查询参数各一条，两种不混用，查找的条码为空时不发请求
       - 浏览器里的格式检查与契约 2.6 第 1 条一致（名称与原因的长度、编码与条码只收可打印 ASCII、去首尾空白、控制字符），中英文字各一份，有测试
       - 参考价的换算有测试：MYR 39.90 与 3990 互换、没有小数的币种（如 JPY）、小数位过多、超过上限、金额为空得 null，不经过浮点数
       - 版本冲突的处理写成纯函数并有测试：改过的保留、没动过的换成新内容、新旧值并排，填的等于新内容的不进正文，确认后换新提交键与新版本；停用或启用之后的重读用同一套；SKU_MERGED 换成已合并的样子
@@ -6198,10 +6198,10 @@ tasks:
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节商品与 SKU 一行，契约 2.6（目录命令）。从 CORE-TASK-135 拆出。调 CORE-TASK-101 沿用 /v1 的商品读写与加规格路径（在 /api/v1/admin 下）。
       外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-catalog/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 ProductNew、ProductNewPhone、Product、ProductPhone、CatalogStates 的最后一块、EditStates 里商品页的几块与加一个 SKU；Catalog 与 Sku 里的新建商品按钮、看商品链接也由本任务加上。
-      一，新建商品：组件 pages/catalog/ProductNewForm.tsx，在 CatalogSearchPage.tsx 里点新建商品后展开，展开时收起查找一栏与这个按钮，取消收起。商品名称、1 到 100 个 SKU（用 CORE-TASK-135 的 SkuFields.tsx，可加可移除，只剩一个时不能移除）、原因可不填；空的条码与参考价不带。提交前在浏览器里查格式，并查表单里编码互相重复、非空条码互相重复（按 ASCII 不分大小写），标在后一个上。409 的 details.conflicts 按 index 与 field 标到对应的 SKU，全部一次标出，上面写没有新建与有几处冲突；改了哪个字段，那个字段的标记就清掉；移除或加了 SKU 之后旧的标记全部清掉。成功后打开新商品的页。
+      一，新建商品：组件 pages/catalog/ProductNewForm.tsx，在 CatalogSearchPage.tsx 里点新建商品后展开，展开时收起查找一栏与这个按钮，取消收起。商品名称、1 到 100 个 SKU（用 CORE-TASK-135 的 SkuFields.tsx，可加可移除，只剩一个时不能移除）、原因可不填；空的条码与参考价不带。提交前在浏览器里查格式，并查表单里编码互相重复、非空条码互相重复（按 ASCII 不分大小写），标在后一个上。409 的 details.conflicts 按 index 与 field 标到对应的 SKU，全部一次标出，上面写没有新建与有几处冲突；改了哪个字段，那个字段的标记就清掉；移除或加了 SKU 之后旧的标记全部清掉。成功后打开新商品的页。结果未知时可用同一提交重试；放弃这次提交之前先提示：可能已经建好，先按编码查一下，查到了就不要再建（设计第 4.3 节）；加一个 SKU 结果未知时同样提示，先看这个商品的 SKU 列表。
       二，新页面 pages/catalog/ProductPage.tsx（/admin/catalog/products/{product_id}）：商品 ID、新建与更新时间、状态，它的 SKU（编码链到 SKU 页；手机上排成一条一条，不左右滑）；加一个 SKU 在列表下面展开，冲突不带 index、直接按 field 标；改名称，原因可不填，正文带 expected_version，没改时不发请求。写成功后都重读。
       三，改名称遇 VERSION_CONFLICT 与 SKU 页同一套处理，用 CORE-TASK-135 写好的纯函数；标题写别人刚改过这个商品。
-      四，停用与重新启用没有请求体、没有原因，也不弹确认框，旁边写清后果（它的 SKU 都不能再接新订单，SKU 自己的状态不变）。SKU_HAS_ACTIVE_LISTINGS 的 details.sku_id 换成编码（从这个商品的 SKU 里找，找不到时重读一次，仍没有就显示 ID），写出是哪个 SKU、还挂着几个；到平台商品页的链接由 CORE-TASK-137 接上，本任务只写文字。商品停用时照样可以改名称、加 SKU。加 SKU、改名称、停用各有自己的提交键；其中一个在路上或结果未知时另外两个不能提交。
+      四，停用与重新启用没有请求体、没有原因，也不弹确认框，旁边写清后果（它的 SKU 都不能再接新订单，SKU 自己的状态不变）。SKU_HAS_ACTIVE_LISTINGS 的 details.sku_id 换成编码（从这个商品的 SKU 里找，找不到时重读一次，仍没有就显示 ID），写出是哪个 SKU、还挂着几个；到平台商品页的链接由 CORE-TASK-137 接上，本任务只写文字。商品停用时照样可以改名称、加 SKU。加 SKU、改名称、停用各有自己的提交键；其中一个在路上或结果未知时另外两个不能提交。停用、重新启用或加 SKU 成功后重读，改名称里没保存的内容与原因照 CORE-TASK-135 第六条留着，expected_version 换成读到的版本。
       五，补上 CORE-TASK-135 留下的：列表每行与 SKU 页的看商品链接，SKU 页上所属商品已停用提示里的看所属商品，列表页还没有 SKU 时加一句新建商品。
       六，src/App.tsx 的路由表加商品页（导航不加新项）；styles.css 补样式，组件里不写 style 属性。
       明确不做：删除商品或 SKU（契约没有）；去目录导入的链接（CORE-TASK-136）。
@@ -6216,7 +6216,7 @@ tasks:
       - 表单里编码或条码互相重复的检查不分大小写，标在后一个上，空条码不算重复，有测试
       - 409 的几处冲突按 index 与 field 标到对应的 SKU，一次全标；加一个 SKU 时没有 index 也能标，有测试
       - 停用商品被拒时写出是哪个 SKU 的编码与还挂着几个平台商品，找不到编码时显示 ID，有测试
-      - 改名称的版本冲突用 CORE-TASK-135 的同一套纯函数，有一条商品的测试
+      - 改名称的版本冲突用 CORE-TASK-135 的同一套纯函数，有一条商品的测试；停用或启用之后重读，没保存的名称留着、版本换成新的，有测试
       - 列表与 SKU 页的看商品链接、停用提示里的看所属商品都接上；输入框都有关联的 label，没有 style 属性
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
