@@ -5215,7 +5215,7 @@ tasks:
     title: 后台前端工程骨架：依赖、配置、检查规则、入口页面与构建产物检查
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 1.1、1.2 节（依赖与目录）、第 6.2 节（ESLint 规则）、第 6.3 节（构建产物检查）与第 10.3 节。工作包 P3i 的前端骨架。 **由 Claude Code 会话实现，不交给 Worker**（要联网跑 npm install 生成锁文件）；本任务登记后不进「当前计划」。 新建 frontend/：package.json（名 stock-core-admin，private，type module；运行依赖只有 react 与 react-dom；开发依赖为设计第 1.1 节那一组，大版本与 acuven-shop 前端当时锁定的一致；脚本 dev、build 为 tsc --build 加 vite build、lint 为 eslint .、typecheck、test 为 vitest run、check:dist）与 npm 生成的 package-lock.json；三个 tsconfig（严格模式）；vite.config.ts（base 为 /admin/，开发服务器把 /api/ 代理到本机的 Core，地址只用 localhost）；eslint.config.js（typescript-eslint 推荐规则、react-hooks，另加设计第 6.2 节的禁用：localStorage、sessionStorage、indexedDB、document.cookie、dangerouslySetInnerHTML、eval、new Function）；index.html（不含内联脚本与样式）；src/main.tsx；src/App.tsx（只显示一行占位文字，路由在 CORE-TASK-133）；src/styles.css（系统字体的基础样式）；scripts/check-dist.mjs（设计第 6.3 节：dist/index.html 没有内联脚本正文、style 标签与 on 开头的属性；dist 下 HTML、JS、CSS 里没有 http 或 https 开头的地址，允许清单按实际产物逐条写在脚本里）。 CI 的 frontend job 在 CORE-TASK-130 加，本任务合并时还没有前端的 CI 检查，所以实现会话在本机跑五个脚本，把输出贴进 PR 正文。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-128
     acceptance_criteria:
@@ -5247,7 +5247,7 @@ tasks:
     title: CI 加前端检查，镜像构建时打包后台前端并核对产物在镜像里
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 1.4 节（打包进镜像）与第 10.1 节（CI 的 frontend job）。**由 Claude Code 会话实现，不交给 Worker**（推送工作流文件要额外权限）；本任务登记后不进「当前计划」。 一，.github/workflows/ci.yml 新加 job frontend（job 名就是 frontend）：actions/setup-node@v4，node 24，npm 缓存以 frontend/package-lock.json 为键；working-directory 为 frontend，依次 npm ci --no-audit --no-fund、npm run lint、npm run typecheck、npm test、npm run build、npm run check:dist；timeout-minutes 10。 integration job 已有的镜像构建一步之后加一步：用构建出的镜像检查 admin_static/index.html 存在（docker build 加 -t 给一个本地标签，再 docker run --rm 该标签 test -f admin_static/index.html）。 二，Dockerfile 加构建阶段 FROM node:24-slim AS admin-frontend：先只拷 frontend/package.json 与 package-lock.json 跑 npm ci --no-audit --no-fund，再拷其余前端源码跑 npm run build；运行阶段 COPY --from=admin-frontend 的 dist 到 WORKDIR 下的 admin_static（放在 GIT_SHA 那几行之前，保持缓存顺序）；运行镜像里没有 node。 三，.dockerignore 加 frontend/node_modules 与 frontend/dist。 合并之后的两步不在本任务里：Kelvin 在分支保护里把 frontend 设为必需检查；运营者 PR 把 frontend 加进 .platform/project.yaml 的 required_status_checks，把本任务与 CORE-TASK-129 标 done，并把 CORE-TASK-131 起的前端任务移进「当前计划」（设计第 10.1、11 节）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-129
     acceptance_criteria:
