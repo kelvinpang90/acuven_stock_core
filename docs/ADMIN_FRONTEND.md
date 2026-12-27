@@ -1,6 +1,6 @@
 # 后台前端设计
 
-> 版本：**0.6 · 日期：2026-12-27 · 状态：0.1 经 Kelvin 2026-11-24 批准（PR #195）；0.2 的改动（第 2.2 节“待生效”的判法，随契约 0.24）Kelvin 同日批准（PR #197）；0.3 的改动（第 9 节 G4、G8 与已有查找同一路径、按参数分模式）Kelvin 2026-11-30 定（PR #297）；0.4 的改动（第 2.5～2.7 节与第 11 节的 F22～F24：平台订单的改正事件、从平台拉规格列表逐行确认、平台运营日志标签页；及第 4.4 节 `platform_time` 的提交格式）Kelvin 2026-12-07 批准（PR #307）；0.5 的改动（缺口 G6 并入 CORE-TASK-116，第 2.2 节连接一行）Kelvin 2026-12-08 在当日计划里定做；0.6 的改动（第 3.1、3.3、8、11 节的登录验证码，随 [ADMIN_AUTH.md](ADMIN_AUTH.md) 0.4）Kelvin 2026-12-27 批准（PR #394）**。批准之后才登记前端任务（工作包 P3i 起，[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 第 14.2 节）；设计有改动时，改动部分的批准作废、须重新批准。
+> 版本：**0.7 · 日期：2026-12-27 · 状态：0.1 经 Kelvin 2026-11-24 批准（PR #195）；0.2 的改动（第 2.2 节“待生效”的判法，随契约 0.24）Kelvin 同日批准（PR #197）；0.3 的改动（第 9 节 G4、G8 与已有查找同一路径、按参数分模式）Kelvin 2026-11-30 定（PR #297）；0.4 的改动（第 2.5～2.7 节与第 11 节的 F22～F24：平台订单的改正事件、从平台拉规格列表逐行确认、平台运营日志标签页；及第 4.4 节 `platform_time` 的提交格式）Kelvin 2026-12-07 批准（PR #307）；0.5 的改动（缺口 G6 并入 CORE-TASK-116，第 2.2 节连接一行）Kelvin 2026-12-08 在当日计划里定做；0.6 的改动（第 3.1、3.3、8、11 节的登录验证码，随 [ADMIN_AUTH.md](ADMIN_AUTH.md) 0.4）Kelvin 2026-12-27 批准（PR #394）；0.7 的改动（第 4.7 节的中英双语界面及它牵动的各节）Kelvin 2026-12-27 批准（PR #398）**。批准之后才登记前端任务（工作包 P3i 起，[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 第 14.2 节）；设计有改动时，改动部分的批准作废、须重新批准。
 > 依据：[CONTRACT_V1.md](CONTRACT_V1.md) 0.23 的 §3.1、§3.2、§6.2、§6.8、§7.1（后台表单防重复）、§8.1、§8.3、§8.6 第 2 条（后台接口、检查顺序、两种响应形状、页面表）、§10 第 3 条（角色表）；[ADMIN_AUTH.md](ADMIN_AUTH.md) 0.3 第 5 节；[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 0.2 第 4～8 节；[PRODUCTION_RUNBOOK.md](PRODUCTION_RUNBOOK.md) 第 1.5b、1.7 节；`.platform/tasks.yaml` 里 CORE-TASK-095～127 写定的后台接口；0.4 的三处另依据契约 0.26 的 §5.10“改正事件”与 CORE-TASK-112、160～163 写定的接口与约定。
 > 本文只定前端怎么做、调哪些接口、后端还缺什么；**不改契约；除第 9 节 G4、G8 与 G6（0.5）写明的几处外不改已登记任务**。第 9 节列出的后端缺口要另行登记（要改契约的先改契约）。
 > 2026-11-24 Kelvin 已定的四项取舍：不用 UI 组件库；前端任务一次全部登记；CI 新开 `frontend` job；V1 先不启用浏览器验收（第 10 节）。
@@ -9,10 +9,11 @@
 
 - 前端放在本仓库 `frontend/`，Vite ＋ React ＋ TypeScript，只依赖 `react`、`react-dom`（同 acuven-shop 的前端），不用组件库、不用路由库、不引外部 CDN。
 - 构建产物在镜像构建时打进 Core 镜像，由 **Core 进程自己在 `/admin/` 下提供**（后台开关为真时才挂上），不另起前端容器：边缘反向代理只把 `/admin/` 与 `/api/` 转给生产 Core（契约 §10 第 5 条）。
-- 会话 cookie 是 HttpOnly 的，页面拿不到；CSRF 令牌、用户名、表单内容只在页面内存里，**不写 localStorage、sessionStorage、IndexedDB 或 cookie**。
+- 会话 cookie 是 HttpOnly 的，页面拿不到；CSRF 令牌、用户名、表单内容只在页面内存里，**不写 localStorage、sessionStorage、IndexedDB 或 cookie**；唯一的例外是界面语言（0.7，第 4.7 节）。
+- （0.7）界面有简体中文和英文两种，随时可以切换（第 4.7 节）。本文别处写的界面文字都是中文那一份，英文照第 4.7 节。
 - 每个写表单打开时生成一个提交键（`adm:` 加 ULID）放进 `Idempotency-Key`；结果未知时用同一个键重试，成功或得到确定的拒绝后换新键（契约 §7.1）。
 - 前端检查（lint、类型检查、vitest、构建）只在 CI 的 `frontend` job 跑，不写进任何任务的 `allowed_commands`。
-- 页面按契约 §8.6 第 2 条的页面表做，共 11 组；拆成 21 个任务（1 个后端、20 个前端，第 11 节），另有 11 处后端缺口（第 9 节）。0.4 另加 3 个前端任务（F22～F24）。
+- 页面按契约 §8.6 第 2 条的页面表做，共 11 组；拆成 21 个任务（1 个后端、20 个前端，第 11 节），另有 11 处后端缺口（第 9 节）。0.4 另加 3 个前端任务（F22～F24），0.7 另加 1 个（F25）。
 
 ## 1. 技术栈与构建
 
@@ -40,7 +41,7 @@ frontend/
   scripts/check-dist.mjs      构建产物检查（第 6.3 节）
   src/
     main.tsx  App.tsx  styles.css
-    lib/       纯逻辑：请求、错误分类、提交键、ULID、分页、时间、CSV、引用生成（都有 vitest 测试）
+    lib/       纯逻辑：请求、错误分类、提交键、ULID、分页、时间、CSV、引用生成、（0.7）界面语言（都有 vitest 测试）
     api/       每组接口一个模块：请求与响应的类型、调用函数（纯函数部分有测试）
     components/  通用组件
     pages/     每页一个目录
@@ -97,7 +98,7 @@ frontend/
 | 审计 | `audit/ledger`、`audit/catalog-changes`、`audit/allocation-changes`、`audit/platform-ops` | 流水、目录变更、配额变更、平台运营日志（第 2.7 节；平台订单与事件在平台订单详情里看） |
 
 - 列表页的筛选条件放进查询串（刷新与分享链接还在）；**查询串只放 ID、枚举值与日期**，不放用户名、备注或任何自由文本。
-- 顶栏：用户名、会话到期时间（第 4.4 节的格式）、退出；池选择（V1 每租户一个池，只有一个时不显示，取 `GET /api/v1/admin/pools` 的第一个）。
+- 顶栏：用户名、会话到期时间（第 4.4 节的格式）、（0.7）语言切换、退出；池选择（V1 每租户一个池，只有一个时不显示，取 `GET /api/v1/admin/pools` 的第一个）。
 - 横幅区（每次切换页面时刷新，不轮询）：有未确认告警时“有未确认的告警”（取 `GET /api/v1/admin/alerts?acked=false&limit=1` 是否有项，不数条数）；人工模式的入口人工核对已逾期时“<平台> 人工核对已逾期”（从 `GET /api/v1/admin/connections` 取 `mode` 为 `manual` 的入口，各取一次 `GET /api/v1/admin/manual-checks?channel_id=&limit=1` 的 `overdue`；V1 两个入口，最多两次）；自动写平台暂停已设上时“自动写平台已暂停”（依赖第 9 节的缺口 G5，补上前不显示）。
 
 ### 2.2 每页调哪些接口、显示什么
@@ -203,9 +204,9 @@ frontend/
 审计的第四个标签页 `audit/platform-ops`，只读。读 CORE-TASK-163 的 `GET /api/v1/admin/platform-ops-log?action=&after=&limit=`（按主键倒序，最新的在前）。
 
 - **筛选**：操作类型下拉（“全部”加下表 16 种），值放查询串的 `action`；查询串里的值不在这 16 种之内时当作“全部”，不发会被 422 的请求。分页照第 4.6 节。没有记录时写“还没有运营日志”。
-- **每条显示**：时间、操作（中文名，悬停显示原码；表里没有的原码原样显示）、对象、原因、`actor_ref`、`actor_role`、`request_id`；`before` 与 `after` 按键值对展开、并排显示（同目录变更的 `changes`），为空的那一边留空。`actor_ref`、`actor_role`、`request_id` 为空的（作业写的行）操作人一栏写“作业”。
+- **每条显示**：时间、操作（中文名或英文名，跟随界面语言，悬停显示原码；表里没有的原码原样显示）、对象、原因、`actor_ref`、`actor_role`、`request_id`；`before` 与 `after` 按键值对展开、并排显示（同目录变更的 `changes`），为空的那一边留空。`actor_ref`、`actor_role`、`request_id` 为空的（作业写的行）操作人一栏写“作业”。
 - **对象**：`object_type` 是平台订单的链到订单详情，是平台入口的链到连接页，别的显示类型与 ID 原文，两项为空的留空。设上与解除自动写平台暂停的对象是租户自己（`object_id` 是本租户的 ID），显示“本租户”。类型的取值以实现任务时的代码为准。
-- **中文名**（`api/audit.ts` 里的一张表，有测试核对 16 种都有）：
+- **中文名**（`api/audit.ts` 里的一张表，有测试核对 16 种都有；0.7：英文名写在同一张表里，由 F24 照第 4.7 节的用词起）：
 
   | 原码 | 中文名 | 原码 | 中文名 |
   | --- | --- | --- | --- |
@@ -277,7 +278,7 @@ frontend/
 | 确定未生效 | 503 `UNAVAILABLE`、429 `RATE_LIMITED`；会话依赖给出的 503 `{"detail": "database_unreachable"}`（ADMIN_AUTH 第 5.1 节，在进入接口之前） | 显示原因，按钮仍是同一提交（可同键重试） |
 | 结果未知 | 500、其他 5xx、超时（30 秒，`AbortController`）、网络中断、正文不是上面任一形状 | 第 4.3 节 |
 
-错误提示都带 `request_id`（有的话），方便在 Core 的日志里查。`message` 是给开发看的英文，页面显示按 `code` 映射的中文（`lib/errorText.ts`，没映射的显示 `code` 原文）。
+错误提示都带 `request_id`（有的话），方便在 Core 的日志里查。`message` 是给开发看的英文，页面显示按 `code` 映射的文字（`lib/errorText.ts`；0.7：每个码中英各一句，没映射的显示 `code` 原文）。
 
 ### 4.2 提交键（`Idempotency-Key`）
 
@@ -299,7 +300,7 @@ frontend/
 
 ### 4.4 时间与时区
 
-- 服务端的时间都是 UTC 的 RFC 3339（微秒、`Z`）。页面**一律按马来西亚时间（UTC+08:00，`Asia/Kuala_Lumpur`，没有夏令时）显示**，格式 `2026-11-24 20:05:31`，列头或字段名后写“（UTC+8）”；悬停显示服务端原文。不跟随浏览器所在的时区，免得两个人看到不同的数。
+- 服务端的时间都是 UTC 的 RFC 3339（微秒、`Z`）。页面**一律按马来西亚时间（UTC+08:00，`Asia/Kuala_Lumpur`，没有夏令时）显示**，格式 `2026-11-24 20:05:31`，列头或字段名后写“（UTC+8）”（0.7：英文界面写“ (UTC+8)”，日期时间的格式两种语言相同）；悬停显示服务端原文。不跟随浏览器所在的时区，免得两个人看到不同的数。
 - 输入（人工核对的起止、流水的筛选区间、人工登记的发生时间、库存命令的可选 `occurred_at`）用 `datetime-local` 输入框，按 UTC+8 理解，提交成 `YYYY-MM-DDTHH:mm:ss+08:00`（契约接受带偏移的 RFC 3339，服务端换成 UTC）。其中人工登记的发生时间**提交格式例外**（0.4 改正）：它与改正事件的发生时间是平台订单事件 `payload` 里的 `platform_time`，只收带 `Z` 的 UTC 文本（`app/domain/platform_events.py` 的 `parse_platform_time`）；输入框与按 UTC+8 理解不变，页面换成 UTC，提交成 `YYYY-MM-DDTHH:mm:ssZ`。
 - 逾期、过期、“多久以前”这类判断**只用服务端给的结果**（`overdue`、错误码），不用浏览器时钟算；浏览器时钟只用于会话到期前的提示与“填到现在”的默认值。
 
@@ -313,6 +314,84 @@ frontend/
 - **分页**：后台列表（CORE-TASK-100 的规则）与 `/v1` 沿用的列表（流水）都只当 `next_cursor` 是不透明文本，原样作下一页的 `after`。**停止条件**写成一个纯函数：`next_cursor` 为 `null`，或等于这次发出的 `after`（流水的规则：没有新记录时原样返回），或这一页没有项。每页 `limit` 取 50。上一页靠内存里的游标栈；游标不进查询串。
 - **CSV**：自写 RFC 4180 的解析（逗号分隔、双引号转义、`\r\n` 与 `\n`），第一行是列名，列名与正文字段名相同（期初例外：SKU 列填 `sku_code`，页面换成 `sku_id`，第 2.2 节）；只读 UTF-8（去掉 BOM）；空行跳过；超过 100 行不发请求。数量列转成整数，转不了就在浏览器里报这一行，不发请求。
 - **数字**：件数都是整数；`F` 为负标红并写“超额”。
+
+### 4.7 界面语言（0.7）
+
+简体中文与英文两种，同一套页面、同一套路径，切换时不跳转、不重新加载。
+
+**怎么切换**
+
+- 一个按钮，写的是**另一种**语言的名字：中文界面上写“English”，英文界面上写“中文”。
+- 位置：登录页在顶部深色条的右边（桌面与手机相同）；登录后桌面在顶栏的用户名与“退出”之间，手机在展开的菜单里、“退出”的左边。重新登录的对话框里不放，语言沿用当前的。
+- 切换只换文字：表单里填的内容、提交键、结果未知的锁定、弹着的对话框都不变，也不发任何请求。
+- `<html lang>`（`zh-CN` 或 `en`）与 `document.title`（“Stock Core 后台”或“Stock Core Admin”）始终跟着当前语言：**页面一打开就按判定的语言设一次**，之后每次切换再设（`index.html` 里写的只是脚本运行之前的初值）。
+
+**用哪种语言**（纯函数 `initialLang(stored, browserLangs)`，有测试）
+
+1. 这个浏览器里存着 `zh` 或 `en`：用它。
+2. 没存过、或存的是别的值：浏览器首选语言（`navigator.languages` 的第一项）以 `zh` 开头用中文，其余用英文；取不到时用中文。
+
+- 只有管理员点了切换才存，键是 `localStorage` 的 `core_admin_lang`。读写失败（浏览器禁用了存储）不报错：照第 2 条判，切换只在这次打开期间有效。
+- 退出登录不清它：它不是会话数据，也看不出是谁。语言只记在浏览器里，不存到账号上：存账号要加一列、改会话接口，换来的只是换电脑时少点一次。
+- 已经打开的别的标签页不跟着变，刷新后才变。
+
+**代码怎么写**
+
+- `lib/lang.tsx`：类型 `Lang` 是 `"zh" | "en"`；`Text` 是 `{ zh: string; en: string }`，两份都必填，漏写一种类型检查就不过。`LangProvider` 用 React context 传当前语言；组件用 `useLang()` 得到 `t(text)`、当前语言与切换函数。不引多语言的库。
+- **两份文字写在用它的地方**（`t({ zh: "收货", en: "Receiving" })`），不另建按键查的语言文件：文字与页面一起审、一起改，也不会留下没人用的键。带数字、编号的写成返回 `Text` 的函数。
+- `lib/`、`api/` 里的纯函数返回 `Text`、错误码或枚举值，不返回已经选好语言的字符串；组件的状态里也只放这些。这样提示条显示着的时候切换，文字会跟着变。
+- ESLint 加一条：JSX 的正文、属性与 `{"…"}` 里直接写中文就报错，防止漏掉英文。它拦不住直接写死的英文，也拦不住三元、`&&`、模板字符串里的中文，这些靠审查看。
+- 两条 ESLint 规则都要**并进现有的那几条**：flat config 里后面的块会整条替换同名规则。禁中文的选择器加进现有 `no-restricted-syntax` 的同一个列表，不另起一块（另起一块会让 `dangerouslySetInnerHTML` 不再被拦）；`lib/lang.tsx` 的例外只去掉 `localStorage` 一项，把其余几项原样写全，不能整条关掉。
+- `Error` 里给开发看的文字不在此列，不翻译。
+
+**哪些不翻译**：服务端的错误码、`request_id`、各种 ID；第 5.2 节 422 附上的 `message` 与 `details` 原文；管理员填的原因与备注；商品与 SKU 的名称（Core 里只有英文的基本名称，Q-05）；平台给的名称；CSV 的列名。日期选择框、离开页面前的提示这类浏览器自带的文字跟随浏览器的语言，页面改不了。告警推送的文字不在本文范围，不变。
+
+**英文怎么写**：句首大写、其余小写（专有名词除外），短句；错误同样写“发生了什么”与“下一步做什么”（第 5.1 节）。下表的词全站统一：
+
+| 中文 | 英文 | 中文 | 英文 |
+| --- | --- | --- | --- |
+| 总览、库存总览 | Overview, Stock overview | 目录 | Catalog |
+| 商品与 SKU | Products and SKUs | 目录导入 | Catalog import |
+| 平台商品 | Platform listings | 挂上、改挂、解除 | Link, Relink, Unlink |
+| 库存 | Stock | 期初与上线切换 | Opening and go-live |
+| 收货 | Receiving | 不可售与报损（页面名） | Unavailable stock |
+| 标不可售、恢复可售 | Mark unavailable, Restore to available | 报损（动作） | Write off |
+| 更正（流水） | Correction | 盘点 | Stock count |
+| 平台订单 | Platform orders | 平台入口 | Platform channel |
+| 待处理（阶段 `held`） | Held | 待处理标记（`attention`） | Attention flag |
+| 人工登记 | Manual entry | 人工核对 | Manual check |
+| 改正（平台订单事件） | Amendment | 已知差异 | Known discrepancy |
+| 平台 | Platforms | 连接 | Connections |
+| 告警 | Alerts | 对账 | Reconciliation |
+| 不变量自查 | Invariant checks | 审计、审计记录 | Audit, Audit log |
+| 流水 | Ledger | 平台运营日志 | Platform operations log |
+| 账面（`stock_balance`） | Book balance | 可用 | Available |
+| 已预留 | Reserved | 不可售 | Unavailable |
+| 已付款待发 | Paid, awaiting dispatch | 配额 | Quota |
+| 安全库存 | Safety stock | 未分配 | Unallocated |
+| 平台已售未扣（`pending`） | Sold, not yet deducted | 超额 | Over-allocated |
+| 待生效 | Awaiting confirmation | 待核对 | Under review |
+| 人工模式、自动模式 | Manual mode, Automatic mode | 自动写平台已暂停 | Automatic platform updates are paused |
+| 用同一提交重试 | Retry same submission | 放弃这次提交 | Discard submission |
+
+三处容易译错：账面不含已付款待发的件，所以不写 On hand（契约 §4.2 的 `on_hand` 是两者之和，等于货架实物）；Held 只用于扣数之前的阶段，已确认订单上的标记写 Attention flag；流水的更正与平台订单事件的改正是两件事，分别用 Correction 与 Amendment。
+
+登录页（第 3.1 节）的英文：
+
+| 中文 | 英文 |
+| --- | --- |
+| 用户名或密码错误 | Wrong username or password |
+| 已经错了至少 3 次，请填验证码后再登录。 | At least 3 failed attempts. Enter the code in the image to sign in. |
+| 请填验证码后再登录 | Enter the code in the image to sign in |
+| 验证码不对，已换一张 | Wrong code. Here is a new image. |
+| 验证码已过期，已换一张 | Code expired. Here is a new image. |
+| 验证码；填图片里的 5 个数字；换一张 | Image code; Enter the 5 digits in the image; Refresh |
+| 图片没读出来；重试 | Image not loaded; Retry |
+| 登录尝试过多，已锁定；最早一次失败满 60 分钟后自动解除 | Too many attempts. Sign-in is locked. Unlocks 60 minutes after the earliest failed attempt. |
+| 登录的人太多，请稍后再试 | Too many people are signing in. Try again shortly. |
+| 服务暂时不可用 | Service unavailable |
+| 请求被拒绝 | Request refused |
+| 连不上服务器 | Cannot reach the server |
 
 ## 5. 错误怎么显示
 
@@ -336,7 +415,7 @@ frontend/
 | `NO_ACTIVE_LISTING`、`MANUAL_CHECK_OVERDUE`、`SKU_HAS_ACTIVE_LISTINGS`、`LISTING_HAS_QUOTA`、`INBOX_NOT_DRAINED` | 说明原因，链到要先去处理的页面（平台商品、人工核对、配额、平台订单） |
 | `POSSIBLE_DUPLICATE` | 第 2.4 节 |
 | `INSUFFICIENT_STOCK`、`QUANTITY_EXCEEDS_UNAVAILABLE`、`QUANTITY_EXCEEDS_OUTSTANDING` | 逐行列出 `details.lines` |
-| `STATE_CONFLICT`、`POOL_NOT_LIVE`、`POOL_ALREADY_LIVE`、`IMPORT_EXPIRED`、`COUNT_STALE`、`COUNT_BELOW_COMMITMENTS`、`ENTRY_NOT_CORRECTABLE` 等 | 契约 §8.3 那一行的“调用方动作”改写成一句中文；有 `details.reason` 的按它细分 |
+| `STATE_CONFLICT`、`POOL_NOT_LIVE`、`POOL_ALREADY_LIVE`、`IMPORT_EXPIRED`、`COUNT_STALE`、`COUNT_BELOW_COMMITMENTS`、`ENTRY_NOT_CORRECTABLE` 等 | 契约 §8.3 那一行的“调用方动作”改写成一句话（0.7：中英各一句）；有 `details.reason` 的按它细分 |
 | `BUSINESS_REF_CONFLICT` | 只会出现在结果未知后“放弃”、改了内容再交时（第 4.3 节）：提示“上一次提交其实已经生效，内容与这次不同”，链到这个 SKU 的流水核对，然后换新引用与新键 |
 | `ORDER_REFERENCE_CONFLICT` | 页面缺陷：显示并带 `request_id` |
 | `IDEMPOTENCY_CONFLICT`、`REQUEST_IN_PROGRESS` | 第 4.1、4.2 节 |
@@ -365,6 +444,7 @@ Referrer-Policy: same-origin
 ### 6.2 页面的约束（ESLint 规则强制）
 
 - 不用 `localStorage`、`sessionStorage`、`indexedDB`、`document.cookie`（`no-restricted-globals` 与 `no-restricted-properties`）。会话、CSRF 令牌、用户名、草稿只在内存里；刷新页面靠 `GET` 会话重新取。
+  - （0.7）**唯一的例外**：`lib/lang.tsx` 可以用 `localStorage`，只读写 `core_admin_lang` 这一个键，值只有 `zh` 与 `en`（第 4.7 节）。ESLint 只对这一个文件放开 `localStorage`，`sessionStorage`、`indexedDB`、`document.cookie` 照旧禁止。
 - 不用 `dangerouslySetInnerHTML`、`eval`、`new Function`（`no-restricted-syntax`、`no-eval`、`no-new-func`）；所有服务端文本经 React 转义显示。
 - 不嵌框架、不开新窗口；外链只有一处：授权时整页跳转（同源路径，再由服务端 303 到平台）。
 - 不引外部 CDN、字体、统计或错误上报：产物只引用 `/admin/` 下自己的文件（第 6.3 节检查）。
@@ -387,7 +467,7 @@ Core 不存顾客资料（契约 §10 第 6 条），后台页面也就没有个
 
 | 层 | 测什么 | 在哪跑 |
 | --- | --- | --- |
-| 前端纯函数（vitest） | 第 4.1 节的分类、第 4.2 节的提交键状态机、ULID 格式与单调性、分页停止条件（三种）、时间换算（UTC ↔ UTC+8，含跨日）、CSV 解析（引号、换行、BOM、空行、超过 100 行）、配额页的 `F'` 预览（用契约 §3.1 例子一的第 6、6′ 步）、各表单正文的拼法、`next` 参数的过滤、错误码到中文的映射覆盖第 5.3 节列出的码；（0.4）改正事件的连法与“改正”按钮的显示条件、拉规格页每行的挂载情况与能不能挂上、运营日志 16 种操作的中文名；（0.6）验证码一栏什么时候显示、什么时候换图 | CI `frontend` job |
+| 前端纯函数（vitest） | 第 4.1 节的分类、第 4.2 节的提交键状态机、ULID 格式与单调性、分页停止条件（三种）、时间换算（UTC ↔ UTC+8，含跨日）、CSV 解析（引号、换行、BOM、空行、超过 100 行）、配额页的 `F'` 预览（用契约 §3.1 例子一的第 6、6′ 步）、各表单正文的拼法、`next` 参数的过滤、错误码到文字的映射覆盖第 5.3 节列出的码；（0.4）改正事件的连法与“改正”按钮的显示条件、拉规格页每行的挂载情况与能不能挂上、运营日志 16 种操作的中文名（0.7：与英文名）；（0.6）验证码一栏什么时候显示、什么时候换图；（0.7）初始语言的判定、错误码的两种文字都有 | CI `frontend` job |
 | 构建与产物 | `tsc --build`、`vite build`、第 6.3 节的检查 | CI `frontend` job |
 | Core 静态托管（pytest） | 开关为真：`/admin/`、`/admin/stock/sku_x` 回 `index.html` 与 `no-cache`；资源文件回长缓存；`..`、不存在的资源 404；`POST` 405；`/admin/` 下响应带第 6.1 节的四个头；开关为假：`/admin/` 404；目录里没有 `index.html` 时 404 且能启动 | CI `integration` job（用临时目录放假的产物） |
 | 镜像 | 镜像里有 `admin_static/index.html` | CI `integration` job |
@@ -428,7 +508,7 @@ Core 不存顾客资料（契约 §10 第 6 条），后台页面也就没有个
 ### 10.3 Worker 写前端的限制
 
 - Worker 的沙箱里不跑 node：实现会话写完页面后，类型与测试错误要到 PR 的 CI 才看得到。所以页面任务要小（第 11 节每个 300–800 行），逻辑尽量进有测试的纯函数。
-- **两个骨架任务由 Claude Code 会话实现**（照登记的任务，照常走分支、Draft PR、独立审查与 CI），再由 OpenClaw 接后面的任务：F02 要联网跑 `npm install` 生成 `package-lock.json`，Worker 沙箱多半做不到；F03 改 `.github/workflows/ci.yml` 与 `Dockerfile`，推送工作流文件要 `workflow` 权限，而已登记任务的验收标准一律写“不改 CI、部署配置”。之后的任务不加依赖、不改锁文件、不改 CI 与 Dockerfile（验收标准写明）。
+- **两个骨架任务由 Claude Code 会话实现**（照登记的任务，照常走分支、Draft PR、独立审查与 CI），再由 OpenClaw 接后面的任务：F02 要联网跑 `npm install` 生成 `package-lock.json`，Worker 沙箱多半做不到；F03 改 `.github/workflows/ci.yml` 与 `Dockerfile`，推送工作流文件要 `workflow` 权限，而已登记任务的验收标准一律写“不改 CI、部署配置”。之后的任务不加依赖、不改锁文件、不改 CI 与 Dockerfile（验收标准写明）。（0.7）F25 改 ESLint 规则，要在本机反向验证，也由会话实现，同样不加依赖。
 - `allowed_change_paths` 要逐个精确文件、不超过 12 个（本仓库 CLAUDE.md 的拆分规则）；`package-lock.json`、`.dockerignore`、`ci.yml` 等文件名能不能被控制面接受，登记时用 `contract_check` 核对。
 
 ### 10.4 浏览器验收（Kelvin 2026-11-24 定 V1 先不启用）
@@ -448,7 +528,7 @@ Kelvin 2026-11-24 定**一次全部登记**。下表按依赖排好；“依赖�
 | — | （人）Kelvin 把 `frontend` 设为必需检查；运营者 PR 改 `project.yaml`（第 10.1 节） | 运营 | F03 | — |
 | F04 | 公共库一：`lib/request.ts`（第 4.1 节的分类）、`lib/errorText.ts`、`lib/submission.ts`（提交键状态机）、`lib/ulid.ts`、`lib/refs.ts`，各带测试（10） | 前端 | F03 | 600 |
 | F05 | 公共库二：`lib/paging.ts`、`lib/time.ts`、`lib/csv.ts`、`lib/roles.ts`、`lib/router.ts`，各带测试（10） | 前端 | F03 | 500 |
-| F06 | 外壳与登录：`App.tsx` 路由表、`components/` 的五个文件（第 1.3 节）、登录页（0.6：含验证码一栏）、`api/session.ts` 及测试、`styles.css`（10）；0.6 加 `lib/errorText.ts` 及测试（四个新的码，共 12） | 前端 | F04、F05；0.6 加 ADMIN_AUTH 0.4 的登录六 | 800 |
+| F06 | 外壳与登录：`App.tsx` 路由表、`components/` 的五个文件（第 1.3 节）、登录页（0.6：含验证码一栏）、`api/session.ts` 及测试、`styles.css`（10）；0.6 加 `lib/errorText.ts` 及测试（四个新的码，共 12）；0.7 加顶栏与登录页的语言切换 | 前端 | F04、F05；0.6 加 ADMIN_AUTH 0.4 的登录六；0.7 加 F25 | 1000 |
 | F07 | 库存总览与 SKU 详情、改配额、配额变更记录（显示读取时间） | 前端 | F06、CORE-TASK-100、G2 | 700 |
 | F08 | 商品与 SKU 的查找、新建、修改、停用、重新启用 | 前端 | F06、CORE-TASK-101 | 700 |
 | F09 | 目录导入的 CSV 预览与确认 | 前端 | F08 | 400 |
@@ -467,8 +547,10 @@ Kelvin 2026-11-24 定**一次全部登记**。下表按依赖排好；“依赖�
 | F22 | （0.4）平台订单的改正事件：详情页事件上的“改正”与“已改正”标记，改正表单与复核（第 2.5 节）（5） | 前端 | F15、F17、F20、CORE-TASK-161 | 500 |
 | F23 | （0.4）从平台拉规格列表逐行确认（第 2.6 节）（5） | 前端 | F10、CORE-TASK-162 | 500 |
 | F24 | （0.4）审计的平台运营日志标签页（第 2.7 节）（5） | 前端 | F19、CORE-TASK-163 | 250 |
+| F25 | （0.7）界面语言（第 4.7 节）：`lib/lang.tsx` 及测试，`lib/errorText.ts` 与 `lib/time.ts` 的文字改成中英两份及各自的测试，`eslint.config.js` 的两条规则，占位的 `App.tsx` 改用新写法，`index.html` 的标题改成不分语言的“Stock Core”（9）。**会话实现**（同 F02：要在本机跑 lint 反向验证，Worker 沙箱不跑 node），PR 正文贴临时文件的验证输出：写死的中文、`dangerouslySetInnerHTML`、别的文件里的 `localStorage`、`lib/lang.tsx` 里的 `sessionStorage` 与 `document.cookie` 都报错 | 前端 | F04、F05 | 400 |
 
 - **一次登记、分两步进当前计划**：21 个任务在同一个登记 PR 里登为 `ready`，但只把 F01 排进 planning-v1 的「当前计划」，其余放「后续计划」。F02、F03 由会话实现、不交给 Worker。F04 起的任务等运营者 PR 把 `frontend` 加进 `project.yaml` 的必需检查（Kelvin 同时在分支保护里设好）时，由那个 PR 一并移进「当前计划」：人工步骤写不进 `depends_on`，先放进去的话 Worker 不会等 `frontend` 检查。
+- （0.7）**F25 排在 F06 之前**，后面的页面任务都用它。F25 由会话实现，登记时照 `CORE-TASK-129`、`130` 的先例放「后续计划」、不进「当前计划」（免得 Worker 领走）；它没有自动收尾，合并后由运营者 PR 改成 `done`，F06 再移进「当前计划」。批准后由一个运营者 PR 登记 F25，并改还没做的 F06～F24（`CORE-TASK-133`～`148`、`164`～`166`）的登记：目的里点名第 4.7 节，验收标准写进“页面上的文字中英都有，用词照第 4.7 节的表”——并进已有的一条，不另加（`CORE-TASK-164`、`165` 已各有 8 条，到了上限）；原来写“中文”的两处（148 的发布结果取值、166 的操作名）改成中英都有。这些任务的允许路径不因此增加：页面文字就写在各自的文件里。改 F06 的登记之前，先由 Kelvin 确认含切换按钮的中英视觉稿，放进 `docs/design/`，在 F06 里点名照哪几张做；后面各页的视觉稿也要中英两份。
 - 每个任务只做一层（F01 是后端，F03 是 CI 与部署，其余前端）。纯前端任务不碰钱与个人数据的规则，不在设计闸门内；它们依据的就是本设计，本设计批准即可登记。设计预审按 CLAUDE.md 的条件：前端任务没有闸门、不改库，`contract_check` 给出拆分 WARN 或预计接近 1500 行时才跑。
 - 第 9 节的 G1～G9 由后端会话另行登记（G2、G3 已登记为 CORE-TASK-149，G1 为 150，G5 为 151～154，G7 为 162，G9 为 163；G4、G8 为 156、157），F07、F20、F21 跟在它们后面。
 - （0.4）F22～F24 在 0.4 批准之后另登三个任务。它们都改 `src/App.tsx`（F24 还改 `src/components/Layout.tsx`），登记时照已登记前端任务的做法，接在最后一个前端任务（F21，CORE-TASK-148）之后用 `depends_on` 串起来。F22 依赖 F15 的 payload 拼法与复核、F17 读连接的模式；F20 也改订单详情页，所以排在它之后。F22 改的是平台订单事件的提交入口，碰状态机，但规则都在已批准的契约 0.26 与已登记的 CORE-TASK-159～161 里，页面不另立规则。真实适配器（P4f、P4g）上线之前入口授权不了（发起授权回 503 `adapter_missing`，CORE-TASK-116），连接一直是未授权，F23 的上线后人工点检只能点到“这个入口没有可用的授权”的提示，登记时照实写。
@@ -481,7 +563,7 @@ Kelvin 2026-11-24 定**一次全部登记**。下表按依赖排好；“依赖�
 
 1. **由 Core 进程在 `/admin/` 下提供前端文件**（第 1.4 节），不另起前端容器。理由：反向代理只把 `/admin/` 与 `/api/` 转给生产 Core，再起一个容器要改 vhost 与部署；代价是 Core 镜像多一个 node 构建阶段（构建时间多一两分钟），运行镜像不含 node。
 2. **页面一律按马来西亚时间（UTC+8）显示与输入**（第 4.4 节），不跟随浏览器时区。
-3. **界面只做简体中文**，错误码原文附在中文后面。
+3. ~~**界面只做简体中文**~~，错误码原文附在文字后面。（0.7：Kelvin 2026-12-27 改为中英都做、可以切换，见下面第 12～15 项。）
 4. **两个骨架任务（F02、F03）由会话实现**（第 10.3 节：Worker 沙箱多半装不了 npm 依赖，推送工作流文件要额外权限）。
 5. **缺口 G9（平台运营日志列表）做不做**：契约的审计页没有它，推荐做（低频操作在一处可查），放在 G5 那一批。（Kelvin 2026-12-07 定做，后端为 CORE-TASK-163；审计页上的标签页见第 2.7 节。）
 6. **上线后的人工点检**代替浏览器验收（第 10.4 节），由 Kelvin 在生产后台过一遍。
@@ -491,8 +573,15 @@ Kelvin 2026-11-24 定**一次全部登记**。下表按依赖排好；“依赖�
 7. **改正表单预填被改正事件的 payload**（第 2.5 节），管理员只改错的那几项；复核页并排显示改前改后。另一种是空表单从头填，少一处预填逻辑，但容易把没错的项填错。
 8. **“改正”做成单独的表单页**，不在订单详情里弹出：刷新后还在，路径与查询串里只有两个行 ID。
 9. **拉规格页点了才读、不做“全部挂上”**（第 2.6 节）：每读一次都调平台；挂错一行会把订单扣到别的 SKU 上，所以逐行确认。
-10. **运营日志的操作类型显示中文名**，悬停看原码（第 2.7 节的对照表，名字不合适的直接改表）。
+10. **运营日志的操作类型显示中文名**（0.7：英文界面显示英文名），悬停看原码（第 2.7 节的对照表，名字不合适的直接改表）。
 11. **三处各登一个前端任务（F22～F24）**，排在已登记的前端任务之后（第 11 节）。
+
+随 0.7 请 Kelvin 确认的（“中英都做，可切换”已定，下面是写法，都按推荐写进了正文；Kelvin 2026-12-27 批准）：
+
+12. **选的语言记在浏览器里**（第 4.7 节）：这是“浏览器里什么都不存”的唯一例外，只存 `zh` 或 `en`。另一种是不存：每次刷新页面都回到浏览器的语言，要重新切。
+13. **第一次打开跟随浏览器的语言**：浏览器首选语言是中文就显示中文，其余显示英文。
+14. **英文用词照第 4.7 节的两张表**，不合适的直接改表。表以外的英文（四十多句错误说明、运营日志 16 种操作的英文名、各页的说明文字）由实现任务照这两张表起、由独立审查核对，不再逐句请 Kelvin 看；各页的主要文字在那一页的视觉稿里能看到。
+15. **F25 由会话实现**，不交给 OpenClaw（第 10.3 节）：它改的是防止漏翻译与禁止浏览器存储的检查规则，写错了 CI 也是绿的，要在本机故意写错几处看它报不报错。
 
 ## 13. 修订记录
 
@@ -502,3 +591,4 @@ Kelvin 2026-11-24 定**一次全部登记**。下表按依赖排好；“依赖�
 - **0.4**（2026-12-07，Kelvin 同日批准）：补三处页面的设计。第 2.5 节平台订单的改正事件（契约 0.26，CORE-TASK-161）；第 2.6 节从平台拉规格列表逐行确认（缺口 G7，CORE-TASK-162）；第 2.7 节审计的平台运营日志标签页（缺口 G9，CORE-TASK-163）。连带改：概述的任务数；第 2.1 节加三条路径；第 2.2 节三行指向新小节；第 2.4 节 payload 拼法所在的文件名照 CORE-TASK-142 写；第 4.2、4.3 节的平台订单人工操作加上改正；第 4.4 节写明 `platform_time` 只收带 `Z` 的 UTC 文本（原来写的 `+08:00` 对这一项不成立，照 `parse_platform_time` 改正）；第 8 节测试表；第 9 节 G7、G9 两行；第 11 节加 F22～F24；第 12 节加第 7～11 项。第 1 轮独立审查后改：拉规格页点“挂上”时把共用的原因定下来、ID 不合格式的行不给按钮、`adapter_missing` 与 `token_unreadable` 各自的说法、结果未知后先读平台商品列表核对；改正表单的发生时间没动时原样带回；“已改正”带上改正那一条的结果；运营日志里作业写的行怎么显示。第 2 轮后改：真实适配器上线之前读规格得到的是“没有可用的授权”（入口授权不了，检查顺序里连接状态排在适配器之前），不是“对接还没上线”，第 2.6、11 节照此改；入口下拉只列启用中的；头部写上第 4.4 节的改动。
 - **0.5**（2026-12-08，Kelvin 在当日计划里定做）：缺口 G6 并入还没实现的 CORE-TASK-116，授权跳转接口出错时 303 回连接页（过期为 `oauth=expired`，其余为 `oauth=failed`）；第 2.2 节连接一行去掉“看到错误页就返回”的提示，CORE-TASK-144 随之改。
 - **0.6**（2026-12-27，Kelvin 同日批准）：登录验证码，随 [ADMIN_AUTH.md](ADMIN_AUTH.md) 0.4。第 3.1 节的回答表多四种情形，另加“验证码一栏”；第 3.3 节的重新登录同样适用；第 8 节多一项测试；第 11 节 F06 多依赖登录六。第 2.2、4.1 节各补上取验证码的接口。批准后改 `CORE-TASK-133` 的登记（目的、验收标准、依赖，允许路径加 `errorText.ts` 与它的测试）；`CORE-TASK-131` 不用改：`request.ts` 照“平的 JSON”认取验证码的 200，新的码由 133 补进 `errorText.ts`。
+- **0.7**（2026-12-27，Kelvin 同日批准）：界面由只做简体中文改为中英都做、可以切换（Kelvin 同日定）。新增第 4.7 节；第 0、1.2、2.1、2.7、4.1、4.4、5.3、6.2、8 节随之改；第 11 节加 F25，F06 依赖它；第 12 节第 3 项作废，加第 12～15 项。[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 的 V-06 同步改。不改契约与后端接口：服务端的 `message` 照旧只有给开发看的英文：两种语言的界面都不拿它当说明文字，只有第 5.2 节的 422 照旧附上它的原文。第 1 轮独立审查后改：账面、待处理标记、报损等用词；页面打开时就设 `<html lang>` 与标题；两条 ESLint 规则怎么并进现有配置，F25 改由会话实现；登记时并进已有的验收标准；视觉稿先确认再改 F06 的登记。
