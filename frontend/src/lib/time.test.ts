@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  MYT_LABEL,
   formatMyt,
   localInputToRfc3339,
   localInputToUtc,
@@ -10,6 +11,13 @@ import {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+describe("MYT_LABEL", () => {
+  it("两种语言各自的写法，接在列名后面", () => {
+    expect(`更新时间${MYT_LABEL.zh}`).toBe("更新时间（UTC+8）");
+    expect(`Updated${MYT_LABEL.en}`).toBe("Updated (UTC+8)");
+  });
 });
 
 describe("formatMyt", () => {
