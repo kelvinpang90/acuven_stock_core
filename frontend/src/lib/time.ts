@@ -1,9 +1,11 @@
 // 时间与时区（docs/ADMIN_FRONTEND.md 第 4.4 节）：一律按马来西亚时间（UTC+08:00，没有夏令时）显示与输入，
-// 不跟随浏览器所在的时区。
+// 不跟随浏览器所在的时区。日期时间的格式两种界面语言相同。
+
+import type { Text } from "./lang";
 
 export const MYT_TIME_ZONE = "Asia/Kuala_Lumpur";
-/** 列头或字段名后写的时区。 */
-export const MYT_LABEL = "（UTC+8）";
+/** 列头或字段名后写的时区，直接接在名字后面（英文那份自带前面的空格）。 */
+export const MYT_LABEL: Text = { zh: "（UTC+8）", en: " (UTC+8)" };
 const MYT_OFFSET = "+08:00";
 const MYT_OFFSET_HOURS = 8;
 
