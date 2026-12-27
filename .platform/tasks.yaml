@@ -5450,12 +5450,12 @@ tasks:
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节目录导入一行、第 4.3 节、第 4.6 节 CSV，契约 2.3（正文、逐行结果、预览有效期）。调 CORE-TASK-101 沿用 /v1 的 catalog-imports 预览、查看与确认（在 /api/v1/admin 下）。
       外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-catalog-import/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文），全部由本任务做。
-      一，新页面 pages/catalog/CatalogImportNewPage.tsx（/admin/catalog/imports/new）：选一个文件，选好就在浏览器里读出并解析，写明几行、几个商品（不同的非空 product_ref 个数）；下面是文件怎么写的说明。文件内容只放内存；选完把文件框清空，好让改过的同一个文件能再选一次；换文件后先选的那次才读完的，结果丢掉。
+      一，新页面 pages/catalog/CatalogImportNewPage.tsx（/admin/catalog/imports/new）：选一个文件，选好就在浏览器里读出并解析，写明几行、几个商品（不同的 product_ref 个数，空的与只有空白的不算）；下面是文件怎么写的说明。文件内容只放内存；选完把文件框清空，好让改过的同一个文件能再选一次；换文件后先选的那次才读完的，结果丢掉。
       二，浏览器里挡下、不发请求的：文件或拼好的 JSON 正文超过 128 KiB（按 UTF-8 字节数，文件大小在读之前就查）；不是 UTF-8（严格解码，出错就报）；lib/csv.ts 的各种错误，行号用它给的 line；列名少了五个必填列里的任何一个，或有不认识的列（少的和多的一次全列出来）；列名为空或重复；只有列名没有行；超过 100 行。barcode 与 reference_price 两列可以整列没有。行里的其他问题不在浏览器里挡，由服务端预览逐行判。
-      三，每行转成正文的一个对象：五个必填列与非空的 barcode 原样发，不去空白、不转数字；barcode 与 reference_price 为空或只有空白时为 null。reference_price 写成三个大写字母的币种、一个空格、金额（例如 MYR 35.00），去掉首尾空白后用 CORE-TASK-135 在 api/catalog.ts 写好的换算转成对象；写法不对或换算不了的把原文当字符串发，服务端记为这一行 invalid_format。
+      三，每行转成正文的一个对象：五个必填列与非空的 barcode 原样发，不去空白、不转数字；barcode 与 reference_price 为空或只有空白时为 null。reference_price 写成三个大写字母的币种、一个空格、金额（例如 MYR 35.00），去掉首尾空白后用 CORE-TASK-135 在 api/catalog.ts 写好的换算转成对象；写法不对或换算不了的把没去空白的原文当字符串发，服务端记为这一行 invalid_format。
       四，预览成功后打开新页面 pages/catalog/CatalogImportPage.tsx（/admin/catalog/imports/{import_id}），内容一律来自 GET，刷新或存下网址再打开都一样。预览结果未知时可用同一提交重试，或重新选文件（换新提交键；预览不写目录，不会重复建）。
       五，逐行结果：行号写 index 加 2（列名是第 1 行；有空行时对不上，页面上写明按 external_ref 找）、external_ref、product_ref、结果与说明，接口不返回编码与名称，不显示。external_ref 或 product_ref 为空的写未填。六种结果各有一句说明；invalid_format 按 invalid_fields 逐列写，几列都写出来，unknown_field 写有不认识的列。手机上每行一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。可筛全部、有问题的、可以导入的；确认后是全部、没导入的、已新建的；只放内存，筛完没有行时写一句。
-      六，status 为 previewed 且 summary.executable_groups 大于 0 才有确认按钮，按钮写明新建几个商品（executable_groups）、几个 SKU（executable_rows）；不弹确认框，旁边写明新建后不能删除、只能停用。一行都不能导入时只有重新选文件。确认没有请求体；结果未知只许同键重试，没有放弃；重试得到带重放标记的回答时，上面写这次导入之前已确认过。
+      六，status 为 previewed 且 summary.executable_groups 大于 0 才有确认按钮，按钮写明新建几个商品（executable_groups）、几个 SKU（executable_rows）；不弹确认框，旁边写明新建后不能删除、只能停用。一行都不能导入时只有重新选文件。确认没有请求体；结果未知只许同键重试，没有放弃；重试得到带重放标记的回答时，上面写这次导入之前已确认过；没有这个标记的一律直接显示导入结果（别的窗口先确认的，回答与刚确认的一样，分不出来，不另提示）。
       七，status 为 expired，或确认得到 IMPORT_EXPIRED：重读，写预览已过有效期、什么都没有新建，给重新选文件；逐行结果照样显示，没有确认按钮。
       八，status 为 confirmed：按 result 的 outcome 显示已新建（链到 SKU 页与商品页）、没有新建（failure 为 conflicts_existing 或 group_blocked，各一句）、跳过（preview_result 的说明；invalid_fields 从 rows 里按 index 取）与各多少行；还有没导入的写删掉已新建的行、改好剩下的再导入，全部导入的写新 SKU 还没有库存。一个都没建成的写一个商品都没有新建，标题旁不写已导入。
       九，不存在（IMPORT_NOT_FOUND）与读失败照设计第 5 节，不显示别的内容；读失败不留旧内容。
