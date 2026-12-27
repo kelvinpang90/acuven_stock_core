@@ -198,7 +198,7 @@ core credential list --tenant <租户 ID>
 5. 从外网核对：
    - `/api/` 下的一个回调路由能访问到（未授权时回答它自己的错误，不是代理的 404）；
    - `/v1/ops/invariants`、`/healthz`、`/readyz` 都是 404；
-   - 带一个伪造的 `X-Real-IP` 头登录失败几次，在库里看 `admin_login_attempts` 的 `source_key` 没有随头变化（[ADMIN_AUTH.md](ADMIN_AUTH.md) 第 5.3 节）。**这项没过，把开关改回 `false` 再部署一次**，修好 vhost 再来。
+   - 带一个伪造的 `X-Real-IP` 头登录失败几次（每次换一个用户名），在库里看 `admin_login_attempts` 的 `source_key` 没有随头变化（[ADMIN_AUTH.md](ADMIN_AUTH.md) 第 5.3 节）。**这项没过，把开关改回 `false` 再部署一次**，修好 vhost 再来。
 6. 在服务器上核对：`docker network inspect <代理网络> --format '{{range .Containers}}{{.Name}} {{end}}'` 里有生产的 `core_api` 容器；`data_net` 里没有。
 7. 从外网访问一次回调路由（带一个假的 `code` 与 `state`），在 `infra_nginx` 的日志里确认看不到这两个值。
 
