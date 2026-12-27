@@ -5698,6 +5698,7 @@ tasks:
       六，成功后换掉表单，照视觉稿写做了什么、几个 SKU 共几件、每个 SKU 写后的各量（取回答的 lines，SKU 编码链到 /admin/stock/{sku_id}）、单号与入账时间，和再收一批或再记一笔（换成空表单）。四种成功各自的提醒照视觉稿；带重放标记的，或回答是 200 而不是 201 的（放弃后用原内容换键再交），另写这次提交之前已成功、显示的是当时的结果。
       七，INSUFFICIENT_STOCK 与 QUANTITY_EXCEEDS_UNAVAILABLE：标题按动作写没有标不可售、没有恢复可售或没有报损，有几行超过；details 的 lines 按 line_ref 标到行上，写最多 limit 件；重读这几个 SKU 现在的数；填的内容保留。SKU_MERGED 按 details 的 sku_id 标到行上，写刚被合并到哪个编码；SKU_NOT_FOUND 按 details 的 sku_ids 标到行上。标在行上的错误，改了那一行就清掉。
       八，结果未知时锁定表单，可用同一提交重试，也可放弃；放弃后填的内容还在、可以改，单据引用不变（设计第 4.3 节）。旁边写改之前先看流水。BUSINESS_REF_CONFLICT 写上一次提交其实已经生效、内容与这次不同、这次没有记。这两处看某个 SKU 的流水的链接由 CORE-TASK-176 加，本任务只写文字，要列哪几个 SKU（按行的先后，最多 5 个）的函数先写好并导出。
+      结果未知、放弃后还没再交、或显示着 BUSINESS_REF_CONFLICT 时离开这一页（点看流水或左侧导航，都不开新窗口），整张表单要留在内存里（设计第 4.3 节的保留业务引用，离开页面时也要做到）：填的内容、lib/submission.ts 的整个状态（提交键、单据引用、是否锁定）与提示，放在 api/stockOps.ts 的一个模块变量里，两页各一份，连同用户名。回到同一页时原样恢复，结果未知的还是锁定的那一笔、只能用同一提交重试或放弃；用户名不同时丢掉。得到成功或别的确定结果后清掉。不留的话，看完流水回来会换成新的单据引用，上一笔其实已生效时再填一次就会重复入账。
       九，其余的码用 errorText.ts，确定没有生效的写没有记账，填的内容还在。
       十，接上 CORE-TASK-138 留下的链接（视觉稿 docs/design/admin-go-live/ 的 StockImportNewStates）：pages/stockImports/PoolLiveNotice.tsx 加去收货。
       src/App.tsx 的路由表与 src/components/Layout.tsx 的导航各加两页，导航写收货、不可售与报损；styles.css 补样式，组件里不写 style 属性。
@@ -5716,7 +5717,7 @@ tasks:
       - 浏览器里的检查有测试：件数 0、小数、1000001，同一 SKU 两行，已合并，没选原因，选其他没写备注都一次全标出且不发请求；停用的不挡
       - 原因的代码与中英名称逐个核对，代码都合契约 6.2 的格式，不认得的代码原样返回，有测试
       - INSUFFICIENT_STOCK、QUANTITY_EXCEEDS_UNAVAILABLE、SKU_MERGED、SKU_NOT_FOUND 的 details 对到行上，标题按动作分，中英各一份，有测试
-      - 放弃后换新提交键而引用不变、内容保留；BUSINESS_REF_CONFLICT 的文字与要列的 SKU（最多 5 个）有测试
+      - 放弃后换新提交键而引用不变、内容保留；结果未知或放弃后离开再回到这一页，内容、提交键、单据引用与锁定都和离开前一样，换了用户名就丢掉，成功后不再恢复；BUSINESS_REF_CONFLICT 的文字与要列的 SKU（最多 5 个）；都有测试
       - 池不是 live 时不显示表单并链到上线切换页；库存池已上线那一块有去收货的链接，地址正确
       - 输入框与下拉框都有关联的 label，没有 style 属性，不开新窗口
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
@@ -5744,16 +5745,16 @@ tasks:
       一，流水页 pages/stockOps/LedgerPage.tsx（/admin/audit/ledger）：标题审计记录，标签栏写成 pages/audit/AuditTabs.tsx，只列流水一个（另三个由 CORE-TASK-146、166 加）。SKU 编码（SkuPicker）、时间（最近 7 天、最近 30 天、全部、自己选起止）、查看流水。点了才读，条件放查询串的 sku_id、range（7d、30d、all、custom，缺省 30d）与 custom 时的 from、to（带偏移的时间）；格式不对的当作没有。带着 sku_id 打开时直接读，按 ids 换回编码填进输入框。
       二，最近几天的起点在点查看流水或打开页面时按浏览器时钟算一次，翻页时不变（游标绑定筛选条件）。起止都可不填，按马来西亚时间理解，起不早于止时标在字段下、不发请求。
       三，每条：记录时间、类型、四个量（粗体写变动之后的数，变了的下面写增减）、说明、操作；最早的在最上面，用 Pager 翻页，页面回到第一页的时机同别的列表。手机上每条一张卡片，只写变了的量，不左右滑，断点与 CORE-TASK-133 的外壳相同。18 种类型的中英名称照视觉稿 LedgerStates，不认得的原样显示。
-      四，说明按 source_type 写：期初写导入期初；收货、不可售调整、盘点写原因名称（CORE-TASK-139 的函数）与备注；更正写原因、备注与更正哪一条（原来那条在本页时写它的记录时间与类型，不在时写流水 ID）；reservation 与 sale_commit 写订单与引用，dispatch、refund_restock、return_receipt 的引用以 shp: 或 tts: 开头时，分别从最后一个 :d:、:r:、:x: 起去掉后面的再写订单（平台 ID 里可以有冒号，不按段数切；找不到就不去；包裹、退款或退货 ID 里恰好也有这种标记时会多显示一段，接受），其余照原文写单据，完整的引用在详情里；SKU 合并与 Demo 重置只写类型名。备注是管理员写的，只当文本显示。
+      四，说明按 source_type 写：期初写导入期初；收货、不可售调整、盘点写原因名称（CORE-TASK-139 的函数）与备注；更正写原因、备注与更正哪一条（原来那条在本页时写它的记录时间与类型，不在时写流水 ID）；reservation 与 sale_commit 写订单与引用，dispatch、refund_restock、return_receipt 的引用以 shp: 或 tts: 开头时，分别从最后一个 :d:、:r:、:x: 起去掉后面的再写订单（各段里没有冒号，见 app/domain/platform_events.py；找不到就不去），其余照原文写单据，完整的引用在详情里；SKU 合并与 Demo 重置只写类型名。备注是管理员写的，只当文本显示。
       五，点详情在下面展开操作人的账号 ID、角色、发生时间、单据与行号、流水 ID、请求编号，为空的写长横线；再点收起。
-      六，更正按钮只给收货、标不可售、恢复可售、报损，和池还在 initializing 时的期初；已合并的 SKU 都不给。本页里有更正那一条的，原来那条标已更正、不给按钮。池的状态读不到时期初不给按钮。
+      六，更正按钮只给收货、标不可售、恢复可售、报损，和池还在 initializing 时的期初；已合并的 SKU 都不给。本页里有更正那一条的，原来那条标已更正、不给按钮。池的状态读不到时期初不给按钮；SKU 编码没读到、不知道有没有合并时照常给，由服务端判。
       七，还没选 SKU、没有这个编码、没有流水、这段时间没有流水（给看全部时间）、SKU 编码没读到（先写 ID，给重试，流水照样显示）、已合并（链到合并后那个 SKU 的流水）、读取中、读失败各照视觉稿；换了 SKU 或读失败都不留旧内容，迟到的回答丢掉。看库存和配额链到 /admin/stock/{sku_id}。
       八，更正页 pages/stockOps/CorrectionPage.tsx（/admin/corrections/new），查询串带 sku_id、entry_id、recorded_at（流水里的原文），由更正按钮给出。打开时用 sku_id 与 from 取 recorded_at 读一次流水（limit 50），从里面找这条。三项缺一、格式不对、SKU 不存在或找不到，写没有找到要更正的流水。类型不能更正、期初而池已 live、这一页里已有更正它的那条，都在打开时就写明，不显示表单。原流水是期初而池的状态没读到时，照读失败给重试。SKU 已合并的不在打开时判：服务端会答 superseded，照第十一条写。
-      九，表单：要更正的这一条、原因（下拉，必选，选其他时备注必填，规则同 CORE-TASK-139）、备注、右边现在与更正之后的四个量与可用（GET balances 的数减去原流水的增量，纯函数）；余额读不到只换掉预览、给重试，不影响提交。正文只带 entry_id、reason_code 与填了的 note。不另弹确认框。
-      十，成功后回到这个 SKU 的流水（时间选全部），上面写更正了哪一条、账面与不可售里变了的每个量变了多少与现在是几（取回答的 entry；冲掉报损时两个都变，都写）；收货给去收货，三种不可售给去不可售与报损，期初给去导入期初。带重放标记的，或回答是 200 而不是 201 的，写这条之前已更正成功。提示放在 api/ledger.ts 的一个模块变量里（不改路由）：更正页跳转前放进去，流水页打开时取走并清空，只在 sku_id 相同时显示，刷新后就没有了。
-      十一，被拒照视觉稿：ENTRY_NOT_CORRECTABLE 按 details 的 reason 分四种（already_corrected 链到这个 SKU 的流水，superseded、pool_live 写去盘点，entry_type 给返回流水），CORRECTION_BREAKS_INVARIANTS 写差几件与 details 的数，都换掉表单；去盘点的链接由 CORE-TASK-140 接上，本任务只写文字。ENTRY_NOT_FOUND 同没有找到。其余的码用 errorText.ts，填的内容保留。
-      十二，结果未知时锁定表单，可用同一提交重试，也可放弃；放弃后回到这个 SKU 的流水（时间选全部）并重读，填的内容不留。
-      十三，接上看流水的链接：CORE-TASK-139 的 StockLinesForm.tsx 两处（用它导出的函数，最多 5 个 SKU），收货成功后写的点开 SKU 看它的流水不用改；CORE-TASK-172 的 pages/stock/SkuAllocationPage.tsx 右上角加看流水，都带 sku_id。
+      九，表单：要更正的这一条、原因（下拉，必选，选其他时备注必填，规则同 CORE-TASK-139）、备注、右边现在与更正之后的四个量与可用（GET balances 的数减去原流水的增量，纯函数）；余额读不到只换掉预览、给重试，不影响提交。下面的说明按原流水的类型写怎么重记：收货写重新收一次正确的数，三种不可售写到不可售与报损重新记一笔，期初写重新导入期初。正文只带 entry_id、reason_code 与填了的 note。不另弹确认框。
+      十，成功后回到这个 SKU 的流水（时间为自己选起止，起点取原流水的 recorded_at、不填止，免得要的那条在很后面的页），上面写更正了哪一条、账面与不可售里变了的每个量变了多少与现在是几（取回答的 entry；冲掉报损时两个都变，都写）；收货给去收货，三种不可售给去不可售与报损，期初给去导入期初。带重放标记的，或回答是 200 而不是 201 的，写这条之前已更正成功。提示放在 api/ledger.ts 的一个模块变量里（不改路由）：更正页跳转前放进去，流水页打开时取走并清空，只在 sku_id 相同时显示，刷新后就没有了。
+      十一，被拒照视觉稿：ENTRY_NOT_CORRECTABLE 按 details 的 reason 分四种（already_corrected 链到这个 SKU 的流水，superseded、pool_live 写去盘点，entry_type 给返回流水），CORRECTION_BREAKS_INVARIANTS 写差几件与 details 的数，说明写这条之后的变动已经用到了这些件数、请盘点这个 SKU 按实物改账面（不写被订单用掉，也可能是报损或标了不可售），都换掉表单；去盘点的链接由 CORE-TASK-140 接上，本任务只写文字。ENTRY_NOT_FOUND 同没有找到。其余的码用 errorText.ts，填的内容保留。
+      十二，结果未知时锁定表单，可用同一提交重试，也可放弃；放弃后同样回到从原流水起的流水并重读，看有没有多出一条更正，填的内容不留（一条流水只能更正一次，重做也不会重复入账）。
+      十三，接上看流水的链接：CORE-TASK-139 的 StockLinesForm.tsx 两处（用它导出的函数，最多 5 个 SKU；时间选最近 7 天；表单由 CORE-TASK-139 的做法留在内存，回来还是那一笔），收货成功后写的点开 SKU 看它的流水不用改；CORE-TASK-172 的 pages/stock/SkuAllocationPage.tsx 右上角加看流水，都带 sku_id。
       src/App.tsx 的路由表加两页，src/components/Layout.tsx 的导航加审计记录（更正页也让它为当前项）；styles.css 补样式，组件里不写 style 属性。
       明确不做：目录变更、配额变更与平台运营日志三个标签（CORE-TASK-146、166）；按类型筛流水、导出；更正一部分件数；一次更正几条。
       上线后人工点检（不挡合并）：看 CORE-TASK-139 点检时收的那 1 件，再把它更正掉。
@@ -5772,7 +5773,7 @@ tasks:
       - 每条给不给更正按钮的判断写成纯函数并有测试：四种可以，期初看池的状态，已更正、已合并与其余类型不可以
       - 更正页从流水里找到原来那条有测试：找到、找不到、三项缺一、格式不对、已有更正它的那条
       - 更正的正文与更正之后的预览有测试；四种 reason 与 CORRECTION_BREAKS_INVARIANTS 的文字和下一步中英都有测试
-      - 成功后的提示按原流水的类型给不同的去处，放弃后回到全部时间的流水，有测试
+      - 成功后的提示按原流水的类型给不同的去处，成功与放弃后都回到从原流水起的流水，有测试
       - 配额页、收货与不可售表单都有到流水页的链接，打开后已选好 SKU，链接的生成有测试；没有 style 属性，不开新窗口
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
