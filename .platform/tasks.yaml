@@ -5587,29 +5587,98 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CORE-TASK-138
-    title: 后台期初与上线切换页：期初 CSV 按编码换 SKU 后预览确认，池切上线
+    title: 后台期初导入页：CSV 按编码换成 SKU，预览逐行结果，再确认记期初
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节期初与上线切换一行（CSV 的 SKU 列填编码，按编码逐个换成 sku_id）、第 4.3 节（确认只许同键重试），契约 6.3、PLATFORM_CHANNELS 第 6.1 节。调 CORE-TASK-103 沿用 /v1 的 stock-imports 预览、查看、确认与 pools/{pool_id}/go-live，CORE-TASK-104 的 GET pools/{pool_id}，CORE-TASK-101 的 GET skus?sku_code=。 新页面 pages/stockImports/StockImportNewPage.tsx、pages/stockImports/StockImportPage.tsx（import_id 在路径里）、pages/stockImports/GoLivePage.tsx（确认对话框写明切换后不能回到初始化；成功后提示去人工登记补已付款未发货的平台订单）。池已 live 时期初入口不显示。 上线后人工点检（不挡合并）：池在初始化时打开期初页能预览（不确认）。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节期初与上线切换一行、第 4.3 节、第 4.6 节 CSV，契约 6.3。上线切换页拆成 CORE-TASK-175（画完视觉稿后合计估计超过一个任务 1500 行的上限）。调 CORE-TASK-103 沿用 /v1 的 stock-imports 预览、查看与确认，CORE-TASK-104 的 GET pools/{pool_id}，CORE-TASK-101 的 GET skus（都在 /api/v1/admin 下）。
+      外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-go-live/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 StockImportNew、StockImportNewPhone、StockImportNewStates、StockImportPreview、StockImportPreviewPhone、StockImportStates、StockImportDone、StockImportDonePhone。
+      一，新页面 pages/stockImports/StockImportNewPage.tsx（/admin/stock-imports/new）：打开时用 api/stock.ts 已有的读法取池的 pool_id，再读 GET pools/{pool_id}（读法写在 api/stockImports.ts 并导出，CORE-TASK-175 要用）。池的 status 为 live 时不显示选文件，写库存池已上线、不能再导入期初；这一块写成 pages/stockImports/PoolLiveNotice.tsx，两页共用，去收货与去盘点的链接由 CORE-TASK-139、140 加，本任务只写文字。读取中与读失败照设计第 5 节，读失败时不显示选文件。
+      二，选文件的做法同 CORE-TASK-136：文件内容只放内存，选完把文件框清空，后选的文件盖过先选的，文件不超过 128 KiB，严格按 UTF-8 解码，lib/csv.ts 的各种错误写法相同；这几样用 api/catalogImports.ts 里写好的函数，没有导出或写死了目录导入的列时改成可以共用，目录导入页的行为不变。
+      三，列名只收 sku_code 与 quantity，先后不限，少的和多的一次全列出来；只有列名没有行的同样挡下，写法同 CORE-TASK-136。每行在浏览器里检查，有问题的行一次全列出来，写文件里的行号（lib/csv.ts 给的 line），有一行不对就不发任何请求：quantity 去首尾空白后只能是数字，0 到 1000000，没填的单独写没有货就填 0（不用 parseCsv 的 integerColumns，它遇到第一个错就停）；sku_code 没填；sku_code 的格式用 CORE-TASK-171 SkuPicker 的那个检查，不合格的写 1 到 64 个英文字母、数字或符号；同一编码写了两行（去首尾空白、不分 ASCII 大小写比较），写出和第几行重复。通过后写几个 SKU、共几件。
+      四，点预览后按文件里的先后逐个调 GET skus?sku_code= 换成 sku_id，写查到第几个、共几个。全部查完才判：有找不到的，一次全列出行号与编码，不发预览。中途断了或服务器出错时停下，给重试，接着查没查到的，已查到的不再查。查的过程中换一个文件的按钮禁用，停下后才能换；换了就全部作废，迟到的回答丢掉。停用的与已合并的照样发，由服务端逐行判。
+      五，预览的正文是 pool_id 与 rows，每行恰好 sku_id 与整数的 quantity。结果未知时可用同一提交重试，或重新选文件（换新提交键；预览不改库存）。得到 POOL_ALREADY_LIVE 时换成库存池已上线那一块。成功后打开新页面 pages/stockImports/StockImportPage.tsx（/admin/stock-imports/{import_id}），打开时用 GET 读，刷新或存下网址再打开都一样；确认成功后直接用确认的回答显示结果，不再读一次。
+      六，逐行结果：行号写 index 加 2（有空行时对不上，页面写明按编码找）、SKU 编码与名称、件数、结果与说明；编码链到目录的 SKU 页 /admin/catalog/skus/{sku_id}（不链到库存页，还没记过期初的 SKU 在那里没有记录），编码没读到或目录里没有的不带链接。服务端只给 sku_id：去重后读一次 GET skus?ids=（最多 100 个），已合并的再按 merged_into_sku_id 读一次合并到的编码，说明里写出来；读不到时逐行结果照样显示，先写 ID，上面给提示与只重读编码的重试。ok 且件数为 0 的写 0 件，不记。already_opened 与 sku_merged 的说明照视觉稿；视觉稿没画的三种：sku_not_found 写目录里没有这个 SKU，duplicate_sku 写这次导入里有别的行也是这个 SKU，invalid_format 写这一行没填对；sku_id 或 quantity 为 null 的写未填对。手机上每行一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
+      七，可以筛，只放内存，筛完没有行时写一句。确认前是全部、有问题的（result 不是 ok）、可以导入的（ok，含 0 件的）；确认后是全部、没有记的（skipped 与 failed）、已记期初的（有 entry_id 的），0 件的行确认后只在全部里。
+      八，status 为 previewed 且有件数大于 0 的 ok 行才有确认按钮，写明导入几个 SKU（件数大于 0 的 ok 行数，不用 summary 的 executable_rows，它把 0 件的也算进去）、共几件；不弹确认框，旁边写记下后不能撤销与记错了怎么改。一行都不能导入、可以导入的都是 0 件时各照视觉稿，只有重新选文件。确认没有请求体；结果未知只许同键重试，没有放弃；重试得到带重放标记的回答时，上面写这次导入之前已确认过，没有这个标记的一律直接显示导入结果。
+      九，status 为 expired，或确认得到 IMPORT_EXPIRED：重读，写预览已过有效期、库存没有变，给重新选文件。确认得到 POOL_ALREADY_LIVE：显示库存池已上线那一块。两种情形逐行结果都照样显示，没有确认按钮。打开时不另查池的状态。
+      十，status 为 confirmed：按 result 的 outcome 显示已记期初（created 且有 entry_id，给看库存的链接，到 /admin/stock/{sku_id}）、0 件不记（created 而 entry_id 为 null）、没有记（failed，failure 三种各一句，写明是预览之后变的）、跳过（skipped，写预览时的原因）与各多少行；记了几个 SKU、共几件按有 entry_id 的行算，不用 summary 里预览时的数；没有记的与跳过的合计写还有几行没有记，0 件的不算在内。一个都没记成时照视觉稿，标题旁不写已导入。
+      十一，不存在（STOCK_IMPORT_NOT_FOUND）与读失败照设计第 5 节，不显示别的内容；读失败不留旧内容。
+      src/App.tsx 的路由表与 src/components/Layout.tsx 的导航各加上：导航写期初与上线切换，先指到选文件页，两页都让它为当前项；CORE-TASK-175 再改成指到上线切换页，并给两页加上返回期初与上线切换的链接，本任务不留那个链接。styles.css 补样式，组件里不写 style 属性。
+      明确不做：上线切换页与池切 live（CORE-TASK-175）；导入记录的列表（没有接口）；作废一次导入（契约没有）；流水与更正（CORE-TASK-139）；下载模板。
+      上线后人工点检（不挡合并）：池在初始化时选一个两行的 CSV 能预览（不确认）。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
       - CORE-TASK-174
+      - CORE-TASK-172
+      - CORE-TASK-136
       - CORE-TASK-133
       - CORE-TASK-103
       - CORE-TASK-104
     acceptance_criteria:
-      - api/stockImports.ts 的测试：CSV 的 sku_code 与数量列转成正文，按不重复的编码换 sku_id，找不到的编码列出且不发期初请求
-      - 期初数量 0 到 1000000 的整数检查、同一 SKU 重复报错，有测试
-      - POOL_ALREADY_LIVE、IMPORT_EXPIRED 的文字与下一步有测试
-      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
+      - api/stockImports.ts 的测试：两列转成正文；少列与多列、没填对的件数（空、小数、负数、千位逗号、1000001）、没填或格式不对的编码、只差大小写的重复编码都一次全列出，带文件里的行号，且不发请求；只有列名没有行的也不发请求
+      - 按编码换 sku_id 有测试：顺序调用，找不到的一次全列出且不发预览，中断后重试只查没查到的，换文件后迟到的回答不起作用
+      - 预览的六种行结果、确认的已记期初、0 件不记、没有记（三种原因）、跳过逐行解析正确，记了几个 SKU 与几件按有 entry_id 的行算，中英文字各一份，有测试
+      - 能不能确认的判断写成纯函数并有测试：等待确认且有件数大于 0 的 ok 行才行，过期、已确认、都不能导入、都是 0 件都不行；确认的提交配置为只许同键重试，预览的可以放弃
+      - POOL_ALREADY_LIVE（预览时、确认时、打开选文件页时）、IMPORT_EXPIRED 的文字与下一步有测试；逐行结果的筛选与行号（index 加 2）有测试；编码读不到时照样显示 SKU ID
+      - 目录导入原有的测试不改断言照样通过；文件框与下拉框都有关联的 label，没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
       - frontend/src/api/stockImports.ts
       - frontend/src/api/stockImports.test.ts
+      - frontend/src/api/catalogImports.ts
+      - frontend/src/api/catalogImports.test.ts
       - frontend/src/pages/stockImports/StockImportNewPage.tsx
       - frontend/src/pages/stockImports/StockImportPage.tsx
-      - frontend/src/pages/stockImports/GoLivePage.tsx
+      - frontend/src/pages/stockImports/PoolLiveNotice.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
+      - frontend/src/styles.css
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-175
+    title: 后台上线切换页：上线之前的四步，确认后把库存池切换上线，再列接下来的三步
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节期初与上线切换一行、第 4.2、4.3 节，契约 6.3 的池切 live 与池的查询，docs/PLATFORM_CHANNELS.md 第 6.1 节。从 CORE-TASK-138 拆出。调 CORE-TASK-104 的 GET pools/{pool_id} 与 CORE-TASK-103 的 POST pools/{pool_id}/go-live（都在 /api/v1/admin 下）。
+      外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-go-live/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 GoLive、GoLivePhone、GoLiveConfirm、GoLiveConfirmPhone、GoLiveDone、GoLiveDonePhone、GoLiveStates。
+      一，新页面 pages/stockImports/GoLivePage.tsx（/admin/go-live）：读池用 CORE-TASK-138 在 api/stockImports.ts 写好的读法。上面写库存池的名称与状态，初始化时写建立时间，已上线时写上线时间。读取中与读失败都不显示步骤与按钮，读失败给重试。
+      二，status 为 initializing 时显示上线之前的四步：停止销售、清点仓里的全部实物、导入期初（链到 /admin/stock-imports/new，另有去库存总览）、切换上线。文字照视觉稿。页面不检查有没有导过期初，只写没有导过的从 0 件开始。
+      三，点切换上线弹出 ConfirmDialog，写明切换后不能回到初始化、期初一律被拒；确认后发 go-live，没有请求体。发送中两个按钮都禁用，对话框关不掉，按 Esc 也不关；CORE-TASK-171 的 ConfirmDialog 做不到时在 components/form.tsx 加一个可选的属性，不传时的行为不变。
+      四，成功后用回答里的池的表示显示上线之后的样子：绿色提示写库存池已上线；带重放标记的写库存池之前已切换上线。池早已被别人切换时回答一样是 200，分不出来，照刚切换的显示。
+      五，确定没有生效的：关掉对话框，在第 4 步里写没有切换与原因、请求编号，切换上线照样能再点。结果未知：关掉对话框，在第 4 步里给用同一提交重试与放弃这次提交；放弃后换新提交键并重读池，读到已上线就按打开时就已上线的显示，没有绿色提示（分不出是不是这次切换的）。
+      六，status 为 live 时显示接下来的三步：登记还没寄走的平台订单、设安全库存和配额（链到库存总览）、恢复销售；打开时就已上线的没有绿色提示。没有导入期初的入口。去人工登记的链接由 CORE-TASK-142 加，本任务只写文字。
+      七，src/App.tsx 的路由表加上；src/components/Layout.tsx 导航的期初与上线切换改成指到这一页，这一页与期初导入的两页都让它为当前项。期初导入的两页加上返回期初与上线切换的链接，位置照视觉稿 StockImportNew、StockImportDone 与 StockImportStates 的全部导入了一格。styles.css 补样式，组件里不写 style 属性。
+      明确不做：检查哪些 SKU 没导期初；退回初始化（契约没有）；在这页登记平台订单、改配额或改平台上的库存。
+      上线后人工点检（不挡合并）：池在初始化时打开这页，点切换上线后在确认框里选先不切换。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
+      页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
+    status: ready
+    depends_on:
+      - CORE-TASK-138
+      - CORE-TASK-133
+      - CORE-TASK-103
+      - CORE-TASK-104
+    acceptance_criteria:
+      - api/stockImports.ts 的测试：池的表示解析（初始化与已上线），go-live 不带请求体、路径里的 pool_id 正确
+      - 显示哪一种样子的判断写成纯函数并有测试：初始化、刚切换、之前已切换（重放标记）、打开时就已上线（放弃后重读到已上线的同这一种）
+      - 提交配置允许放弃，放弃后换新提交键并重读池，有测试；确定没有生效与结果未知的文字中英各一份，有测试
+      - 确认之前不发 go-live；上线后页面上没有导入期初与切换上线的按钮
+      - 导航的期初与上线切换指到这一页，期初导入的两页有返回这一页的链接；没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
+    allowed_change_paths:
+      - frontend/src/api/stockImports.ts
+      - frontend/src/api/stockImports.test.ts
+      - frontend/src/pages/stockImports/GoLivePage.tsx
+      - frontend/src/pages/stockImports/StockImportNewPage.tsx
+      - frontend/src/pages/stockImports/StockImportPage.tsx
+      - frontend/src/components/form.tsx
+      - frontend/src/App.tsx
+      - frontend/src/components/Layout.tsx
+      - frontend/src/styles.css
     allowed_commands:
       - tests.unit
       - lint.check
@@ -5619,11 +5688,11 @@ tasks:
   - id: CORE-TASK-139
     title: 后台收货、不可售与报损页，流水页与从流水发起更正
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节收货、不可售与报损、更正与审计的流水一行，第 4.5 节（页面生成的业务引用）。契约 6.4、6.5、6.7、6.8。调 CORE-TASK-103 沿用 /v1 的 receipts、unavailable-adjustments、corrections，CORE-TASK-104 的 GET ledger。 新页面 pages/stockOps/ReceiptPage.tsx、pages/stockOps/AdjustmentPage.tsx（标不可售、恢复可售、报损三选一，reason_code 必填）、pages/stockOps/LedgerPage.tsx（/admin/audit/ledger：先选 SKU，可选起止时间；每条可更正这条）、pages/stockOps/CorrectionPage.tsx（只从流水进入，带原流水 entry_id）。单个 SKU 的配额页（CORE-TASK-172 的 pages/stock/SkuAllocationPage.tsx）加一个到这个 SKU 流水的入口（设计第 2.1 节）。 receipt_ref 与 adjustment_ref 由页面生成、line_ref 为行号；结果未知后放弃时保留引用（设计第 4.3 节）；BUSINESS_REF_CONFLICT 按设计第 5.3 节提示上次已生效；already_corrected 链到这个 SKU 的流水。 上线后人工点检（不挡合并）：对一个测试 SKU 收货 1 件、在流水里看到它。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节收货、不可售与报损、更正与审计的流水一行，第 4.5 节（页面生成的业务引用）。契约 6.4、6.5、6.7、6.8。调 CORE-TASK-103 沿用 /v1 的 receipts、unavailable-adjustments、corrections，CORE-TASK-104 的 GET ledger。 新页面 pages/stockOps/ReceiptPage.tsx、pages/stockOps/AdjustmentPage.tsx（标不可售、恢复可售、报损三选一，reason_code 必填）、pages/stockOps/LedgerPage.tsx（/admin/audit/ledger：先选 SKU，可选起止时间；每条可更正这条）、pages/stockOps/CorrectionPage.tsx（只从流水进入，带原流水 entry_id）。单个 SKU 的配额页（CORE-TASK-172 的 pages/stock/SkuAllocationPage.tsx）加一个到这个 SKU 流水的入口（设计第 2.1 节）。另接上 CORE-TASK-138 留下的链接（视觉稿 docs/design/admin-go-live/ 的 StockImportNewStates）：pages/stockImports/PoolLiveNotice.tsx 加去收货。 receipt_ref 与 adjustment_ref 由页面生成、line_ref 为行号；结果未知后放弃时保留引用（设计第 4.3 节）；BUSINESS_REF_CONFLICT 按设计第 5.3 节提示上次已生效；already_corrected 链到这个 SKU 的流水。 上线后人工点检（不挡合并）：对一个测试 SKU 收货 1 件、在流水里看到它。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
-      - CORE-TASK-138
+      - CORE-TASK-175
       - CORE-TASK-133
       - CORE-TASK-103
       - CORE-TASK-104
@@ -5632,8 +5701,10 @@ tasks:
       - 更正的正文按契约 6.7；流水的查询参数与翻页按流水接口的游标规则
       - INSUFFICIENT_STOCK、QUANTITY_EXCEEDS_UNAVAILABLE 的 details 逐行解析，有测试
       - 单个 SKU 的配额页有到流水页的入口，打开后已选好这个 SKU，链接的生成有测试
+      - 库存池已上线那一块有去收货的链接，地址正确
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
     allowed_change_paths:
+      - frontend/src/pages/stockImports/PoolLiveNotice.tsx
       - frontend/src/pages/stock/SkuAllocationPage.tsx
       - frontend/src/api/stockOps.ts
       - frontend/src/api/stockOps.test.ts
@@ -5652,7 +5723,7 @@ tasks:
   - id: CORE-TASK-140
     title: 后台盘点页：开单、提交实数并提示先清收件箱、确认与取消
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节盘点一行、第 4.3 节（提交实数与确认只许同键重试），契约 6.6、8.3 的 INBOX_NOT_DRAINED，PLATFORM_CHANNELS 第 6.3 节。调 CORE-TASK-104 沿用 /v1 的盘点路径与 GET counts?pool_id=&count_ref=。 新页面 pages/counts/CountNewPage.tsx（count_ref 由页面生成）与 pages/counts/CountPage.tsx（/admin/counts/{count_id}：各行、提交实数、确认、取消）。提交前提示先停止在平台上交运这些 SKU、人工模式下先登记完交运；INBOX_NOT_DRAINED 列出 details.sku_ids；分批提交是新的提交、新键。 上线后人工点检（不挡合并）：开一张单再取消。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节盘点一行、第 4.3 节（提交实数与确认只许同键重试），契约 6.6、8.3 的 INBOX_NOT_DRAINED，PLATFORM_CHANNELS 第 6.3 节。调 CORE-TASK-104 沿用 /v1 的盘点路径与 GET counts?pool_id=&count_ref=。 新页面 pages/counts/CountNewPage.tsx（count_ref 由页面生成）与 pages/counts/CountPage.tsx（/admin/counts/{count_id}：各行、提交实数、确认、取消）。提交前提示先停止在平台上交运这些 SKU、人工模式下先登记完交运；INBOX_NOT_DRAINED 列出 details.sku_ids；分批提交是新的提交、新键。另接上 CORE-TASK-138 留下的链接（视觉稿 docs/design/admin-go-live/ 的 StockImportNewStates）：pages/stockImports/PoolLiveNotice.tsx 加去盘点。 上线后人工点检（不挡合并）：开一张单再取消。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
@@ -5661,8 +5732,10 @@ tasks:
       - api/counts.ts 的测试：开单、提交实数、确认、取消的正文；实数 0 到 1000000
       - INBOX_NOT_DRAINED、COUNT_STALE、COUNT_BELOW_COMMITMENTS 的文字与下一步有测试
       - 提交实数结果未知时只能同键重试（用 submission 的状态机，有测试）
+      - 库存池已上线那一块有去盘点的链接，地址正确
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
     allowed_change_paths:
+      - frontend/src/pages/stockImports/PoolLiveNotice.tsx
       - frontend/src/api/counts.ts
       - frontend/src/api/counts.test.ts
       - frontend/src/pages/counts/CountNewPage.tsx
@@ -5707,7 +5780,7 @@ tasks:
   - id: CORE-TASK-142
     title: 后台平台订单人工登记页：按动作填写、复核后提交，可能重复时核对再交
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.4 节（人工登记）、PLATFORM_CHANNELS 第 6.2 节第 2、4 条，契约 5.10 的引用格式与后台的人工操作。调 CORE-TASK-106 的 POST platform-orders/events；入口取 GET pools，平台商品取 GET listings?channel_id=。 新页面 pages/platformOrders/RegisterPage.tsx（/admin/platform-orders/register）与 pages/platformOrders/RegisterReview.tsx（只读的复核）。动作：新订单、待发货、取消、交运、退货验收；交运、已确认后的取消与退货要填包裹、退款或退货 ID，或勾选平台没有给 ID；payload 的拼法照 CORE-TASK-106 引用的 parse_payload；发生时间作为 payload 的 platform_time 提交成带 Z 的 UTC 文本（设计 0.4 第 4.4 节的例外：输入框按 UTC+8 理解，页面换成 UTC），不用带偏移的写法。 复核返回修改不换键；作废清空草稿；草稿只在内存、离开页面有草稿时提示；POSSIBLE_DUPLICATE 显示可能重复的单据、勾选已核对后作为新提交再交；成功后跳到详情页。常驻提示只填编号与件数、不填顾客资料。 上线后人工点检（不挡合并）：填一单到复核页再作废（不提交）。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.4 节（人工登记）、PLATFORM_CHANNELS 第 6.2 节第 2、4 条，契约 5.10 的引用格式与后台的人工操作。调 CORE-TASK-106 的 POST platform-orders/events；入口取 GET pools，平台商品取 GET listings?channel_id=。 新页面 pages/platformOrders/RegisterPage.tsx（/admin/platform-orders/register）与 pages/platformOrders/RegisterReview.tsx（只读的复核）。动作：新订单、待发货、取消、交运、退货验收；交运、已确认后的取消与退货要填包裹、退款或退货 ID，或勾选平台没有给 ID；payload 的拼法照 CORE-TASK-106 引用的 parse_payload；发生时间作为 payload 的 platform_time 提交成带 Z 的 UTC 文本（设计 0.4 第 4.4 节的例外：输入框按 UTC+8 理解，页面换成 UTC），不用带偏移的写法。 复核返回修改不换键；作废清空草稿；草稿只在内存、离开页面有草稿时提示；POSSIBLE_DUPLICATE 显示可能重复的单据、勾选已核对后作为新提交再交；成功后跳到详情页。常驻提示只填编号与件数、不填顾客资料。另接上 CORE-TASK-175 留下的链接（视觉稿 docs/design/admin-go-live/ 的 GoLiveDone）：pages/stockImports/GoLivePage.tsx 上线后的第 1 步加去人工登记。 上线后人工点检（不挡合并）：填一单到复核页再作废（不提交）。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
@@ -5717,8 +5790,10 @@ tasks:
       - 平台订单号 1 到 128 个字符、不含控制字符的检查有测试
       - POSSIBLE_DUPLICATE 后再交时 confirm_possible_duplicate 为真且用新键，有测试
       - 复核返回修改时提交键不变，作废后换键，有测试
+      - 上线切换页上线后的第 1 步有去人工登记的链接，地址正确
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
     allowed_change_paths:
+      - frontend/src/pages/stockImports/GoLivePage.tsx
       - frontend/src/api/manualEvents.ts
       - frontend/src/api/manualEvents.test.ts
       - frontend/src/pages/platformOrders/RegisterPage.tsx
