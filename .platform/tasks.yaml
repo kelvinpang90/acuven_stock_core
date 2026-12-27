@@ -5593,7 +5593,7 @@ tasks:
       外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-go-live/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 StockImportNew、StockImportNewPhone、StockImportNewStates、StockImportPreview、StockImportPreviewPhone、StockImportStates、StockImportDone、StockImportDonePhone。
       一，新页面 pages/stockImports/StockImportNewPage.tsx（/admin/stock-imports/new）：打开时用 api/stock.ts 已有的读法取池的 pool_id，再读 GET pools/{pool_id}（读法写在 api/stockImports.ts 并导出，CORE-TASK-175 要用）。池的 status 为 live 时不显示选文件，写库存池已上线、不能再导入期初；这一块写成 pages/stockImports/PoolLiveNotice.tsx，两页共用，去收货与去盘点的链接由 CORE-TASK-139、140 加，本任务只写文字。读取中与读失败照设计第 5 节，读失败时不显示选文件。
       二，选文件的做法同 CORE-TASK-136：文件内容只放内存，选完把文件框清空，后选的文件盖过先选的，文件不超过 128 KiB，严格按 UTF-8 解码，lib/csv.ts 的各种错误写法相同；这几样用 api/catalogImports.ts 里写好的函数，没有导出或写死了目录导入的列时改成可以共用，目录导入页的行为不变。
-      三，列名只收 sku_code 与 quantity，先后不限，少的和多的一次全列出来。每行在浏览器里检查，有问题的行一次全列出来，写文件里的行号（lib/csv.ts 给的 line），有一行不对就不发任何请求：quantity 去首尾空白后只能是数字，0 到 1000000，没填的单独写没有货就填 0（不用 parseCsv 的 integerColumns，它遇到第一个错就停）；sku_code 没填；sku_code 的格式用 CORE-TASK-171 SkuPicker 的那个检查，不合格的写 1 到 64 个英文字母、数字或符号；同一编码写了两行（去首尾空白、不分 ASCII 大小写比较），写出和第几行重复。通过后写几个 SKU、共几件。
+      三，列名只收 sku_code 与 quantity，先后不限，少的和多的一次全列出来；只有列名没有行的同样挡下，写法同 CORE-TASK-136。每行在浏览器里检查，有问题的行一次全列出来，写文件里的行号（lib/csv.ts 给的 line），有一行不对就不发任何请求：quantity 去首尾空白后只能是数字，0 到 1000000，没填的单独写没有货就填 0（不用 parseCsv 的 integerColumns，它遇到第一个错就停）；sku_code 没填；sku_code 的格式用 CORE-TASK-171 SkuPicker 的那个检查，不合格的写 1 到 64 个英文字母、数字或符号；同一编码写了两行（去首尾空白、不分 ASCII 大小写比较），写出和第几行重复。通过后写几个 SKU、共几件。
       四，点预览后按文件里的先后逐个调 GET skus?sku_code= 换成 sku_id，写查到第几个、共几个。全部查完才判：有找不到的，一次全列出行号与编码，不发预览。中途断了或服务器出错时停下，给重试，接着查没查到的，已查到的不再查；这时换了文件就全部作废，迟到的回答丢掉。停用的与已合并的照样发，由服务端逐行判。
       五，预览的正文是 pool_id 与 rows，每行恰好 sku_id 与整数的 quantity。结果未知时可用同一提交重试，或重新选文件（换新提交键；预览不改库存）。得到 POOL_ALREADY_LIVE 时换成库存池已上线那一块。成功后打开新页面 pages/stockImports/StockImportPage.tsx（/admin/stock-imports/{import_id}），打开时用 GET 读，刷新或存下网址再打开都一样；确认成功后直接用确认的回答显示结果，不再读一次。
       六，逐行结果：行号写 index 加 2（有空行时对不上，页面写明按编码找）、SKU 编码与名称、件数、结果与说明。服务端只给 sku_id：去重后读一次 GET skus?ids=（最多 100 个），已合并的再按 merged_into_sku_id 读一次合并到的编码，说明里写出来；读不到时逐行结果照样显示，先写 ID，上面给提示与只重读编码的重试。ok 且件数为 0 的写 0 件，不记。already_opened 与 sku_merged 的说明照视觉稿；视觉稿没画的三种：sku_not_found 写目录里没有这个 SKU，duplicate_sku 写这次导入里有别的行也是这个 SKU，invalid_format 写这一行没填对；sku_id 或 quantity 为 null 的写未填对。手机上每行一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
@@ -5616,7 +5616,7 @@ tasks:
       - CORE-TASK-103
       - CORE-TASK-104
     acceptance_criteria:
-      - api/stockImports.ts 的测试：两列转成正文；少列与多列、没填对的件数（空、小数、负数、千位逗号、1000001）、没填或格式不对的编码、只差大小写的重复编码都一次全列出，带文件里的行号，且不发请求
+      - api/stockImports.ts 的测试：两列转成正文；少列与多列、没填对的件数（空、小数、负数、千位逗号、1000001）、没填或格式不对的编码、只差大小写的重复编码都一次全列出，带文件里的行号，且不发请求；只有列名没有行的也不发请求
       - 按编码换 sku_id 有测试：顺序调用，找不到的一次全列出且不发预览，中断后重试只查没查到的，换文件后迟到的回答不起作用
       - 预览的六种行结果、确认的已记期初、0 件不记、没有记（三种原因）、跳过逐行解析正确，记了几个 SKU 与几件按有 entry_id 的行算，中英文字各一份，有测试
       - 能不能确认的判断写成纯函数并有测试：等待确认且有件数大于 0 的 ok 行才行，过期、已确认、都不能导入、都是 0 件都不行；确认的提交配置为只许同键重试，预览的可以放弃
@@ -5647,9 +5647,9 @@ tasks:
       外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-go-live/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 GoLive、GoLivePhone、GoLiveConfirm、GoLiveConfirmPhone、GoLiveDone、GoLiveDonePhone、GoLiveStates。
       一，新页面 pages/stockImports/GoLivePage.tsx（/admin/go-live）：读池用 CORE-TASK-138 在 api/stockImports.ts 写好的读法。上面写库存池的名称与状态，初始化时写建立时间，已上线时写上线时间。读取中与读失败都不显示步骤与按钮，读失败给重试。
       二，status 为 initializing 时显示上线之前的四步：停止销售、清点仓里的全部实物、导入期初（链到 /admin/stock-imports/new，另有去库存总览）、切换上线。文字照视觉稿。页面不检查有没有导过期初，只写没有导过的从 0 件开始。
-      三，点切换上线弹出 ConfirmDialog，写明切换后不能回到初始化、期初一律被拒；确认后发 go-live，没有请求体。发送中两个按钮都禁用，对话框关不掉。
+      三，点切换上线弹出 ConfirmDialog，写明切换后不能回到初始化、期初一律被拒；确认后发 go-live，没有请求体。发送中两个按钮都禁用，对话框关不掉，按 Esc 也不关；CORE-TASK-171 的 ConfirmDialog 做不到时在 components/form.tsx 加一个可选的属性，不传时的行为不变。
       四，成功后用回答里的池的表示显示上线之后的样子：绿色提示写库存池已上线；带重放标记的写库存池之前已切换上线。池早已被别人切换时回答一样是 200，分不出来，照刚切换的显示。
-      五，确定没有生效的：关掉对话框，在第 4 步里写没有切换与原因、请求编号，切换上线照样能再点。结果未知：关掉对话框，在第 4 步里给用同一提交重试与放弃这次提交；放弃后换新提交键并重读池，读到已上线就显示上线之后的样子。
+      五，确定没有生效的：关掉对话框，在第 4 步里写没有切换与原因、请求编号，切换上线照样能再点。结果未知：关掉对话框，在第 4 步里给用同一提交重试与放弃这次提交；放弃后换新提交键并重读池，读到已上线就按打开时就已上线的显示，没有绿色提示（分不出是不是这次切换的）。
       六，status 为 live 时显示接下来的三步：登记还没寄走的平台订单、设安全库存和配额（链到库存总览）、恢复销售；打开时就已上线的没有绿色提示。没有导入期初的入口。去人工登记的链接由 CORE-TASK-142 加，本任务只写文字。
       七，src/App.tsx 的路由表加上；src/components/Layout.tsx 导航的期初与上线切换改成指到这一页，这一页与期初导入的两页都让它为当前项。期初导入的两页加上返回期初与上线切换的链接，位置照视觉稿 StockImportNew、StockImportDone 与 StockImportStates 的全部导入了一格。styles.css 补样式，组件里不写 style 属性。
       明确不做：检查哪些 SKU 没导期初；退回初始化（契约没有）；在这页登记平台订单、改配额或改平台上的库存。
@@ -5664,7 +5664,7 @@ tasks:
       - CORE-TASK-104
     acceptance_criteria:
       - api/stockImports.ts 的测试：池的表示解析（初始化与已上线），go-live 不带请求体、路径里的 pool_id 正确
-      - 显示哪一种样子的判断写成纯函数并有测试：初始化、刚切换、之前已切换（重放标记）、打开时就已上线
+      - 显示哪一种样子的判断写成纯函数并有测试：初始化、刚切换、之前已切换（重放标记）、打开时就已上线（放弃后重读到已上线的同这一种）
       - 提交配置允许放弃，放弃后换新提交键并重读池，有测试；确定没有生效与结果未知的文字中英各一份，有测试
       - 确认之前不发 go-live；上线后页面上没有导入期初与切换上线的按钮
       - 导航的期初与上线切换指到这一页，期初导入的两页有返回这一页的链接；没有 style 属性，不开新窗口
@@ -5675,6 +5675,7 @@ tasks:
       - frontend/src/pages/stockImports/GoLivePage.tsx
       - frontend/src/pages/stockImports/StockImportNewPage.tsx
       - frontend/src/pages/stockImports/StockImportPage.tsx
+      - frontend/src/components/form.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
       - frontend/src/styles.css
