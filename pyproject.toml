@@ -18,6 +18,7 @@ dependencies = [
     "pymysql[rsa]>=1.1",
     # 平台令牌的 AES-256-GCM（app/domain/platform_cipher.py）直接用；现随 pymysql[rsa] 装上，显式列出。
     "cryptography>=42",
+    "pillow>=10.1",
 ]
 
 [project.optional-dependencies]

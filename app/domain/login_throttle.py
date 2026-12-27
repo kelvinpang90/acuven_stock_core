@@ -14,6 +14,8 @@ WINDOW = timedelta(minutes=60)
 SOURCE_LIMIT = 30
 # 同一来源与用户名在窗口内的失败满这么多条即锁定。
 THROTTLE_LIMIT = 10
+# 同一来源与用户名在窗口内的失败满这么多条，之后的登录要先答对验证码（4.7）。
+CAPTCHA_LIMIT = 3
 
 SOURCE = "source"
 THROTTLE = "throttle"
@@ -96,3 +98,8 @@ def lock_reason(*, source_failures: int, throttle_failures: int) -> str | None:
     if throttle_failures >= THROTTLE_LIMIT:
         return THROTTLE
     return None
+
+
+def captcha_required(throttle_failures: int) -> bool:
+    """同一来源与用户名在窗口内的失败满 3 条为真（4.7）。"""
+    return throttle_failures >= CAPTCHA_LIMIT

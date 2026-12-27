@@ -6,12 +6,14 @@ from pathlib import Path
 
 from app.domain import login_throttle
 from app.domain.login_throttle import (
+    CAPTCHA_LIMIT,
     FAILURE_OUTCOMES,
     SOURCE,
     SOURCE_LIMIT,
     THROTTLE,
     THROTTLE_LIMIT,
     WINDOW,
+    captcha_required,
     count_failures,
     in_window,
     is_failure,
@@ -202,6 +204,19 @@ class LockReasonTest(unittest.TestCase):
 
     def test_source_limit_is_checked_first(self):
         self.assertEqual(lock_reason(source_failures=30, throttle_failures=10), SOURCE)
+
+
+class CaptchaRequiredTest(unittest.TestCase):
+    def test_captcha_is_required_from_three_failures(self):
+        # 4.7 / K1：错满 3 次之后的提交要先答对验证码，早于 10 条的锁定。
+        self.assertEqual(CAPTCHA_LIMIT, 3)
+        self.assertLess(CAPTCHA_LIMIT, THROTTLE_LIMIT)
+        for failures in (0, 2):
+            with self.subTest(failures=failures):
+                self.assertFalse(captcha_required(failures))
+        for failures in (3, 10):
+            with self.subTest(failures=failures):
+                self.assertTrue(captcha_required(failures))
 
 
 if __name__ == "__main__":
