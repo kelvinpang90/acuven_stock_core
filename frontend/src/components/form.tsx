@@ -412,6 +412,11 @@ export function SkuPicker({ id, value, onChange, onPick, onSession, label, hint,
       picked.current = false;
       onPick(null);
     }
+    // 改走又改回已查到的编码：字段下显示已找到，页面也要重新拿到这个 SKU。
+    if (!picked.current && same && lookup !== null && lookup.result !== "pending" && lookup.result.kind === "found") {
+      picked.current = true;
+      onPick(lookup.result.sku);
+    }
   }
 
   const fieldError =
