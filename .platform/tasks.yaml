@@ -5594,9 +5594,9 @@ tasks:
       一，新页面 pages/stockImports/StockImportNewPage.tsx（/admin/stock-imports/new）：打开时用 api/stock.ts 已有的读法取池的 pool_id，再读 GET pools/{pool_id}（读法写在 api/stockImports.ts 并导出，CORE-TASK-175 要用）。池的 status 为 live 时不显示选文件，写库存池已上线、不能再导入期初；这一块写成 pages/stockImports/PoolLiveNotice.tsx，两页共用，去收货与去盘点的链接由 CORE-TASK-139、140 加，本任务只写文字。读取中与读失败照设计第 5 节，读失败时不显示选文件。
       二，选文件的做法同 CORE-TASK-136：文件内容只放内存，选完把文件框清空，后选的文件盖过先选的，文件不超过 128 KiB，严格按 UTF-8 解码，lib/csv.ts 的各种错误写法相同；这几样用 api/catalogImports.ts 里写好的函数，没有导出或写死了目录导入的列时改成可以共用，目录导入页的行为不变。
       三，列名只收 sku_code 与 quantity，先后不限，少的和多的一次全列出来；只有列名没有行的同样挡下，写法同 CORE-TASK-136。每行在浏览器里检查，有问题的行一次全列出来，写文件里的行号（lib/csv.ts 给的 line），有一行不对就不发任何请求：quantity 去首尾空白后只能是数字，0 到 1000000，没填的单独写没有货就填 0（不用 parseCsv 的 integerColumns，它遇到第一个错就停）；sku_code 没填；sku_code 的格式用 CORE-TASK-171 SkuPicker 的那个检查，不合格的写 1 到 64 个英文字母、数字或符号；同一编码写了两行（去首尾空白、不分 ASCII 大小写比较），写出和第几行重复。通过后写几个 SKU、共几件。
-      四，点预览后按文件里的先后逐个调 GET skus?sku_code= 换成 sku_id，写查到第几个、共几个。全部查完才判：有找不到的，一次全列出行号与编码，不发预览。中途断了或服务器出错时停下，给重试，接着查没查到的，已查到的不再查；这时换了文件就全部作废，迟到的回答丢掉。停用的与已合并的照样发，由服务端逐行判。
+      四，点预览后按文件里的先后逐个调 GET skus?sku_code= 换成 sku_id，写查到第几个、共几个。全部查完才判：有找不到的，一次全列出行号与编码，不发预览。中途断了或服务器出错时停下，给重试，接着查没查到的，已查到的不再查。查的过程中换一个文件的按钮禁用，停下后才能换；换了就全部作废，迟到的回答丢掉。停用的与已合并的照样发，由服务端逐行判。
       五，预览的正文是 pool_id 与 rows，每行恰好 sku_id 与整数的 quantity。结果未知时可用同一提交重试，或重新选文件（换新提交键；预览不改库存）。得到 POOL_ALREADY_LIVE 时换成库存池已上线那一块。成功后打开新页面 pages/stockImports/StockImportPage.tsx（/admin/stock-imports/{import_id}），打开时用 GET 读，刷新或存下网址再打开都一样；确认成功后直接用确认的回答显示结果，不再读一次。
-      六，逐行结果：行号写 index 加 2（有空行时对不上，页面写明按编码找）、SKU 编码与名称、件数、结果与说明。服务端只给 sku_id：去重后读一次 GET skus?ids=（最多 100 个），已合并的再按 merged_into_sku_id 读一次合并到的编码，说明里写出来；读不到时逐行结果照样显示，先写 ID，上面给提示与只重读编码的重试。ok 且件数为 0 的写 0 件，不记。already_opened 与 sku_merged 的说明照视觉稿；视觉稿没画的三种：sku_not_found 写目录里没有这个 SKU，duplicate_sku 写这次导入里有别的行也是这个 SKU，invalid_format 写这一行没填对；sku_id 或 quantity 为 null 的写未填对。手机上每行一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
+      六，逐行结果：行号写 index 加 2（有空行时对不上，页面写明按编码找）、SKU 编码与名称、件数、结果与说明；编码链到目录的 SKU 页 /admin/catalog/skus/{sku_id}（不链到库存页，还没记过期初的 SKU 在那里没有记录），编码没读到或目录里没有的不带链接。服务端只给 sku_id：去重后读一次 GET skus?ids=（最多 100 个），已合并的再按 merged_into_sku_id 读一次合并到的编码，说明里写出来；读不到时逐行结果照样显示，先写 ID，上面给提示与只重读编码的重试。ok 且件数为 0 的写 0 件，不记。already_opened 与 sku_merged 的说明照视觉稿；视觉稿没画的三种：sku_not_found 写目录里没有这个 SKU，duplicate_sku 写这次导入里有别的行也是这个 SKU，invalid_format 写这一行没填对；sku_id 或 quantity 为 null 的写未填对。手机上每行一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
       七，可以筛，只放内存，筛完没有行时写一句。确认前是全部、有问题的（result 不是 ok）、可以导入的（ok，含 0 件的）；确认后是全部、没有记的（skipped 与 failed）、已记期初的（有 entry_id 的），0 件的行确认后只在全部里。
       八，status 为 previewed 且有件数大于 0 的 ok 行才有确认按钮，写明导入几个 SKU（件数大于 0 的 ok 行数，不用 summary 的 executable_rows，它把 0 件的也算进去）、共几件；不弹确认框，旁边写记下后不能撤销与记错了怎么改。一行都不能导入、可以导入的都是 0 件时各照视觉稿，只有重新选文件。确认没有请求体；结果未知只许同键重试，没有放弃；重试得到带重放标记的回答时，上面写这次导入之前已确认过，没有这个标记的一律直接显示导入结果。
       九，status 为 expired，或确认得到 IMPORT_EXPIRED：重读，写预览已过有效期、库存没有变，给重新选文件。确认得到 POOL_ALREADY_LIVE：显示库存池已上线那一块。两种情形逐行结果都照样显示，没有确认按钮。打开时不另查池的状态。
@@ -5701,6 +5701,7 @@ tasks:
       - 更正的正文按契约 6.7；流水的查询参数与翻页按流水接口的游标规则
       - INSUFFICIENT_STOCK、QUANTITY_EXCEEDS_UNAVAILABLE 的 details 逐行解析，有测试
       - 单个 SKU 的配额页有到流水页的入口，打开后已选好这个 SKU，链接的生成有测试
+      - 库存池已上线那一块有去收货的链接，地址正确
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
     allowed_change_paths:
       - frontend/src/pages/stockImports/PoolLiveNotice.tsx
@@ -5731,6 +5732,7 @@ tasks:
       - api/counts.ts 的测试：开单、提交实数、确认、取消的正文；实数 0 到 1000000
       - INBOX_NOT_DRAINED、COUNT_STALE、COUNT_BELOW_COMMITMENTS 的文字与下一步有测试
       - 提交实数结果未知时只能同键重试（用 submission 的状态机，有测试）
+      - 库存池已上线那一块有去盘点的链接，地址正确
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
     allowed_change_paths:
       - frontend/src/pages/stockImports/PoolLiveNotice.tsx
@@ -5788,6 +5790,7 @@ tasks:
       - 平台订单号 1 到 128 个字符、不含控制字符的检查有测试
       - POSSIBLE_DUPLICATE 后再交时 confirm_possible_duplicate 为真且用新键，有测试
       - 复核返回修改时提交键不变，作废后换键，有测试
+      - 上线切换页上线后的第 1 步有去人工登记的链接，地址正确
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
     allowed_change_paths:
       - frontend/src/pages/stockImports/GoLivePage.tsx
