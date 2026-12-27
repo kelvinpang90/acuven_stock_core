@@ -6006,7 +6006,7 @@ tasks:
       四，pyproject.toml 的 dependencies 加一行 pillow（下界 10.1：从这一版起自带字体才能指定大小）。Pillow 是编译扩展，不在 Worker 沙箱里跑：测试放 tests/integration/test_captcha_image.py（pytest，不需要数据库），tests/unit 下的文件与它们导入的模块都不 import captcha_image 与 PIL。
       编号、答案、图片与 source_key 不进日志与异常消息。
       明确不做：authenticate 与接口（CORE-TASK-169）；页面（CORE-TASK-133）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-098
     acceptance_criteria:
