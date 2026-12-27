@@ -5269,7 +5269,7 @@ tasks:
     title: 后台前端公共库一：请求与回答分类、错误文字、提交键状态机、编号与业务引用生成
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 4.1 节（两种响应形状与六类回答）、第 4.2 至 4.5 节（提交键、结果未知、业务引用）、第 5 节（错误文字）与第 3.2、3.3 节（请求头、401 与 403 的处理入口）。工作包 P3i。 新建 frontend/src/lib/ 下五个模块与各自的 vitest 测试：request.ts（fetch 包装：credentials same-origin、cache no-store、30 秒超时，写请求带 Content-Type、X-CSRF-Token 与 Idempotency-Key，不带 X-Request-ID；纯函数 classify 把状态码、正文与响应头归成成功、会话类拒绝、确定的业务结果、进行中、确定未生效、结果未知六类，读出 request_id 与 Idempotency-Replayed）；errorText.ts（按错误码给中文，覆盖设计第 5.3 节与第 3.1 节表里列出的码，没映射的返回码原文）；submission.ts（设计第 4.2、4.3 节的状态机：表单打开、内容改动、得到某类回答、选择放弃时用哪个键、引用换不换、表单是否锁定、是否只允许同键重试）；ulid.ts（48 位毫秒时间加 80 位 crypto.getRandomValues 随机数，26 个 Crockford Base32 大写字符）；refs.ts（adm 冒号加 ULID 的提交键，adm-rcp、adm-adj、adm-cnt 加 ULID 的业务引用，行号 line_ref）。 只写库与测试，不改页面。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-130
     acceptance_criteria:
