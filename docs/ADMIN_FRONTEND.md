@@ -106,7 +106,7 @@ frontend/
 
 | 页面 | 读 | 写（角色） | 内容要点 |
 | --- | --- | --- | --- |
-| 登录 | `GET /api/v1/admin/session` | `POST`、`DELETE /api/v1/admin/session` | 第 3 节 |
+| 登录 | `GET /api/v1/admin/session` | `POST`、`DELETE /api/v1/admin/session`；（0.6）`POST /api/v1/admin/session/captcha` | 第 3 节 |
 | 库存总览 | `GET /api/v1/admin/pools`；`GET /api/v1/admin/pools/{pool_id}/stock-overview?after=&limit=` | — | 每个 SKU 一行：`sku_code`、SKU 状态、`stock_balance`、`reserved`、`unavailable`、`paid_pending_dispatch`、`available`、`S`、每个平台入口的 `Q` 与 `pending`（入口按 `channel_id` 升序成列，列头写平台）、`F`（为负标“超额”，红色）、异常标记（某入口 `review_hold` 为真标“待核对”；人工模式下 `manual_confirmed_quota` 与 `quota` 不等、或从没确认过而 `quota` 大于 0 时标“待生效”（契约 0.24 §3.2 的判法），[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 第 6.2 节）。平台读数与最近发布结果、本次读取的数据库时间依赖缺口 G1、G2。页内按 `sku_code` 过滤只过滤已载入的这一页 |
 | SKU 详情与配额 | 同上（取这个 SKU 那一行，见缺口 G3）；`GET /api/v1/admin/allocation-changes?pool_id=&sku_id=`；`GET /api/v1/admin/listings?sku_id=` | `POST /api/v1/admin/allocations`（`stock_admin`） | 表单：`S` 与每个平台入口的 `Q`，`reason` 必填；只提交改了的入口（`expected_quota` 取页面上读到的值），`expected_version` 取 `allocation_version`。表单旁实时显示按新值算的 `F'`（只是预览，判定以服务端锁内为准，契约 §3.1）。冲突见第 5.3 节 |
 | 商品与 SKU | `GET /api/v1/admin/products/{product_id}`、`GET /api/v1/admin/skus/{sku_id}`、`GET /api/v1/admin/skus?sku_code=&barcode=&ids=`（CORE-TASK-101 沿用 `/v1` 的三个读）；没有分页列表，见缺口 G4 | 新建、修改（带 `expected_version`）、停用、重新启用商品与 SKU（`catalog_admin`） | 首页是按 `sku_code` 或条码查找；缺口 G4 补上之前，另从库存总览列出有余额行的 SKU。停用遇 409 `SKU_HAS_ACTIVE_LISTINGS` 时给出到平台商品页（按这个 SKU 过滤）的链接。不做 SKU 合并（契约 §8.6 第 2 条） |
@@ -228,7 +228,8 @@ frontend/
 | 回答 | 显示 |
 | --- | --- |
 | 200 | 存会话三项，回 `next` |
-| 401 `invalid_credentials` | “用户名或密码错误”（三种原因不区分，ADMIN_AUTH 第 5.1 节）；（0.6）`captcha_required` 为真时另加“已经错了 3 次，请填验证码后再登录。”并显示验证码一栏 |
+| 401 `invalid_credentials` | “用户名或密码错误”（三种原因不区分，ADMIN_AUTH 第 5.1 节） |
+| （0.6）401 `invalid_credentials_captcha_required` | “用户名或密码错误”，另加“已经错了至少 3 次，请填验证码后再登录。”，显示验证码一栏 |
 | （0.6）403 `captcha_required` | “请填验证码后再登录”，显示验证码一栏（刷新过页面、或换了另一个已经错满 3 次的用户名时会遇到） |
 | （0.6）403 `captcha_invalid` | 验证码一栏下面：“验证码不对，已换一张” |
 | （0.6）403 `captcha_expired` | 验证码一栏下面：“验证码已过期，已换一张” |
@@ -243,6 +244,7 @@ frontend/
 - 平时不显示，也不取图片；上表说要显示时才 `POST /api/v1/admin/session/captcha` 取一张。显示之后一直留着，直到登录成功或刷新页面。
 - 显示着的时候，每次提交得到 200 以外的回答（含网络错误）都清空这一栏、换一张新的：每张只能用一次。密码照旧在提交后立即清空，所以两样都要重填；用户名留着。
 - 取图片失败（网络错误、503）时，图片的位置显示“图片没读出来”，按钮变成“重试”。
+- 没填、或没有图片时照样能提交（换了一个不用验证码的用户名时用得着），这时编号与答案**两个字段都不带**，服务端要的话回 403 `captcha_required`；不发空串，那会是 422。输入框最多 16 个字符。
 - 图片是响应里的 `data:` 文本，放进 `<img>` 的 `src`，`alt` 写“验证码图片”；只在内存里，不写任何存储。
 - 要不要显示、什么时候换图写成 `api/session.ts` 里的纯函数，有测试。
 
@@ -268,8 +270,8 @@ frontend/
 
 | 类 | 怎么认 | 页面怎么做 |
 | --- | --- | --- |
-| 成功 | 2xx；正文 `{"data", "request_id"}`（登录三件是平的 JSON，204 无正文） | 用 `data`；响应头 `Idempotency-Replayed: true` 时提示“这次提交之前已成功，显示的是当时的结果” |
-| 会话类拒绝 | 正文 `{"detail": …}`（登录三件，及会话依赖给出的 401、403） | 第 3 节 |
+| 成功 | 2xx；正文 `{"data", "request_id"}`（登录三件与（0.6）取登录验证码是平的 JSON，204 无正文） | 用 `data`；响应头 `Idempotency-Replayed: true` 时提示“这次提交之前已成功，显示的是当时的结果” |
+| 会话类拒绝 | 正文 `{"detail": …}`（登录三件、（0.6）取登录验证码，及会话依赖给出的 401、403） | 第 3 节 |
 | 确定的业务结果 | `/v1` 错误形状 `{"error": {"code", "message", "retryable", "details"}, "request_id"}`，状态为 400、403、404、405、409（除 `REQUEST_IN_PROGRESS`）、413、422 | 第 5 节；**换新提交键** |
 | 进行中 | 409 `REQUEST_IN_PROGRESS` | 按 `Retry-After`（秒）等待后用同键重发，最多 5 次，之后显示“仍在处理，请稍后用同一提交重试” |
 | 确定未生效 | 503 `UNAVAILABLE`、429 `RATE_LIMITED`；会话依赖给出的 503 `{"detail": "database_unreachable"}`（ADMIN_AUTH 第 5.1 节，在进入接口之前） | 显示原因，按钮仍是同一提交（可同键重试） |
@@ -446,7 +448,7 @@ Kelvin 2026-11-24 定**一次全部登记**。下表按依赖排好；“依赖�
 | — | （人）Kelvin 把 `frontend` 设为必需检查；运营者 PR 改 `project.yaml`（第 10.1 节） | 运营 | F03 | — |
 | F04 | 公共库一：`lib/request.ts`（第 4.1 节的分类）、`lib/errorText.ts`、`lib/submission.ts`（提交键状态机）、`lib/ulid.ts`、`lib/refs.ts`，各带测试（10） | 前端 | F03 | 600 |
 | F05 | 公共库二：`lib/paging.ts`、`lib/time.ts`、`lib/csv.ts`、`lib/roles.ts`、`lib/router.ts`，各带测试（10） | 前端 | F03 | 500 |
-| F06 | 外壳与登录：`App.tsx` 路由表、`components/` 的五个文件（第 1.3 节）、登录页（0.6：含验证码一栏）、`api/session.ts` 及测试、`styles.css`（10） | 前端 | F04、F05；0.6 加 ADMIN_AUTH 0.4 的登录六 | 800 |
+| F06 | 外壳与登录：`App.tsx` 路由表、`components/` 的五个文件（第 1.3 节）、登录页（0.6：含验证码一栏）、`api/session.ts` 及测试、`styles.css`（10）；0.6 加 `lib/errorText.ts` 及测试（四个新的码，共 12） | 前端 | F04、F05；0.6 加 ADMIN_AUTH 0.4 的登录六 | 800 |
 | F07 | 库存总览与 SKU 详情、改配额、配额变更记录（显示读取时间） | 前端 | F06、CORE-TASK-100、G2 | 700 |
 | F08 | 商品与 SKU 的查找、新建、修改、停用、重新启用 | 前端 | F06、CORE-TASK-101 | 700 |
 | F09 | 目录导入的 CSV 预览与确认 | 前端 | F08 | 400 |
@@ -499,4 +501,4 @@ Kelvin 2026-11-24 定**一次全部登记**。下表按依赖排好；“依赖�
 - **0.3**（2026-11-30，Kelvin 同日定）：CORE-TASK-156 的 run 因任务契约与 CORE-TASK-101 的测试冲突失败；第 9 节 G4、G8 写明与 101、104 的查找同一路径、按查询参数分模式，101 不带参数、104 只带 `pool_id` 的请求由 422 改为列表。
 - **0.4**（2026-12-07，Kelvin 同日批准）：补三处页面的设计。第 2.5 节平台订单的改正事件（契约 0.26，CORE-TASK-161）；第 2.6 节从平台拉规格列表逐行确认（缺口 G7，CORE-TASK-162）；第 2.7 节审计的平台运营日志标签页（缺口 G9，CORE-TASK-163）。连带改：概述的任务数；第 2.1 节加三条路径；第 2.2 节三行指向新小节；第 2.4 节 payload 拼法所在的文件名照 CORE-TASK-142 写；第 4.2、4.3 节的平台订单人工操作加上改正；第 4.4 节写明 `platform_time` 只收带 `Z` 的 UTC 文本（原来写的 `+08:00` 对这一项不成立，照 `parse_platform_time` 改正）；第 8 节测试表；第 9 节 G7、G9 两行；第 11 节加 F22～F24；第 12 节加第 7～11 项。第 1 轮独立审查后改：拉规格页点“挂上”时把共用的原因定下来、ID 不合格式的行不给按钮、`adapter_missing` 与 `token_unreadable` 各自的说法、结果未知后先读平台商品列表核对；改正表单的发生时间没动时原样带回；“已改正”带上改正那一条的结果；运营日志里作业写的行怎么显示。第 2 轮后改：真实适配器上线之前读规格得到的是“没有可用的授权”（入口授权不了，检查顺序里连接状态排在适配器之前），不是“对接还没上线”，第 2.6、11 节照此改；入口下拉只列启用中的；头部写上第 4.4 节的改动。
 - **0.5**（2026-12-08，Kelvin 在当日计划里定做）：缺口 G6 并入还没实现的 CORE-TASK-116，授权跳转接口出错时 303 回连接页（过期为 `oauth=expired`，其余为 `oauth=failed`）；第 2.2 节连接一行去掉“看到错误页就返回”的提示，CORE-TASK-144 随之改。
-- **0.6**（2026-12-27，**草案，待 Kelvin 批准**）：登录验证码，随 [ADMIN_AUTH.md](ADMIN_AUTH.md) 0.4。第 3.1 节的回答表多四种情形，另加“验证码一栏”；第 3.3 节的重新登录同样适用；第 8 节多一项测试；第 11 节 F06 多依赖登录六。批准后改 `CORE-TASK-133` 的登记（目的、验收标准与依赖）。
+- **0.6**（2026-12-27，**草案，待 Kelvin 批准**）：登录验证码，随 [ADMIN_AUTH.md](ADMIN_AUTH.md) 0.4。第 3.1 节的回答表多四种情形，另加“验证码一栏”；第 3.3 节的重新登录同样适用；第 8 节多一项测试；第 11 节 F06 多依赖登录六。第 2.2、4.1 节各补上取验证码的接口。批准后改 `CORE-TASK-133` 的登记（目的、验收标准、依赖，允许路径加 `errorText.ts` 与它的测试）；`CORE-TASK-131` 不用改：`request.ts` 照“平的 JSON”认取验证码的 200，新的码由 133 补进 `errorText.ts`。
