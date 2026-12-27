@@ -5494,17 +5494,17 @@ tasks:
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节平台商品一行、第 4、5 节，契约 2.9。调 CORE-TASK-102 的 GET listings 与单个读、POST listings；改挂与解除拆成 CORE-TASK-174（画完视觉稿后合计估计超过一个任务 1500 行的上限）。入口取 GET pools（用 api/stock.ts 里已有的读法与平台名；它没留下入口的 kind、status 时在那里补上，不另写一份），SKU 编码取 CORE-TASK-101 的 GET skus 按 ids 读。
       外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-listings/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 Listings、ListingsPhone、ListingsStates（改挂与解除的按钮、成功提示除外）、ListingLink、ListingLinkPhone，与 ListingFormStates 里挂上的几块。
-      一，列表 pages/listings/ListingsPage.tsx（/admin/listings）：平台、平台商品 ID、规格 ID（减号显示为无规格）、SKU 编码（链到 SKU 页）、状态（active 写生效，inactive 写已解除）、更新时间。用 Pager 翻页。可按平台（列全部 platform 入口，含停用的）、状态与 SKU 筛，换了回第一页；SKU 编码用 GET skus?sku_code= 换成 sku_id 再筛，没有这个编码的写在字段下、列表不变。筛选放查询串的 channel_id、sku_id、status，格式不对的当作没有，不发会被 422 的请求；带着 sku_id 打开时按 ids 换回编码填进输入框，读不到就填 ID。读取中与读失败都不留旧内容，迟到的回答丢掉。手机上每条一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
+      一，列表 pages/listings/ListingsPage.tsx（/admin/listings）：平台、平台商品 ID、规格 ID（减号显示为无规格）、SKU 编码（链到 SKU 页）、状态（active 写生效，inactive 写已解除）、更新时间。用 Pager 翻页。可按平台（列全部 platform 入口，含停用的）、状态与 SKU 筛，换了回第一页；SKU 编码用 GET skus?sku_code= 换成 sku_id 再筛，没有这个编码的写在字段下、列表不变。筛选放查询串的 channel_id、sku_id、status，格式不对的当作没有，不发会被 422 的请求；带着 sku_id 打开时按 ids 换回编码填进输入框，读不到就填 ID。读取中与读失败都不留旧内容，迟到的回答丢掉；GET pools 读失败当作整个列表读失败，给重试。手机上每条一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
       二，列表接口只给 sku_id：每页去重后读一次 GET skus?ids=（一页 50 条，不超过 100 个的上限）；编码读失败时列表照样显示，先写 SKU ID，上面给提示与只重读编码的重试。
       三，每条的按钮：已解除的有重新挂上；入口已停用的标出来，不给重新挂上（停用的入口不能挂上与改挂）。生效的改挂与解除由 CORE-TASK-174 加，本任务操作一列对它们留空。
       四，挂上的表单在 pages/listings/ListingFormPage.tsx，与列表同一个路径，查询串加 form=link 与可有可无的 listing_id，筛选的几项留着；打开时换掉列表，返回、取消与成功后去掉这两项、回到原来筛选的列表并重读。查询串只放 ID 与枚举值；平台商品 ID 与规格 ID 不进查询串。form 的取值认不得的当作没有。
-      五，挂上：平台（只列启用的 platform 入口）、平台商品 ID、规格 ID（没有规格填减号）、SKU（SkuPicker）、原因。两个 ID 去掉首尾空白后按 1 到 64 个字母、数字、点、下划线、冒号、减号检查，区分大小写；检查的函数自己不去空白并导出，CORE-TASK-165 要用。重新挂上就是这张表单，带 listing_id 时先读那一条，把平台、两个 ID 与 SKU 填好，都可以改；读到的那一条仍生效也照样填好，提交后由服务端答 LISTING_ALREADY_LINKED，照第八条写；它的入口已停用时照第九条，不显示表单。
-      六，重新挂上读的那一条不存在或读失败时不显示表单。原因必填，去空白后 1 到 500 个字符。旁边的说明照视觉稿。
+      五，挂上：平台（只列启用的 platform 入口）、平台商品 ID、规格 ID（没有规格填减号）、SKU（SkuPicker）、原因。两个 ID 去掉首尾空白后按 1 到 64 个字母、数字、点、下划线、冒号、减号检查，区分大小写；检查的函数自己不去空白并导出，CORE-TASK-165 要用。重新挂上就是这张表单，带 listing_id 时先读那一条，把平台、两个 ID 与 SKU 填好，都可以改（SKU 按 ids 读到编码后填进 SkuPicker 并照常查一次；它还不能传入初始编码时在 components/form.tsx 加一个可选的属性，不传时的行为不变）；读到的那一条仍生效也照样填好，提交后由服务端答 LISTING_ALREADY_LINKED，照第八条写；它的入口已停用时照第九条，不显示表单。
+      六，重新挂上读的那一条不存在或读失败时不显示表单。原因必填，去空白后 1 到 500 个字符，不含控制字符（用 CORE-TASK-135 在 api/catalog.ts 写好的检查，不另写）。旁边的说明照视觉稿。
       七，成功后在列表上面写挂上了哪一条，给去分配额的链接（SKU 的配额页）；带重放标记的另写这次提交之前已成功。
       八，两个专有 409 写在表单上面：LISTING_ALREADY_LINKED 取 details 的 listing_id 与 sku_id，写现在挂在哪个 SKU，要换 SKU 用改挂；去改挂的链接由 CORE-TASK-174 接上，本任务只写文字。LISTING_SKU_TAKEN 取 details 的 listing_id 读那一条，写出它的两个 ID，链到按这个入口与 SKU 过滤、只看生效的列表；标题里的动作做成参数，174 改挂时也用。编码或那一条读不到时写 ID，不因此再报错。
       九，入口已停用（422 的 details 带 kind 与 status，或打开重新挂上时就看出来）写入口已停用，不能挂上或改挂。
       十，SKU 不能用都写在 SKU 字段下：查到时就看出停用或已合并（合并到的按 ids 换成编码）；SkuPicker 不给所属商品的状态，提交得到 SKU_INACTIVE 时重读这个 SKU，按 status 与 product_status 写是哪一个停用，读不到用 errorText.ts 的那句；SKU_NOT_FOUND 与 SKU_MERGED 同样标在字段下。其余的码用 errorText.ts。
-      十一，结果未知时锁定表单，可用同一提交重试，也可放弃；旁边写放弃后会回到列表、先核对再决定要不要重做。放弃后回到列表，按这个入口与 SKU 过滤并重读，填的内容不留。
+      十一，结果未知时锁定表单，可用同一提交重试，也可放弃；旁边写放弃后会回到列表、先核对再决定要不要重做。放弃后回到列表，只按这个入口与 SKU 过滤、不带状态筛选并重读（带着已解除的筛选会看不到其实已生效的那一条），填的内容不留。
       十二，接上 CORE-TASK-135、173 留下的链接（设计第 5.3 节，视觉稿 docs/design/admin-catalog/ 的 EditStates）：SKU 页与商品页停用遇 SKU_HAS_ACTIVE_LISTINGS 时去平台商品页，按那个 SKU 过滤、只看生效的（商品页取 details 的 sku_id）。
       src/App.tsx 的路由表与 src/components/Layout.tsx 的导航各加一行；styles.css 补样式，组件里不写 style 属性。
       明确不做：从平台读规格列表与到它的入口（CORE-TASK-165）；改挂与解除（CORE-TASK-174）；平台商品的变更记录；在这页改配额。
@@ -5533,6 +5533,7 @@ tasks:
       - frontend/src/pages/listings/ListingFormPage.tsx
       - frontend/src/pages/catalog/ProductPage.tsx
       - frontend/src/pages/catalog/SkuPage.tsx
+      - frontend/src/components/form.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
       - frontend/src/styles.css
@@ -5555,7 +5556,7 @@ tasks:
       六，VERSION_CONFLICT 自动重读这一条，填的内容保留。读到还生效的：SKU 变了就写现在挂的与原来的，没变不写；按钮改写核对过了，改挂（或解除），用新的提交键与新的版本再交。改挂时读到的 SKU 正好是要改到的那个：换掉表单，写别人刚把它改挂到这个 SKU、不用再改挂，给返回。重读失败时不许提交，给重试。标题由页面自己写，不用 errorText.ts 里讲配额的那句，也不改它。
       七，重读到已解除，或得到 STATE_CONFLICT：换掉表单，写刚被别人解除，改挂时给重新挂上的链接，解除时写不用再解除。打开时就已是解除的，写这条已经解除，改挂时同样给重新挂上的链接。
       八，改挂时入口已停用（422 的 details 带 kind 与 status，或打开时就看出来）与 SKU 不能用的写法同 CORE-TASK-137，用它的函数。其余的码用 errorText.ts。
-      九，结果未知同 CORE-TASK-137：可用同一提交重试，也可放弃；放弃后回到原来筛选的列表并重读，填的内容不留。
+      九，结果未知同 CORE-TASK-137：可用同一提交重试，也可放弃；放弃后回到列表，只按这一条的入口过滤、不带状态与 SKU 筛选并重读（改挂或解除其实已生效时，带着原来的筛选会看不到它），填的内容不留。
       styles.css 补样式，组件里不写 style 属性。
       明确不做：在这页改配额；平台商品的变更记录；一次改挂几条。
       上线后人工点检（不挡合并）：把 CORE-TASK-137 点检时挂上的那一条解除。
