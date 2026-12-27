@@ -3,6 +3,8 @@
 在真 MySQL 上跑（conftest 的 migrated_engine）；时间都由参数传入，都是整秒。
 每个测试建自己的租户；来源取随机的 10.x.y.z（或随机的 IPv6 /64），用户名带随机后缀，
 所以各测试的登录尝试互不计数。锁定之前的失败直接插入登录尝试（不做 10 次 scrypt）。
+验证码（4.7）在服务这一层只是结论：captcha 直接传 passed、missing、wrong、expired；
+登录默认传 missing（没带），同一来源与用户名失败满 3 条之后要登录的传 passed。
 数据都在 db 夹具之外提交，测试结束时在 finally 里按外键先后删掉（登录尝试、会话、账号、
 主体、租户）：admin 主体挡 0012 的降级，删掉之后会话结束时 migrated_engine 才能照常降到 base。
 """
@@ -55,6 +57,15 @@ CREATED_AT = datetime(2026, 11, 24, 7, 0)
 NOW = datetime(2026, 11, 24, 10, 15)
 LOCKED = LoginResult("locked")
 INVALID = LoginResult("invalid_credentials")
+# 凭据无效，且连同这一次失败满 3 条：下一次要验证码。
+INVALID_NEXT_CAPTCHA = LoginResult("invalid_credentials", captcha_required=True)
+# captcha 的结论 → 失败满 3 条时没答对的结果（4.3 第 2′ 步）。
+CAPTCHA_RESULTS = {
+    "missing": LoginResult("captcha_required"),
+    "wrong": LoginResult("captcha_invalid"),
+    "expired": LoginResult("captcha_expired"),
+}
+CAPTCHA_OUTCOMES = {result.outcome for result in CAPTCHA_RESULTS.values()}
 FAILURES = ("bad_password", "unknown_user", "disabled")
 ACCOUNTS_TABLE = re.compile(r"\badmin_accounts\b")
 
@@ -176,6 +187,11 @@ def l1_times() -> list[datetime]:
     return [at(10, minute) for minute in range(10)]
 
 
+def first_minutes(count: int) -> list[datetime]:
+    """10:00:00 起每分钟一次，共 count 次（都在 NOW 的窗口里）。"""
+    return [at(10, minute) for minute in range(count)]
+
+
 def new_token() -> str:
     return f"test-token-{uuid4().hex}"
 
@@ -258,22 +274,35 @@ def record_sql(conn: Connection) -> list[str]:
 
 
 def login_with_sql(
-    engine: Engine, source: str, username: str, password: str = PASSWORD, now: datetime = NOW
+    engine: Engine,
+    source: str,
+    username: str,
+    password: str = PASSWORD,
+    now: datetime = NOW,
+    captcha: str = "missing",
 ) -> tuple[LoginResult, list[str]]:
-    """登录一次；断言恰好多一条登录尝试、事务已提交。"""
+    """登录一次；断言事务已提交，且恰好多一条登录尝试（要验证码而没答对的一条不多）。"""
     before = attempt_count(engine)
     with engine.connect() as conn:
         statements = record_sql(conn)
-        result = authenticate(conn, source=source, username=username, password=password, now=now)
+        result = authenticate(
+            conn, source=source, username=username, password=password, captcha=captcha, now=now
+        )
         assert not conn.in_transaction()
-    assert attempt_count(engine) == before + 1
+    written = 0 if result.outcome in CAPTCHA_OUTCOMES else 1
+    assert attempt_count(engine) == before + written
     return result, statements
 
 
 def login(
-    engine: Engine, source: str, username: str, password: str = PASSWORD, now: datetime = NOW
+    engine: Engine,
+    source: str,
+    username: str,
+    password: str = PASSWORD,
+    now: datetime = NOW,
+    captcha: str = "missing",
 ) -> LoginResult:
-    return login_with_sql(engine, source, username, password, now)[0]
+    return login_with_sql(engine, source, username, password, now, captcha)[0]
 
 
 def queries_accounts(statements: list[str]) -> bool:
@@ -399,7 +428,7 @@ def test_locked_does_not_query_accounts_or_check_the_password(engine, world, mon
     source = world.source()
     seed(engine, source, account.username, l1_times(), account=account)
     calls = spy_verify(monkeypatch)
-    result, statements = login_with_sql(engine, source, account.username)
+    result, statements = login_with_sql(engine, source, account.username, captcha="passed")
     assert result == LOCKED
     assert calls == []
     assert not queries_accounts(statements)
@@ -414,7 +443,7 @@ def test_l1_ten_failures_lock_the_source_and_username(engine, world):
     source = world.source()
     seed(engine, source, account.username, l1_times(), account=account)
 
-    assert login(engine, source, account.username, now=at(10, 15)) == LOCKED
+    assert login(engine, source, account.username, now=at(10, 15), captcha="passed") == LOCKED
     assert sessions_of(engine, account) == []
     assert failures_of(engine, source, account.username) == 10
     assert last_attempt(engine)["outcome"] == "locked"
@@ -426,8 +455,8 @@ def test_l2_the_oldest_failure_slides_out_and_the_login_succeeds(engine, world):
     source = world.source()
     seed(engine, source, account.username, l1_times(), account=account)
 
-    # 10:00:00 那条不满足 > 10:00:00，只剩 9 条。
-    result = login(engine, source, account.username, now=at(11, 0))
+    # 10:00:00 那条不满足 > 10:00:00，只剩 9 条；仍满 3 条，带答对的验证码。
+    result = login(engine, source, account.username, now=at(11, 0), captcha="passed")
     assert result.outcome == "success"
     assert len(sessions_of(engine, account)) == 1
     assert last_attempt(engine)["outcome"] == "success"
@@ -445,11 +474,11 @@ def test_l4_an_unknown_username_locks_alike(engine, world):
     source = world.source()
     ghost = new_username()
     seed(engine, source, ghost, l1_times(), outcome="unknown_user")
-    ghost_result = login(engine, source, ghost)
+    ghost_result = login(engine, source, ghost, captcha="passed")
 
     other_source = world.source()
     seed(engine, other_source, account.username, l1_times(), account=account)
-    known_result = login(engine, other_source, account.username)
+    known_result = login(engine, other_source, account.username, captcha="passed")
 
     # 与用户名存在时的表现一致，不泄露用户名是否存在。
     assert ghost_result == known_result == LOCKED
@@ -463,9 +492,11 @@ def test_l5_success_does_not_reset_the_failures(engine, world):
     seed(engine, source, account.username, nine, account=account)
     seed(engine, source, account.username, [at(10, 9)], outcome="success", account=account)
 
-    assert login(engine, source, account.username, WRONG_PASSWORD) == INVALID
+    # 已满 3 条：带答对的验证码；这一次的结果照旧是凭据无效（下一次仍要验证码）。
+    result = login(engine, source, account.username, WRONG_PASSWORD, captcha="passed")
+    assert result == INVALID_NEXT_CAPTCHA
     assert failures_of(engine, source, account.username) == 10
-    assert login(engine, source, account.username) == LOCKED
+    assert login(engine, source, account.username, captcha="passed") == LOCKED
 
 
 def test_l6_case_variants_share_the_key_and_non_ascii_never_matches(engine, world):
@@ -474,7 +505,7 @@ def test_l6_case_variants_share_the_key_and_non_ascii_never_matches(engine, worl
     seed(engine, source, account.username, l1_times(), account=account)
 
     upper = account.username.upper()
-    assert login(engine, source, upper) == LOCKED
+    assert login(engine, source, upper, captcha="passed") == LOCKED
     assert last_attempt(engine)["throttle_key"] == keys_of(source, account.username)[0]
 
     accented = "ké" + account.username[2:]
@@ -515,8 +546,156 @@ def test_l8_ipv6_sources_are_counted_by_64_network(engine, world):
     assert normalize_source(failing) != normalize_source(other_network)
     seed(engine, failing, account.username, l1_times(), account=account)
 
-    assert login(engine, same_network, account.username) == LOCKED
+    assert login(engine, same_network, account.username, captcha="passed") == LOCKED
     assert login(engine, other_network, account.username).outcome == "success"
+
+
+# --- 验证码的例子（4.7，服务这一层） ---
+
+
+def test_k1_the_third_failure_says_the_next_login_needs_a_captcha(engine, world):
+    account = world.account()
+    source = world.source()
+    seed(engine, source, account.username, first_minutes(2), account=account)
+
+    assert login(engine, source, account.username, WRONG_PASSWORD) == INVALID_NEXT_CAPTCHA
+    assert failures_of(engine, source, account.username) == 3
+    assert_attempt(engine, source, account.username, "bad_password", account)
+
+
+@pytest.mark.parametrize("captcha", sorted(CAPTCHA_RESULTS))
+def test_k2_without_a_passed_captcha_nothing_is_checked_or_recorded(
+    engine, world, monkeypatch, captcha
+):
+    account = world.account()
+    source = world.source()
+    seed(engine, source, account.username, first_minutes(3), account=account)
+    before = attempt_count(engine)
+    calls = spy_verify(monkeypatch)
+
+    result, statements = login_with_sql(engine, source, account.username, captcha=captcha)
+    # missing、wrong、expired 依次是 captcha_required、captcha_invalid、captcha_expired。
+    assert result == CAPTCHA_RESULTS[captcha]
+    assert result.captcha_required is False
+    assert calls == []
+    assert not queries_accounts(statements)
+    assert attempt_count(engine) == before
+    assert failures_of(engine, source, account.username) == 3
+    assert sessions_of(engine, account) == []
+
+
+def test_k3_a_passed_captcha_logs_in(engine, world):
+    account = world.account()
+    source = world.source()
+    seed(engine, source, account.username, first_minutes(3), account=account)
+
+    result = login(engine, source, account.username, captcha="passed")
+    assert result.outcome == "success"
+    assert result.captcha_required is False
+    assert len(sessions_of(engine, account)) == 1
+    assert_attempt(engine, source, account.username, "success", account)
+
+
+def test_k6_an_unknown_username_needs_a_captcha_alike(engine, world, monkeypatch):
+    account = world.account()
+    known_source, ghost_source = world.source(), world.source()
+    ghost = new_username()
+    seed(engine, known_source, account.username, first_minutes(3), account=account)
+    seed(engine, ghost_source, ghost, first_minutes(3), outcome="unknown_user")
+    calls = spy_verify(monkeypatch)
+
+    ghost_result, statements = login_with_sql(engine, ghost_source, ghost)
+    known_result = login(engine, known_source, account.username)
+    # 与 K2 相同，不泄露用户名是否存在。
+    assert ghost_result == known_result == CAPTCHA_RESULTS["missing"]
+    assert calls == []
+    assert not queries_accounts(statements)
+    assert failures_of(engine, ghost_source, ghost) == 3
+
+
+def test_k7_another_source_needs_no_captcha(engine, world):
+    account = world.account()
+    source_a, source_b = world.source(), world.source()
+    seed(engine, source_a, account.username, first_minutes(3), account=account)
+    assert login(engine, source_b, account.username).outcome == "success"
+
+
+@pytest.mark.parametrize("captcha", ["passed", "missing", "wrong", "expired"])
+def test_k8_the_lock_is_checked_before_the_captcha(engine, world, monkeypatch, captcha):
+    account = world.account()
+    source = world.source()
+    seed(engine, source, account.username, l1_times(), account=account)
+    calls = spy_verify(monkeypatch)
+
+    assert login(engine, source, account.username, captcha=captcha) == LOCKED
+    assert calls == []
+    assert_attempt(engine, source, account.username, "locked")
+    assert failures_of(engine, source, account.username) == 10
+
+
+@pytest.mark.parametrize("captcha", ["missing", "wrong", "expired"])
+def test_k9_below_three_failures_the_captcha_is_not_looked_at(engine, world, captcha):
+    account = world.account()
+    source = world.source()
+    seed(engine, source, account.username, first_minutes(2), account=account)
+
+    result = login(engine, source, account.username, captcha=captcha)
+    assert result.outcome == "success"
+    assert result.captcha_required is False
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+def test_captcha_required_is_true_from_the_third_failure(engine, world, failure):
+    if failure == "unknown_user":
+        username, password = new_username(), PASSWORD
+    else:
+        account = world.account()
+        username = account.username
+        password = WRONG_PASSWORD if failure == "bad_password" else PASSWORD
+        if failure == "disabled":
+            with engine.connect() as conn:
+                assert disable_account(conn, username=username, now=CREATED_AT)
+    source = world.source()
+
+    flags = []
+    for number in range(1, 6):
+        # 前 3 次之前都不满 3 条；第 4 次起带答对的验证码。
+        captcha = "passed" if number >= 4 else "missing"
+        result = login(engine, source, username, password, captcha=captcha)
+        assert result.outcome == "invalid_credentials"
+        assert last_attempt(engine)["outcome"] == failure
+        flags.append(result.captcha_required)
+    assert flags == [False, False, True, True, True]
+
+
+def test_captcha_required_is_false_for_locked_and_success(engine, world):
+    account = world.account()
+    locked_source, other_source = world.source(), world.source()
+    seed(engine, locked_source, account.username, l1_times(), account=account)
+    locked = login(engine, locked_source, account.username, captcha="passed")
+    assert (locked.outcome, locked.captcha_required) == ("locked", False)
+
+    seed(engine, other_source, account.username, first_minutes(5), account=account)
+    success = login(engine, other_source, account.username, captcha="passed")
+    assert (success.outcome, success.captcha_required) == ("success", False)
+
+
+@pytest.mark.parametrize("captcha", ["", "PASSED", "ok", " passed", None, 1, True])
+def test_an_unknown_captcha_verdict_is_a_value_error(engine, world, captcha):
+    account = world.account()
+    source = world.source()
+    before = attempt_count(engine)
+    with engine.connect() as conn, pytest.raises(ValueError):
+        authenticate(
+            conn,
+            source=source,
+            username=account.username,
+            password=PASSWORD,
+            captcha=captcha,
+            now=NOW,
+        )
+    assert attempt_count(engine) == before
+    assert sessions_of(engine, account) == []
 
 
 # --- 会话的例子 S1–S4 ---
@@ -916,7 +1095,12 @@ def test_functions_that_take_now_reject_aware_or_fractional_times(engine, world,
     attempts = attempt_count(engine)
     calls = [
         lambda conn: authenticate(
-            conn, source=source, username=account.username, password=PASSWORD, now=bad_now
+            conn,
+            source=source,
+            username=account.username,
+            password=PASSWORD,
+            captcha="passed",
+            now=bad_now,
         ),
         lambda conn: resolve_session(conn, token=result.token, now=bad_now),
         lambda conn: revoke_session(conn, session_id=result.session_id, now=bad_now),
@@ -959,7 +1143,12 @@ def test_a_database_error_rolls_back_and_is_raised(engine, world, monkeypatch):
     with engine.connect() as conn:
         with pytest.raises(IntegrityError) as caught:
             authenticate(
-                conn, source=world.source(), username=account.username, password=PASSWORD, now=NOW
+                conn,
+                source=world.source(),
+                username=account.username,
+                password=PASSWORD,
+                captcha="missing",
+                now=NOW,
             )
         assert not conn.in_transaction()
     assert attempt_count(engine) == attempts

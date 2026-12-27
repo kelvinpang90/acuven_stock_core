@@ -11,11 +11,17 @@ Cache-Control: no-store；处理中数据库出错 503 database_unreachable，�
 
 查库与 scrypt 都不在事件循环线程上跑：依赖与 GET、DELETE 是普通 def
 （FastAPI 放进线程池）；登录接口显式放进线程池，同时最多两个 authenticate。
+
+验证码（4.7、5.5）：存放是模块级的 CAPTCHA_STORE，只在事件循环线程里读写；
+登录在交给 authenticate 之前核对，取验证码的接口在线程池里画图（同时最多一个）。
+编号、答案与图片不进日志与异常消息。
 """
 
+import base64
 import ipaddress
 import json
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -30,7 +36,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.errors import ApiError
 from app.api.requests import invalidate_connection, request_connection
+from app.domain.login_captcha import CaptchaStore, new_code
+from app.domain.login_throttle import normalize_source, source_key
 from app.services.admin_auth import (
+    CAPTCHA_OUTCOMES,
     INVALID_CREDENTIALS,
     LOCKED,
     SESSION_LIFETIME,
@@ -44,8 +53,10 @@ from app.services.admin_auth import (
     revoke_session,
     utc_now,
 )
+from app.services.captcha_image import render
 
 SESSION_PATH = "/api/v1/admin/session"
+CAPTCHA_PATH = SESSION_PATH + "/captcha"
 # 5.2：__Host- 前缀要求 Secure、Path=/、不带 Domain。
 SESSION_COOKIE = "__Host-core_admin_session"
 SESSION_MAX_AGE = int(SESSION_LIFETIME.total_seconds())
@@ -56,12 +67,23 @@ UNKNOWN_SOURCE = "unknown"
 MAX_LOGIN_BODY_BYTES = 4096
 USERNAME_LENGTH = (1, 64)
 PASSWORD_LENGTH = (1, 256)
+CAPTCHA_ID_LENGTH = (1, 64)
+CAPTCHA_ANSWER_LENGTH = (1, 16)
 MAX_LOGINS_IN_PROGRESS = 10
 # 同时最多两个 authenticate 在线程里运行（5.1 第 6 步）；
 # 其余在事件循环里等，不占线程、连接与行锁。
 LOGIN_LIMITER = anyio.CapacityLimiter(2)
 # 进行中的登录（已过第 5 步、还没回答的）；只在事件循环线程里加减，不需要锁。
 logins_in_progress = 0
+
+MAX_CAPTCHAS_IN_PROGRESS = 10
+# 同时最多一张验证码图片在线程里画（5.5 第 2 步）。
+CAPTCHA_LIMITER = anyio.CapacityLimiter(1)
+# 正在生成的验证码（与登录的计数分开）；只在事件循环线程里加减，不需要锁。
+captchas_in_progress = 0
+# 进程内存里的验证码；时间用 time.monotonic()。
+CAPTCHA_STORE = CaptchaStore()
+PNG_DATA_PREFIX = "data:image/png;base64,"
 
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -71,6 +93,7 @@ UNSUPPORTED_MEDIA_TYPE = "unsupported_media_type"
 INVALID_REQUEST = "invalid_request"
 LOGIN_BUSY = "login_busy"
 LOGIN_LOCKED = "login_locked"
+INVALID_CREDENTIALS_CAPTCHA_REQUIRED = "invalid_credentials_captcha_required"
 NOT_AUTHENTICATED = "not_authenticated"
 CSRF_FAILED = "csrf_failed"
 DATABASE_UNREACHABLE = "database_unreachable"
@@ -240,8 +263,22 @@ def _within(value: object, bounds: tuple[int, int]) -> bool:
     return isinstance(value, str) and bounds[0] <= len(value) <= bounds[1]
 
 
-def _parse_credentials(body: bytes) -> tuple[str, str] | None:
-    """第 5 步：不合格返回 None；多出来的字段忽略。"""
+@dataclass(frozen=True)
+class _LoginRequest:
+    """合格的登录请求体；没带验证码时 captcha_id 与 captcha_answer 都为 None。"""
+
+    username: str
+    password: str
+    captcha_id: str | None
+    captcha_answer: str | None
+
+
+def _parse_login(body: bytes) -> _LoginRequest | None:
+    """第 5 步：不合格返回 None；多出来的字段忽略。
+
+    captcha_id 与 captcha_answer 两个都没有就是没带验证码；只有一个、不是字符串或长度不对
+    都不合格。
+    """
     try:
         parsed = json.loads(body.decode("utf-8"))
     except (ValueError, RecursionError):
@@ -251,13 +288,27 @@ def _parse_credentials(body: bytes) -> tuple[str, str] | None:
     username, password = parsed.get("username"), parsed.get("password")
     if not _within(username, USERNAME_LENGTH) or not _within(password, PASSWORD_LENGTH):
         return None
-    return username, password
+    if "captcha_id" not in parsed and "captcha_answer" not in parsed:
+        return _LoginRequest(username, password, None, None)
+    captcha_id, captcha_answer = parsed.get("captcha_id"), parsed.get("captcha_answer")
+    if not _within(captcha_id, CAPTCHA_ID_LENGTH):
+        return None
+    if not _within(captcha_answer, CAPTCHA_ANSWER_LENGTH):
+        return None
+    return _LoginRequest(username, password, captcha_id, captcha_answer)
 
 
-def _authenticate(engine: Engine, source: str, username: str, password: str) -> LoginResult:
+def _authenticate(
+    engine: Engine, source: str, username: str, password: str, captcha: str
+) -> LoginResult:
     with engine.connect() as connection:
         return authenticate(
-            connection, source=source, username=username, password=password, now=utc_now()
+            connection,
+            source=source,
+            username=username,
+            password=password,
+            captcha=captcha,
+            now=utc_now(),
         )
 
 
@@ -270,13 +321,16 @@ def _revoke_previous(engine: Engine, token: str, new_session_id: int | None) -> 
             revoke_session(connection, session_id=previous.session_id, now=utc_now())
 
 
-async def _login(request: Request, username: str, password: str) -> Response:
+async def _login(request: Request, submitted: _LoginRequest) -> Response:
     engine: Engine = request.app.state.engine
     source = login_source(request)
+    # 在事件循环里核对：不论对错这张都用掉了（4.7）。
+    captcha = CAPTCHA_STORE.take(submitted.captcha_id, submitted.captcha_answer, time.monotonic())
+    login_call = partial(
+        _authenticate, engine, source, submitted.username, submitted.password, captcha
+    )
     try:
-        result = await anyio.to_thread.run_sync(
-            partial(_authenticate, engine, source, username, password), limiter=LOGIN_LIMITER
-        )
+        result = await anyio.to_thread.run_sync(login_call, limiter=LOGIN_LIMITER)
     except SQLAlchemyError:
         _log.warning(
             "database error during admin login (request_id=%s)",
@@ -286,6 +340,11 @@ async def _login(request: Request, username: str, password: str) -> Response:
         return _detail(503, DATABASE_UNREACHABLE)
     if result.outcome == LOCKED:
         return _detail(429, LOGIN_LOCKED)
+    if result.outcome in CAPTCHA_OUTCOMES.values():
+        # detail 就是 outcome：captcha_required、captcha_invalid、captcha_expired。
+        return _detail(403, result.outcome)
+    if result.outcome == INVALID_CREDENTIALS and result.captcha_required:
+        return _detail(401, INVALID_CREDENTIALS_CAPTCHA_REQUIRED)
     if result.outcome != SUCCESS:
         return _detail(401, INVALID_CREDENTIALS)
 
@@ -308,28 +367,62 @@ async def _login(request: Request, username: str, password: str) -> Response:
     return response
 
 
-@router.post(SESSION_PATH)
-async def login(request: Request) -> Response:
-    """按 5.1 第 2–7 步判定；前四步的拒绝都不写登录尝试。"""
-    global logins_in_progress
+def _reject_cross_site_or_media_type(request: Request) -> Response | None:
+    """5.1 第 2、3 步：跨站 403，媒体类型不是 application/json 415；都过了为 None。"""
     if request.headers.get("sec-fetch-site", "").strip().lower() == "cross-site":
         return _detail(403, CROSS_SITE_REQUEST)
     if _media_type(request.headers.get("content-type")) != "application/json":
         return _detail(415, UNSUPPORTED_MEDIA_TYPE)
+    return None
+
+
+@router.post(SESSION_PATH)
+async def login(request: Request) -> Response:
+    """按 5.1 第 2–7 步判定；前四步的拒绝都不写登录尝试。"""
+    global logins_in_progress
+    rejected = _reject_cross_site_or_media_type(request)
+    if rejected is not None:
+        return rejected
     body = await _read_login_body(request)
     # 不用框架默认的 422：它会把提交的值（含密码）放进响应。
     if body is None:
         return _detail(422, INVALID_REQUEST)
-    credentials = _parse_credentials(body)
-    if credentials is None:
+    submitted = _parse_login(body)
+    if submitted is None:
         return _detail(422, INVALID_REQUEST)
+    # 回答 login_busy 时还没核对验证码，带来的那张没有用掉。
     if logins_in_progress >= MAX_LOGINS_IN_PROGRESS:
         return _detail(503, LOGIN_BUSY)
     logins_in_progress += 1
     try:
-        return await _login(request, *credentials)
+        return await _login(request, submitted)
     finally:
         logins_in_progress -= 1
+
+
+# --- 取验证码（5.5） ---
+
+
+@router.post(CAPTCHA_PATH)
+async def new_captcha(request: Request) -> Response:
+    """出一张验证码：不解析请求体、不查数据库，也不说这个来源现在要不要验证码。"""
+    global captchas_in_progress
+    rejected = _reject_cross_site_or_media_type(request)
+    if rejected is not None:
+        return rejected
+    if captchas_in_progress >= MAX_CAPTCHAS_IN_PROGRESS:
+        return _detail(503, LOGIN_BUSY)
+    captchas_in_progress += 1
+    try:
+        code = new_code()
+        png = await anyio.to_thread.run_sync(render, code, limiter=CAPTCHA_LIMITER)
+        # 画完回到事件循环里再放进存放。
+        key = source_key(normalize_source(login_source(request)))
+        captcha_id = CAPTCHA_STORE.add(key, code, time.monotonic())
+    finally:
+        captchas_in_progress -= 1
+    image = PNG_DATA_PREFIX + base64.b64encode(png).decode("ascii")
+    return JSONResponse({"captcha_id": captcha_id, "image": image}, 200, NO_STORE)
 
 
 # --- 当前会话与退出 ---

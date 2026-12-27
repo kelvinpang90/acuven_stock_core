@@ -22,8 +22,10 @@ from sqlalchemy import ColumnElement, Connection, Row, func, insert, select, tex
 from sqlalchemy.exc import IntegrityError
 
 from app.domain.ids import new_id
+from app.domain.login_captcha import EXPIRED, MISSING, PASSED, WRONG
 from app.domain.login_throttle import (
     FAILURE_OUTCOMES,
+    captcha_required,
     lock_reason,
     normalize_source,
     require_whole_second,
@@ -53,6 +55,17 @@ CSRF_MESSAGE = b"core-admin-csrf"
 SUCCESS = "success"
 INVALID_CREDENTIALS = "invalid_credentials"
 LOCKED = "locked"
+CAPTCHA_REQUIRED = "captcha_required"
+CAPTCHA_INVALID = "captcha_invalid"
+CAPTCHA_EXPIRED = "captcha_expired"
+
+# authenticate 的 captcha（接口层核对验证码的结论，4.7）→ 没答对时的 outcome。
+CAPTCHA_OUTCOMES = {
+    MISSING: CAPTCHA_REQUIRED,
+    WRONG: CAPTCHA_INVALID,
+    EXPIRED: CAPTCHA_EXPIRED,
+}
+CAPTCHA_VERDICTS = frozenset({PASSED, *CAPTCHA_OUTCOMES})
 
 # admin_login_attempts.outcome
 BAD_PASSWORD = "bad_password"
@@ -94,9 +107,14 @@ class AccountError(Exception):
 
 @dataclass(frozen=True)
 class LoginResult:
-    """outcome 为 success 时其余各项有值，否则都为 None；repr 不含 token。"""
+    """outcome 为 success 时账号与会话各项有值，否则都为 None；repr 不含 token。
+
+    captcha_required 只在 outcome 为 invalid_credentials、且连同这一次在内失败满 3 条时为真：
+    下一次要验证码。
+    """
 
     outcome: str
+    captcha_required: bool = False
     account_id: str | None = None
     username: str | None = None
     session_id: int | None = None
@@ -227,7 +245,12 @@ def _record(
 
 
 def _login(
-    connection: Connection, keys: tuple[str, str], username: str, password: str, now: datetime
+    connection: Connection,
+    keys: tuple[str, str],
+    username: str,
+    password: str,
+    captcha: str,
+    now: datetime,
 ) -> LoginResult:
     source_failures = _count_failures(connection, AdminLoginAttempt.source_key == keys[1], now)
     throttle_failures = _count_failures(connection, AdminLoginAttempt.throttle_key == keys[0], now)
@@ -236,20 +259,26 @@ def _login(
         # 不查账号、不校验密码。
         _record(connection, keys, LOCKED, now)
         return LoginResult(LOCKED)
+    if captcha_required(throttle_failures) and captcha != PASSED:
+        # 第 2′ 步：不查账号、不校验密码、不写登录尝试。失败不满 3 条时不看 captcha。
+        return LoginResult(CAPTCHA_OUTCOMES[captcha])
 
+    # 连同这一次的失败在内满 3 条：下一次要验证码。
+    next_needs_captcha = captcha_required(throttle_failures + 1)
+    invalid = LoginResult(INVALID_CREDENTIALS, captcha_required=next_needs_captcha)
     # 规范用户名不合法就不查库，按用户名不存在处理。
     account = _lock_account(connection, username) if is_valid_username(username) else None
     if account is None:
         verify_password(password, DUMMY_PASSWORD_HASH)
         _record(connection, keys, UNKNOWN_USER, now)
-        return LoginResult(INVALID_CREDENTIALS)
+        return invalid
     if not verify_password(password, account.password_hash):
         _record(connection, keys, BAD_PASSWORD, now, account)
-        return LoginResult(INVALID_CREDENTIALS)
+        return invalid
     # 先校验密码再看停用：与密码错误不可区分，耗时也一致。
     if account.disabled_at is not None:
         _record(connection, keys, DISABLED, now, account)
-        return LoginResult(INVALID_CREDENTIALS)
+        return invalid
 
     token = _new_token()
     expires_at = now + SESSION_LIFETIME
@@ -274,19 +303,29 @@ def _login(
 
 
 def authenticate(
-    connection: Connection, *, source: str, username: str, password: str, now: datetime
+    connection: Connection,
+    *,
+    source: str,
+    username: str,
+    password: str,
+    captcha: str,
+    now: datetime,
 ) -> LoginResult:
     """一次登录：在这个连接上完成并提交一个事务，恰好写一条登录尝试。
 
+    captcha 是接口层核对验证码的结论：passed、missing、wrong、expired 之一，否则 ValueError。
+    失败满 3 条而 captcha 不是 passed 时不写登录尝试（4.3 第 2′ 步），其余每次恰好写一条。
     同步函数（数据库与 scrypt 都会阻塞），接口层放到线程池里调。
     数据库出错（SQLAlchemyError）时回滚并原样抛出。
     """
     require_whole_second(now)
+    if not isinstance(captcha, str) or captcha not in CAPTCHA_VERDICTS:
+        raise ValueError("captcha must be passed, missing, wrong or expired")
     canonical_source = normalize_source(source)
     name = normalize_username(username)
     keys = (throttle_key(canonical_source, name), source_key(canonical_source))
     with _committed(connection):
-        return _login(connection, keys, name, password, now)
+        return _login(connection, keys, name, password, captcha, now)
 
 
 # --- 会话与 CSRF（4.4） ---
