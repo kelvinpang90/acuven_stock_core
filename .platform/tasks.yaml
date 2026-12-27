@@ -5492,13 +5492,13 @@ tasks:
   - id: CORE-TASK-137
     title: 后台平台商品页：按入口、SKU 与状态列出，挂上与重新挂上
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节平台商品一行、第 4、5 节，契约 2.9。调 CORE-TASK-102 的 GET listings 与单个读、POST listings；改挂与解除拆成 CORE-TASK-174（画完视觉稿后合计估计超过一个任务 1500 行的上限）。入口取 GET pools（用 api/stock.ts 里已有的读法与平台名），SKU 编码取 CORE-TASK-101 的 GET skus 按 ids 读。
+      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节平台商品一行、第 4、5 节，契约 2.9。调 CORE-TASK-102 的 GET listings 与单个读、POST listings；改挂与解除拆成 CORE-TASK-174（画完视觉稿后合计估计超过一个任务 1500 行的上限）。入口取 GET pools（用 api/stock.ts 里已有的读法与平台名；它没留下入口的 kind、status 时在那里补上，不另写一份），SKU 编码取 CORE-TASK-101 的 GET skus 按 ids 读。
       外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-listings/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 Listings、ListingsPhone、ListingsStates（改挂与解除的按钮、成功提示除外）、ListingLink、ListingLinkPhone，与 ListingFormStates 里挂上的几块。
       一，列表 pages/listings/ListingsPage.tsx（/admin/listings）：平台、平台商品 ID、规格 ID（减号显示为无规格）、SKU 编码（链到 SKU 页）、状态（active 写生效，inactive 写已解除）、更新时间。用 Pager 翻页。可按平台（列全部 platform 入口，含停用的）、状态与 SKU 筛，换了回第一页；SKU 编码用 GET skus?sku_code= 换成 sku_id 再筛，没有这个编码的写在字段下、列表不变。筛选放查询串的 channel_id、sku_id、status，格式不对的当作没有，不发会被 422 的请求；带着 sku_id 打开时按 ids 换回编码填进输入框，读不到就填 ID。读取中与读失败都不留旧内容，迟到的回答丢掉。手机上每条一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
       二，列表接口只给 sku_id：每页去重后读一次 GET skus?ids=（一页 50 条，不超过 100 个的上限）；编码读失败时列表照样显示，先写 SKU ID，上面给提示与只重读编码的重试。
       三，每条的按钮：已解除的有重新挂上；入口已停用的标出来，不给重新挂上（停用的入口不能挂上与改挂）。生效的改挂与解除由 CORE-TASK-174 加，本任务操作一列对它们留空。
       四，挂上的表单在 pages/listings/ListingFormPage.tsx，与列表同一个路径，查询串加 form=link 与可有可无的 listing_id，筛选的几项留着；打开时换掉列表，返回、取消与成功后去掉这两项、回到原来筛选的列表并重读。查询串只放 ID 与枚举值；平台商品 ID 与规格 ID 不进查询串。form 的取值认不得的当作没有。
-      五，挂上：平台（只列启用的 platform 入口）、平台商品 ID、规格 ID（没有规格填减号）、SKU（SkuPicker）、原因。两个 ID 去掉首尾空白后按 1 到 64 个字母、数字、点、下划线、冒号、减号检查，区分大小写；检查的函数自己不去空白并导出，CORE-TASK-165 要用。重新挂上就是这张表单，带 listing_id 时先读那一条，把平台、两个 ID 与 SKU 填好，都可以改；它的入口已停用时照第九条，不显示表单。
+      五，挂上：平台（只列启用的 platform 入口）、平台商品 ID、规格 ID（没有规格填减号）、SKU（SkuPicker）、原因。两个 ID 去掉首尾空白后按 1 到 64 个字母、数字、点、下划线、冒号、减号检查，区分大小写；检查的函数自己不去空白并导出，CORE-TASK-165 要用。重新挂上就是这张表单，带 listing_id 时先读那一条，把平台、两个 ID 与 SKU 填好，都可以改；读到的那一条仍生效也照样填好，提交后由服务端答 LISTING_ALREADY_LINKED，照第八条写；它的入口已停用时照第九条，不显示表单。
       六，重新挂上读的那一条不存在或读失败时不显示表单。原因必填，去空白后 1 到 500 个字符。旁边的说明照视觉稿。
       七，成功后在列表上面写挂上了哪一条，给去分配额的链接（SKU 的配额页）；带重放标记的另写这次提交之前已成功。
       八，两个专有 409 写在表单上面：LISTING_ALREADY_LINKED 取 details 的 listing_id 与 sku_id，写现在挂在哪个 SKU，要换 SKU 用改挂；去改挂的链接由 CORE-TASK-174 接上，本任务只写文字。LISTING_SKU_TAKEN 取 details 的 listing_id 读那一条，写出它的两个 ID，链到按这个入口与 SKU 过滤、只看生效的列表；标题里的动作做成参数，174 改挂时也用。编码或那一条读不到时写 ID，不因此再报错。
@@ -5527,6 +5527,8 @@ tasks:
     allowed_change_paths:
       - frontend/src/api/listings.ts
       - frontend/src/api/listings.test.ts
+      - frontend/src/api/stock.ts
+      - frontend/src/api/stock.test.ts
       - frontend/src/pages/listings/ListingsPage.tsx
       - frontend/src/pages/listings/ListingFormPage.tsx
       - frontend/src/pages/catalog/ProductPage.tsx
