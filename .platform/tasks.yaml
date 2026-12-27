@@ -6362,7 +6362,7 @@ tasks:
       四，src/styles.css 补这些组件的样式；视觉稿里的内联样式只为出图，样式统一写在 styles.css，组件里不写 style 属性。
       页面文字中英各一份，用 CORE-TASK-170 的 lib/lang.tsx 写在用它的文件里，用词照第 4.7 节的表。本任务不改 App.tsx，组件由 CORE-TASK-133 起的页面使用。
       明确不做：Layout、ReloginDialog、登录页与路由（CORE-TASK-133）；任何页面。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-131
       - CORE-TASK-132
