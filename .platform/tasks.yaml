@@ -5299,7 +5299,7 @@ tasks:
     title: 后台前端公共库二：分页、时间换算、CSV 解析、角色表与路由
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 4.6 节（分页与 CSV）、第 4.4 节（时间与时区）、第 2.3 节（角色表）与第 1.1、2.1 节（自写路由、路径表）。工作包 P3i。 新建 frontend/src/lib/ 下五个模块与各自的 vitest 测试：paging.ts（next_cursor 原样作 after；停止条件为 next_cursor 为 null、等于这次发出的 after 或这一页没有项；上一页靠内存里的游标栈；每页 50）；time.ts（UTC 的 RFC 3339 转成马来西亚时间显示，格式 年-月-日 时:分:秒，用 Intl 指定 Asia/Kuala_Lumpur，不跟随浏览器时区；datetime-local 的值按 UTC+8 转成带 +08:00 的 RFC 3339）；csv.ts（RFC 4180：逗号、双引号转义、CRLF 与 LF、去 BOM、跳过空行，第一行是列名，超过 100 行返回错误，整数列转换失败报出行号）；roles.ts（命令到接受角色的表，抄契约 10 第 3 条，V1 不用于隐藏按钮）；router.ts（history.pushState 与 popstate，路径模式到页面的匹配，/admin/ 为前缀；登录后的 next 参数只接受以 /admin/ 开头且不以两个斜杠开头的路径）。 只写库与测试，不改页面。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-130
     acceptance_criteria:
