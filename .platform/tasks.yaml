@@ -6040,7 +6040,7 @@ tasks:
       四，新加的回答都带 Cache-Control no-store；编号、答案与图片不进日志与异常消息。没有迁移，不加配置项。
       五，已有测试照改：test_admin_auth_service.py 调 authenticate 的地方加 captcha；两个测试文件里同一来源与用户名失败满 3 次的用例，改预期的 detail 或带上答对的验证码（设计 L1 到 L8、A3 的写法），锁定的结果不变。
       明确不做：页面（CORE-TASK-133）；规则与图片本身（CORE-TASK-168）。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-168
       - CORE-TASK-167
