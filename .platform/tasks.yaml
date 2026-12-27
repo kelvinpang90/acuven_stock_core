@@ -5362,29 +5362,37 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CORE-TASK-134
-    title: 后台库存总览页与单个 SKU 的配额页：四个量、配额、未分配、读取时间与改配额
+    title: 后台库存总览页：四个量、安全库存、各平台配额与已售未扣、未分配与读取时间
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节库存总览与 SKU 详情两行、第 5.3 节的配额冲突，契约 3.1（改配额、两种冲突自动重读、读取时间）。调 CORE-TASK-100 的 GET pools、stock-overview、allocation-changes 与 POST allocations，CORE-TASK-149 加的 as_of 与 sku_ids，CORE-TASK-102 的 GET listings。 新页面 pages/stock/StockOverviewPage.tsx（/admin/stock，也是 /admin/ 的落点）与 pages/stock/SkuAllocationPage.tsx（/admin/stock/{sku_id}）。总览每行显示 sku_code、状态、四个量与 available、S、各平台入口的 Q 与 pending、F（为负标超额）、待核对标记与待生效标记（契约 0.24 3.2：人工模式的入口上 manual_confirmed_quota 与 quota 不等、或它为空而 quota 大于 0，判断写成纯函数）；顶部显示读取时间 as_of。 配额页：S 与各入口 Q 的表单、reason 必填、只提交改了的入口、expected_version 取 allocation_version、expected_quota 取页面上的值；表单旁按新值算 F 撇的预览（纯函数）；VERSION_CONFLICT 与 QUOTA_CHANGED 用 sku_ids 只重读这一个 SKU、并排标出新旧值、管理员确认后换新键再交；其余 409 按设计第 5.3 节给下一步链接；下方列配额变更记录与这个 SKU 的平台商品。 上线后人工点检（不挡合并）：总览能翻页、某个 SKU 改一次配额成功并出现在变更记录里。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节库存总览一行，契约 3.1（各量的含义、读取时间）与 0.24 3.2（待生效的判法）。调 CORE-TASK-100 的 GET pools、stock-overview 与 CORE-TASK-149 加的 as_of。单个 SKU 的配额页拆成 CORE-TASK-172（画完视觉稿后两页合计估计超过一个任务 1500 行的上限）。
+      外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-stock/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 StockOverview、StockOverviewPhone、StockOverviewStates。
+      一，src/api/stock.ts 与测试：总览响应解析成行，入口按 channel_id 升序，没有配额行的入口配额与已售未扣为 0；未分配直接用响应的 unallocated，为负标超额；待核对看 review_hold，解析时保留 review_since（CORE-TASK-147 解除待核对要用）；待生效是纯函数：入口是人工模式（GET pools 里同一 channel_id 的 connection_mode）且 manual_confirmed_quota 与 quota 不等，或它为空而 quota 大于 0；平台名 shopee 显示 Shopee、tiktok 类的取值显示 TikTok Shop（取值以 app/domain 里的代码为准），认不得的显示原文。
+      二，新页面 pages/stock/StockOverviewPage.tsx（/admin/stock，也是 /admin/ 的落点）：顶部读取时间 as_of 与重新读取按钮；表头两行，库存量一组，每个平台入口一组（写平台名与模式，没有连接时不写模式）；每个 SKU 自己的 status（不是 channels 每项里的 status）为 inactive 的在编码下写停用（已合并的 SKU 也是 inactive，响应里没有别的字段能区分，不另发请求）；表下面写待生效与待核对的意思。这张表自己写表格标签，不为它改 CORE-TASK-171 的 DataTable；翻页用它的 Pager。本任务里 SKU 编码只显示文字，CORE-TASK-172 改成链接。
+      三，手机宽度下换成每个 SKU 一张卡片（不左右滑），与桌面的表格用同一份行数据、由 styles.css 的媒体查询切换，断点与 CORE-TASK-133 的外壳相同。
+      四，按 SKU 编码筛选只筛当前这一页，不分大小写、包含即算；它是自由文本，只放内存，不进查询串，翻页后仍在。读取中（含翻页与重新读取）与读失败都不留旧数；迟到的回答丢掉。没有余额行时写先做期初导入；视觉稿里到期初页的链接由 CORE-TASK-148 接上（那时期初页已有），本任务只写文字。
+      五，src/App.tsx 的占位页换成这一页，Layout.tsx 的导航总览一项指到它；styles.css 补样式，组件里不写 style 属性。
+      上线后人工点检（不挡合并）：总览能打开、能翻页，手机上不用左右滑。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
       - CORE-TASK-133
       - CORE-TASK-100
-      - CORE-TASK-102
       - CORE-TASK-149
     acceptance_criteria:
-      - api/stock.ts 的测试：总览响应解析成行（没有配额行的入口 Q 与 pending 为 0），F 为负时标超额；改配额的正文只含改了的入口且带 expected_quota
-      - F 撇的预览用契约 3.1 例子一第 6 步得 2、第 6 撇步得负 1，各一条测试；待生效的判断四种情形（auto 入口、相等、不等、为空而 quota 大于 0）各一条测试
-      - 两种冲突的处理写成纯函数并有测试：重读后新旧值并排，确认后换新提交键
-      - ALLOCATION_EXCEEDS_UNALLOCATED 显示 details 的五个数；NO_ACTIVE_LISTING 与 MANUAL_CHECK_OVERDUE 给到平台商品页与人工核对页的链接（链接的生成有测试）
-      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
+      - api/stock.ts 的测试：总览响应解析成行（没有配额行的入口配额与已售未扣为 0，入口按 channel_id 升序，SKU 自己的 status 与入口的 status 不混，保留 review_since），unallocated 为负时标超额，认不得的平台显示原文
+      - 待生效的判断六种情形（自动模式、没有连接、人工模式且相等、不等、为空而 quota 大于 0、为空而 quota 为 0）各一条测试；待核对的标记有测试
+      - 筛选写成纯函数并有测试：不分大小写、空白时全部显示、一个也没有时得到没有对上；迟到的回答丢掉的判断有测试
+      - 桌面表格与手机卡片出自同一份行数据；英文界面在 1280 宽时未分配一栏不被挤出表格
+      - 页面上没有 style 属性；筛选的文字不进网址
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
       - frontend/src/api/stock.ts
       - frontend/src/api/stock.test.ts
       - frontend/src/pages/stock/StockOverviewPage.tsx
-      - frontend/src/pages/stock/SkuAllocationPage.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
+      - frontend/src/styles.css
     allowed_commands:
       - tests.unit
       - lint.check
@@ -5398,7 +5406,7 @@ tasks:
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
-      - CORE-TASK-134
+      - CORE-TASK-172
       - CORE-TASK-133
       - CORE-TASK-101
     acceptance_criteria:
@@ -5508,7 +5516,7 @@ tasks:
   - id: CORE-TASK-139
     title: 后台收货、不可售与报损页，流水页与从流水发起更正
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节收货、不可售与报损、更正与审计的流水一行，第 4.5 节（页面生成的业务引用）。契约 6.4、6.5、6.7、6.8。调 CORE-TASK-103 沿用 /v1 的 receipts、unavailable-adjustments、corrections，CORE-TASK-104 的 GET ledger。 新页面 pages/stockOps/ReceiptPage.tsx、pages/stockOps/AdjustmentPage.tsx（标不可售、恢复可售、报损三选一，reason_code 必填）、pages/stockOps/LedgerPage.tsx（/admin/audit/ledger：先选 SKU，可选起止时间；每条可更正这条）、pages/stockOps/CorrectionPage.tsx（只从流水进入，带原流水 entry_id）。 receipt_ref 与 adjustment_ref 由页面生成、line_ref 为行号；结果未知后放弃时保留引用（设计第 4.3 节）；BUSINESS_REF_CONFLICT 按设计第 5.3 节提示上次已生效；already_corrected 链到这个 SKU 的流水。 上线后人工点检（不挡合并）：对一个测试 SKU 收货 1 件、在流水里看到它。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节收货、不可售与报损、更正与审计的流水一行，第 4.5 节（页面生成的业务引用）。契约 6.4、6.5、6.7、6.8。调 CORE-TASK-103 沿用 /v1 的 receipts、unavailable-adjustments、corrections，CORE-TASK-104 的 GET ledger。 新页面 pages/stockOps/ReceiptPage.tsx、pages/stockOps/AdjustmentPage.tsx（标不可售、恢复可售、报损三选一，reason_code 必填）、pages/stockOps/LedgerPage.tsx（/admin/audit/ledger：先选 SKU，可选起止时间；每条可更正这条）、pages/stockOps/CorrectionPage.tsx（只从流水进入，带原流水 entry_id）。单个 SKU 的配额页（CORE-TASK-172 的 pages/stock/SkuAllocationPage.tsx）加一个到这个 SKU 流水的入口（设计第 2.1 节）。 receipt_ref 与 adjustment_ref 由页面生成、line_ref 为行号；结果未知后放弃时保留引用（设计第 4.3 节）；BUSINESS_REF_CONFLICT 按设计第 5.3 节提示上次已生效；already_corrected 链到这个 SKU 的流水。 上线后人工点检（不挡合并）：对一个测试 SKU 收货 1 件、在流水里看到它。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
@@ -5520,8 +5528,10 @@ tasks:
       - api/stockOps.ts 的测试：收货与不可售调整的正文（行、引用、可选的 reason_code、note、occurred_at 带 +08:00），同一 SKU 两行报错，件数 1 到 1000000
       - 更正的正文按契约 6.7；流水的查询参数与翻页按流水接口的游标规则
       - INSUFFICIENT_STOCK、QUANTITY_EXCEEDS_UNAVAILABLE 的 details 逐行解析，有测试
+      - 单个 SKU 的配额页有到流水页的入口，打开后已选好这个 SKU，链接的生成有测试
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
     allowed_change_paths:
+      - frontend/src/pages/stock/SkuAllocationPage.tsx
       - frontend/src/api/stockOps.ts
       - frontend/src/api/stockOps.test.ts
       - frontend/src/pages/stockOps/ReceiptPage.tsx
@@ -5746,7 +5756,7 @@ tasks:
       - CORE-TASK-152
       - CORE-TASK-153
       - CORE-TASK-154
-      - CORE-TASK-134
+      - CORE-TASK-172
       - CORE-TASK-145
     acceptance_criteria:
       - api/ops.ts 的测试：五种操作（设上与解除写入暂停、解除待核对、确认人工配额已生效、清除待处理标记、记已知差异）的正文与 G5 后端任务写定的一致，结果按设计第 5 节分类
@@ -5771,16 +5781,17 @@ tasks:
   - id: CORE-TASK-148
     title: 后台库存总览加平台读数与最近发布结果
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节库存总览一行的平台读数与最近发布结果（第 9 节 G1）。调 CORE-TASK-150 在总览 channels 每项加的两组字段。 改 pages/stock/StockOverviewPage.tsx 与 SkuAllocationPage.tsx：每个入口显示最近读数与时间、最近发布的目标值、平台确认值、结果与时间；读数与 Q 不等时标出。 上线后人工点检（不挡合并）：自动模式的入口显示读数。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节库存总览一行的平台读数与最近发布结果（第 9 节 G1）。调 CORE-TASK-150 在总览 channels 每项加的两组字段。 改 pages/stock/StockOverviewPage.tsx 与 SkuAllocationPage.tsx：每个入口显示最近读数与时间、最近发布的目标值、平台确认值、结果与时间；读数与 Q 不等时标出。另接上 CORE-TASK-134、172 留下的链接（设计第 5.3 节，视觉稿 docs/design/admin-stock/ 的 StockOverviewStates、SkuAllocation、SkuAllocationPhone、SkuAllocationStates）：总览没有余额行时去做期初导入；配额页的 NO_ACTIVE_LISTING、平台商品一块的右上角与空状态去平台商品页（按这个 SKU 过滤），MANUAL_CHECK_OVERDUE 去人工核对页。这三页由 CORE-TASK-138、137、143 做，都排在本任务之前。 上线后人工点检（不挡合并）：自动模式的入口显示读数。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
       - CORE-TASK-147
-      - CORE-TASK-134
+      - CORE-TASK-172
       - CORE-TASK-150
     acceptance_criteria:
       - api/stock.ts 的测试补：两组字段的解析（没有记录时为空）、读数与 Q 不等时的标记
       - 结果的几种取值中英各有一份文字（CORE-TASK-150 写定的取值）
+      - 期初导入、平台商品（按 SKU 过滤）、人工核对三处链接的地址由纯函数生成并有测试；视觉稿里的五处链接都接上
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
     allowed_change_paths:
       - frontend/src/api/stock.ts
@@ -6114,6 +6125,46 @@ tasks:
       - frontend/src/components/form.test.ts
       - frontend/src/components/display.tsx
       - frontend/src/components/display.test.ts
+      - frontend/src/styles.css
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-172
+    title: 后台单个 SKU 的配额页：改安全库存与各平台配额，冲突核对，平台商品与变更记录
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节 SKU 详情与配额一行、第 4.2、4.3 节（提交键、结果未知）、第 5.3 节的配额冲突，契约 3.1（改配额、两种冲突自动重读）。从 CORE-TASK-134 拆出。调 CORE-TASK-100 的 GET pools、stock-overview、allocation-changes 与 POST allocations，CORE-TASK-149 加的 sku_ids 与 as_of，CORE-TASK-102 的 GET listings。
+      外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-stock/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 SkuAllocation、SkuAllocationPhone、SkuConflict、SkuConflictPhone、SkuAllocationStates。
+      一，新页面 pages/stock/SkuAllocationPage.tsx（/admin/stock/{sku_id}），用 sku_ids 只读这一个 SKU；回答里没有这一行时写这个 SKU 不存在或还没有记录，给回总览的链接。总览页的 SKU 编码改成到这里的链接。
+      二，改配额表单：安全库存与每个平台入口的配额，旁边写现在的数与已售未扣，待生效与待核对的标记写在入口名下；reason 必填；数字是 0 到 1000000 的整数；一个数都没改时不发请求、写没有改动。正文只带改了的项，expected_version 取 allocation_version，expected_quota 取页面上最近一次读到的值。预览按新值算未分配（纯函数），为负时变红、标超额，有配额增加时再写少加几件（契约 3.1 只在有配额增加时才拒，只提高安全库存或只减配额时不写这句）；现在的未分配本来就为负时不写少加几件，改写现在已经超额，不能再加配额；按钮照样能点，判定以服务端为准。
+      三，VERSION_CONFLICT 与 QUOTA_CHANGED：自动只重读这一个 SKU，变了的数新旧并排、标黄，按钮改写核对过了，保存配额；管理员改过的项与原因保留，没动过的项换成新读到的数；算不算改了一律按填的数与刚读到的数比，填的数正好等于新数的那一项不再提交，全都相等时按没有改动处理；再交用新的提交键。重读失败时不许提交，给重试。
+      四，其余被拒：ALLOCATION_EXCEEDS_UNALLOCATED 列出 details 的五个数；NO_ACTIVE_LISTING 与 MANUAL_CHECK_OVERDUE 写出是哪个平台（取 details 的 channel_id），下一步先只写文字；视觉稿里到平台商品页与人工核对页的链接由 CORE-TASK-148 接上（那时两页已有，CORE-TASK-137、143）；其余的码用 lib/errorText.ts。提示的标题与说明由 api/stock.ts 的纯函数给出，中英各一份，不改 errorText.ts。
+      五，保存成功后重读这一个 SKU 与变更记录、清空原因；这次改了配额、读回后仍是待生效的人工模式入口，每个写一句还要到卖家后台把库存改成多少。结果未知时锁定表单，可用同一提交重试，也可放弃，放弃前提示先看下面的变更记录。
+      六，下面两块各自读取、各自显示读失败与重试：平台商品（平台、平台商品 ID、规格 ID、状态），配额变更记录（时间、改动前后、原因、操作人的账号 ID；接口只给账号 ID、不给用户名；用 Pager 翻页，手机上也有）。平台商品一块右上角与空状态里的去平台商品页同样由 CORE-TASK-148 接上。手机上两块都排成一条一条，不左右滑。
+      明确不做：解除待核对与确认已生效的按钮（CORE-TASK-147）、平台读数（CORE-TASK-148）、流水入口（CORE-TASK-139）。
+      上线后人工点检（不挡合并）：某个 SKU 改一次配额成功并出现在变更记录里。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
+      页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
+    status: ready
+    depends_on:
+      - CORE-TASK-134
+      - CORE-TASK-102
+    acceptance_criteria:
+      - 改配额正文的测试：只含改了的入口且带 expected_quota，只改安全库存时不带 quotas，一个都没改时不提交；数字与原因的格式检查有测试
+      - 未分配的预览用契约 3.1 例子一第 6 步得 2、第 6 撇步得负 1，各一条测试；少加几件的提示只在有配额增加且未分配为负时出现，原来就超额时改用另一句，有测试
+      - 两种冲突的处理写成纯函数并有测试：重读后哪些数变了、新旧值并排，改过的项保留、没动过的换成新数，填的数等于新数的项不进正文，确认后换新提交键且 expected_version 与 expected_quota 取新读到的值
+      - ALLOCATION_EXCEEDS_UNALLOCATED 显示 details 的五个数；NO_ACTIVE_LISTING 与 MANUAL_CHECK_OVERDUE 按 channel_id 写出平台与下一步，中英各一份，有测试
+      - 保存成功后的提醒有测试：自动模式不提醒，人工模式且待生效的每个入口一句、写出件数；变更记录的 changes 解析成改动前后的文字，中英各一份，有测试
+      - 页面上没有 style 属性；输入框都有关联的 label
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
+    allowed_change_paths:
+      - frontend/src/api/stock.ts
+      - frontend/src/api/stock.test.ts
+      - frontend/src/pages/stock/SkuAllocationPage.tsx
+      - frontend/src/pages/stock/StockOverviewPage.tsx
+      - frontend/src/App.tsx
       - frontend/src/styles.css
     allowed_commands:
       - tests.unit
