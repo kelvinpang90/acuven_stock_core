@@ -5490,25 +5490,25 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CORE-TASK-137
-    title: 后台平台商品页：按入口、SKU 与状态列出，挂上、改挂与解除
+    title: 后台平台商品页：按入口、SKU 与状态列出，挂上与重新挂上
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节平台商品一行、第 4、5 节，契约 2.9。调 CORE-TASK-102 的 GET listings 与单个读，POST listings、listings/relink、listings/unlink；入口取 GET pools（用 api/stock.ts 里已有的读法与平台名），SKU 编码取 CORE-TASK-101 的 GET skus 按 ids 读。
-      外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-listings/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文），全部由本任务做。
+      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节平台商品一行、第 4、5 节，契约 2.9。调 CORE-TASK-102 的 GET listings 与单个读、POST listings；改挂与解除拆成 CORE-TASK-174（画完视觉稿后合计估计超过一个任务 1500 行的上限）。入口取 GET pools（用 api/stock.ts 里已有的读法与平台名），SKU 编码取 CORE-TASK-101 的 GET skus 按 ids 读。
+      外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-listings/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 Listings、ListingsPhone、ListingsStates（改挂与解除的按钮、成功提示除外）、ListingLink、ListingLinkPhone，与 ListingFormStates 里挂上的几块。
       一，列表 pages/listings/ListingsPage.tsx（/admin/listings）：平台、平台商品 ID、规格 ID（减号显示为无规格）、SKU 编码（链到 SKU 页）、状态（active 写生效，inactive 写已解除）、更新时间。用 Pager 翻页。可按平台（列全部 platform 入口，含停用的）、状态与 SKU 筛，换了回第一页；SKU 编码用 GET skus?sku_code= 换成 sku_id 再筛，没有这个编码的写在字段下、列表不变。筛选放查询串的 channel_id、sku_id、status，格式不对的当作没有，不发会被 422 的请求；带着 sku_id 打开时按 ids 换回编码填进输入框，读不到就填 ID。读取中与读失败都不留旧内容，迟到的回答丢掉。手机上每条一张卡片，不左右滑，断点与 CORE-TASK-133 的外壳相同。
       二，列表接口只给 sku_id：每页去重后读一次 GET skus?ids=（一页 50 条，不超过 100 个的上限）；编码读失败时列表照样显示，先写 SKU ID，上面给提示与只重读编码的重试。
-      三，每条的按钮：生效的有改挂与解除；已解除的有重新挂上；入口已停用的标出来，只留解除（停用的入口不能挂上与改挂，仍可以解除）。
-      四，三种表单在 pages/listings/ListingFormPage.tsx，与列表同一个路径，查询串加 form（link、relink、unlink）与 listing_id，筛选的几项留着；打开时换掉列表，返回、取消与成功后去掉这两项、回到原来筛选的列表并重读。查询串只放 ID 与枚举值；平台商品 ID 与规格 ID 不进查询串。relink 与 unlink 没有合格的 listing_id 时当作没有 form。
+      三，每条的按钮：已解除的有重新挂上；入口已停用的标出来，不给重新挂上（停用的入口不能挂上与改挂）。生效的改挂与解除由 CORE-TASK-174 加，本任务操作一列对它们留空。
+      四，挂上的表单在 pages/listings/ListingFormPage.tsx，与列表同一个路径，查询串加 form=link 与可有可无的 listing_id，筛选的几项留着；打开时换掉列表，返回、取消与成功后去掉这两项、回到原来筛选的列表并重读。查询串只放 ID 与枚举值；平台商品 ID 与规格 ID 不进查询串。form 的取值认不得的当作没有。
       五，挂上：平台（只列启用的 platform 入口）、平台商品 ID、规格 ID（没有规格填减号）、SKU（SkuPicker）、原因。两个 ID 去掉首尾空白后按 1 到 64 个字母、数字、点、下划线、冒号、减号检查，区分大小写；检查的函数自己不去空白并导出，CORE-TASK-165 要用。重新挂上就是这张表单，带 listing_id 时先读那一条，把平台、两个 ID 与 SKU 填好，都可以改；它的入口已停用时照第九条，不显示表单。
-      六，改挂与解除：打开时先读这一条，不存在或读失败时不显示表单。上面写平台、两个 ID 与现在挂的 SKU；正文带读到的 version 作 expected_version。改挂到现在的 SKU 在浏览器里挡下。三种表单的原因都必填，去空白后 1 到 500 个字符。旁边的说明与到配额页的链接照视觉稿，平台名按这一条的入口写。解除不另弹确认框。
-      七，成功后在列表上面写挂上、改挂或解除了哪一条，前两种给去分配额的链接（SKU 的配额页）；带重放标记的另写这次提交之前已成功。
-      八，三个专有 409 写在表单上面，标题按动作写没有挂上、没有改挂或没有解除：LISTING_ALREADY_LINKED 取 details 的 listing_id 与 sku_id，写现在挂在哪个 SKU，链接打开那一条的改挂；LISTING_SKU_TAKEN 取 details 的 listing_id 读那一条，写出它的两个 ID，链到按这个入口与 SKU 过滤、只看生效的列表；LISTING_HAS_QUOTA 写 details 的 quota，链到配额页。编码或那一条读不到时写 ID，不因此再报错。
-      九，其余被拒：VERSION_CONFLICT 自动重读这一条，填的内容保留；还生效的，SKU 变了就写现在挂的与原来的，按钮改写核对过了，改挂（或解除），用新的提交键与新的版本再交；重读失败时不许提交，给重试。标题由页面自己写，不用 errorText.ts 里讲配额的那句，也不改它。重读到已解除，或得到 STATE_CONFLICT：换掉表单，写刚被别人解除，改挂时给重新挂上的链接，解除时写不用再解除。打开改挂或解除时就已是解除的，写这条已经解除。入口已停用（422 的 details 带 kind 与 status，或打开改挂、重新挂上时就看出来）写入口已停用，不能挂上或改挂。
+      六，重新挂上读的那一条不存在或读失败时不显示表单。原因必填，去空白后 1 到 500 个字符。旁边的说明照视觉稿。
+      七，成功后在列表上面写挂上了哪一条，给去分配额的链接（SKU 的配额页）；带重放标记的另写这次提交之前已成功。
+      八，两个专有 409 写在表单上面：LISTING_ALREADY_LINKED 取 details 的 listing_id 与 sku_id，写现在挂在哪个 SKU，要换 SKU 用改挂；去改挂的链接由 CORE-TASK-174 接上，本任务只写文字。LISTING_SKU_TAKEN 取 details 的 listing_id 读那一条，写出它的两个 ID，链到按这个入口与 SKU 过滤、只看生效的列表；标题里的动作做成参数，174 改挂时也用。编码或那一条读不到时写 ID，不因此再报错。
+      九，入口已停用（422 的 details 带 kind 与 status，或打开重新挂上时就看出来）写入口已停用，不能挂上或改挂。
       十，SKU 不能用都写在 SKU 字段下：查到时就看出停用或已合并（合并到的按 ids 换成编码）；SkuPicker 不给所属商品的状态，提交得到 SKU_INACTIVE 时重读这个 SKU，按 status 与 product_status 写是哪一个停用，读不到用 errorText.ts 的那句；SKU_NOT_FOUND 与 SKU_MERGED 同样标在字段下。其余的码用 errorText.ts。
-      十一，结果未知时锁定表单，可用同一提交重试，也可放弃；放弃的旁边写先核对，打开列表的链接开新标签页（按这个入口与 SKU 过滤，解除与改挂只按入口），放弃后换新提交键，填的内容留着。
+      十一，结果未知时锁定表单，可用同一提交重试，也可放弃；旁边写放弃后会回到列表、先核对再决定要不要重做。放弃后回到列表，按这个入口与 SKU 过滤并重读，填的内容不留。
       十二，接上 CORE-TASK-135、173 留下的链接（设计第 5.3 节，视觉稿 docs/design/admin-catalog/ 的 EditStates）：SKU 页与商品页停用遇 SKU_HAS_ACTIVE_LISTINGS 时去平台商品页，按那个 SKU 过滤、只看生效的（商品页取 details 的 sku_id）。
       src/App.tsx 的路由表与 src/components/Layout.tsx 的导航各加一行；styles.css 补样式，组件里不写 style 属性。
-      明确不做：从平台读规格列表与到它的入口（CORE-TASK-165）；平台商品的变更记录；在这页改配额。
-      上线后人工点检（不挡合并）：挂上一个平台规格再解除。
+      明确不做：从平台读规格列表与到它的入口（CORE-TASK-165）；改挂与解除（CORE-TASK-174）；平台商品的变更记录；在这页改配额。
+      上线后人工点检（不挡合并）：挂上一个平台规格，列表里看得到。
       页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
@@ -5517,12 +5517,12 @@ tasks:
       - CORE-TASK-133
       - CORE-TASK-102
     acceptance_criteria:
-      - api/listings.ts 的测试：三种正文的拼法；平台商品与规格 ID 的字符集与长度检查（1 到 64 个，规格 ID 可为减号）与 CORE-TASK-102 一致，带空白的不合格；原因的长度检查
+      - api/listings.ts 的测试：挂上的正文拼法；平台商品与规格 ID 的字符集与长度检查（1 到 64 个，规格 ID 可为减号）与 CORE-TASK-102 一致，带空白的不合格；原因的长度检查
       - 筛选、form 与 listing_id 和查询串互相转换（只放 ID 与枚举值），格式不对的当作没有，返回列表时筛选还在，有测试
-      - 每条给哪些按钮的判断写成纯函数并有测试：生效、已解除、入口已停用各一种
-      - 三个专有 409 的说明与链接、VERSION_CONFLICT 重读后的三种情形（SKU 变了、没变、已解除）、STATE_CONFLICT、入口已停用、SKU_INACTIVE 分清是 SKU 还是所属商品，中英文字各一份，都有测试
+      - 每条能做什么的判断写成纯函数并有测试：生效、已解除、入口已停用各一种
+      - 两个专有 409 的说明与链接、入口已停用、SKU_INACTIVE 分清是 SKU 还是所属商品，中英文字各一份，都有测试
       - 编码读失败时列表照样显示 SKU ID；SKU 页与商品页不能停用的提示都有到平台商品页的链接，地址由纯函数生成（按 SKU 过滤、只看生效的）并有测试
-      - 输入框与下拉框都有关联的 label，没有 style 属性；新标签页的链接带 noopener
+      - 输入框与下拉框都有关联的 label，没有 style 属性，不开新窗口
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
       - frontend/src/api/listings.ts
@@ -5540,6 +5540,49 @@ tasks:
       - format.check
     creates_branch: true
     creates_pull_request: true
+  - id: CORE-TASK-174
+    title: 后台平台商品的改挂与解除：核对冲突，配额没清零时给下一步
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.7（Kelvin 2026-12-27 批准） 第 2.2 节平台商品一行、第 4、5 节，契约 2.9。从 CORE-TASK-137 拆出。调 CORE-TASK-102 的 GET listings/{listing_id}，POST listings/relink、listings/unlink。
+      外观照 Kelvin 2026-12-27 确认的视觉稿 docs/design/admin-listings/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文） 的 ListingRelink、ListingRelinkPhone、ListingUnlink、ListingUnlinkPhone，ListingFormStates 里改挂与解除的几块；Listings、ListingsPhone、ListingsStates 里的改挂、解除按钮与两种成功提示也由本任务加上。
+      一，列表每条的按钮：生效的加改挂与解除；入口已停用的只留解除（停用的入口仍可以解除）。CORE-TASK-137 的 LISTING_ALREADY_LINKED 提示加上去改挂的链接，打开那一条的改挂。
+      二，新文件 pages/listings/ListingChangeForm.tsx，两种表单，与列表同一个路径，查询串的 form 加 relink 与 unlink 两个取值，都要带 listing_id，没有合格的 listing_id 时当作没有 form；打开、返回与成功后的做法同 CORE-TASK-137 的挂上。
+      三，打开时先读这一条，不存在或读失败时不显示表单。上面写平台、两个 ID 与现在挂的 SKU；正文带读到的 version 作 expected_version。改挂到现在的 SKU 在浏览器里挡下。原因必填，规则同挂上。旁边的说明与到配额页的链接照视觉稿，平台名按这一条的入口写。解除不另弹确认框。
+      四，成功后在列表上面写改挂或解除了哪一条，改挂的给去分配额的链接；带重放标记的另写这次提交之前已成功。
+      五，LISTING_HAS_QUOTA 写 details 的 quota，链到配额页；LISTING_SKU_TAKEN 用 137 写好的，标题写没有改挂。
+      六，VERSION_CONFLICT 自动重读这一条，填的内容保留。读到还生效的：SKU 变了就写现在挂的与原来的，没变不写；按钮改写核对过了，改挂（或解除），用新的提交键与新的版本再交。改挂时读到的 SKU 正好是要改到的那个：换掉表单，写别人刚把它改挂到这个 SKU、不用再改挂，给返回。重读失败时不许提交，给重试。标题由页面自己写，不用 errorText.ts 里讲配额的那句，也不改它。
+      七，重读到已解除，或得到 STATE_CONFLICT：换掉表单，写刚被别人解除，改挂时给重新挂上的链接，解除时写不用再解除。打开时就已是解除的，写这条已经解除，改挂时同样给重新挂上的链接。
+      八，改挂时入口已停用（422 的 details 带 kind 与 status，或打开时就看出来）与 SKU 不能用的写法同 CORE-TASK-137，用它的函数。其余的码用 errorText.ts。
+      九，结果未知同 CORE-TASK-137：可用同一提交重试，也可放弃；放弃后回到原来筛选的列表并重读，填的内容不留。
+      styles.css 补样式，组件里不写 style 属性。
+      明确不做：在这页改配额；平台商品的变更记录；一次改挂几条。
+      上线后人工点检（不挡合并）：把 CORE-TASK-137 点检时挂上的那一条解除。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
+      页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
+    status: ready
+    depends_on:
+      - CORE-TASK-137
+    acceptance_criteria:
+      - api/listings.ts 的测试：改挂与解除两种正文的拼法，expected_version 取读到的版本
+      - form 的 relink、unlink 与 listing_id 和查询串互相转换，没有合格的 listing_id 时当作没有 form，有测试
+      - 每条给哪些按钮的测试：生效、已解除、入口已停用各一种
+      - VERSION_CONFLICT 重读后的四种情形（SKU 变了、没变、正好是要改到的、已解除）写成纯函数并有测试，改挂与解除各测
+      - LISTING_HAS_QUOTA、LISTING_SKU_TAKEN 与 STATE_CONFLICT 的说明与链接，中英文字各一份，有测试；LISTING_ALREADY_LINKED 的提示有到那一条改挂的链接
+      - 输入框都有关联的 label，没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
+    allowed_change_paths:
+      - frontend/src/api/listings.ts
+      - frontend/src/api/listings.test.ts
+      - frontend/src/pages/listings/ListingsPage.tsx
+      - frontend/src/pages/listings/ListingFormPage.tsx
+      - frontend/src/pages/listings/ListingChangeForm.tsx
+      - frontend/src/styles.css
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
   - id: CORE-TASK-138
     title: 后台期初与上线切换页：期初 CSV 按编码换 SKU 后预览确认，池切上线
     purpose: >-
@@ -5547,7 +5590,7 @@ tasks:
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
-      - CORE-TASK-137
+      - CORE-TASK-174
       - CORE-TASK-133
       - CORE-TASK-103
       - CORE-TASK-104
