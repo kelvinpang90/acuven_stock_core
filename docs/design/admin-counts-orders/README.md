@@ -53,3 +53,4 @@ Kelvin 2026-12-30 确认（中文 28 张、英文 28 张），给 `CORE-TASK-140
 - 人工登记提交中或结果未知时离开，对话框的正文改写不知道有没有登记上、离开后到平台订单里看。
 - 事件的动作比图上多一种退货申请（Return requested；`return_requested`），只会从平台自动来，只写动作。
 - 已取消的盘点单不显示已提交的点数：服务端取消时已经删掉。
+- 标记 `core_rejected` 在图上都写库存不够或没扣成库存；已确认的单库存早已扣过，这时写库存账没有接受（Not accepted by the stock ledger）；筛选里这一项写库存账拒绝（Rejected by the stock ledger）。
