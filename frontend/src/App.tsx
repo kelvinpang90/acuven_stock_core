@@ -22,21 +22,45 @@ import { Notice } from "./components/display";
 import { LangProvider, useLang, type Text } from "./lib/lang";
 import { HOME_PATH, createAppHistory, loginHref, resolve, type PageName } from "./lib/router";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
+import { SKU_ALLOCATION_TITLE, SkuAllocationPage } from "./pages/stock/SkuAllocationPage";
 import { STOCK_OVERVIEW_TITLE, StockOverviewPage } from "./pages/stock/StockOverviewPage";
 
 const CHECKING: Text = { zh: "正在确认登录状态…", en: "Checking your sign-in…" };
 const RETRY: Text = { zh: "重试", en: "Retry" };
 
+interface PageContext {
+  /** 路径参数（已解码）。 */
+  readonly params: Readonly<Record<string, string>>;
+  /** 站内跳转（`pushState`）。 */
+  readonly navigate: (to: string) => void;
+}
+
 interface PageDef {
   readonly title: Text;
   /** 页面自己写标题那一行（见 Layout 的 `ownHeading`）。 */
   readonly ownHeading?: boolean;
-  readonly render: () => ReactNode;
+  /** 导航里标出的那一项；不给时是页面自己。 */
+  readonly nav?: PageName;
+  readonly render: (context: PageContext) => ReactNode;
 }
 
 /** 已经做好的页面。路由表（lib/router.ts）里别的页面做好之前回总览。 */
 const BUILT: Partial<Record<PageName, PageDef>> = {
-  stock: { title: STOCK_OVERVIEW_TITLE, ownHeading: true, render: () => <StockOverviewPage /> },
+  stock: {
+    title: STOCK_OVERVIEW_TITLE,
+    ownHeading: true,
+    render: ({ navigate }) => <StockOverviewPage onNavigate={navigate} />,
+  },
+  stockSku: {
+    title: SKU_ALLOCATION_TITLE,
+    ownHeading: true,
+    nav: "stock",
+    render: ({ params, navigate }) => {
+      const skuId = params.sku_id ?? "";
+      // 换了 SKU 就换一份页面状态（表单、提交键与两块列表）。
+      return <SkuAllocationPage key={skuId} skuId={skuId} onNavigate={navigate} />;
+    },
+  },
 };
 
 type CheckState =
@@ -54,7 +78,13 @@ type View =
   /** `replaceState` 换到 `to`。 */
   | { readonly kind: "redirect"; readonly to: string }
   | { readonly kind: "login"; readonly next: string }
-  | { readonly kind: "page"; readonly session: Session; readonly page: PageName; readonly def: PageDef };
+  | {
+      readonly kind: "page";
+      readonly session: Session;
+      readonly page: PageName;
+      readonly params: Readonly<Record<string, string>>;
+      readonly def: PageDef;
+    };
 
 function decide(check: CheckState, session: Session | null, pathname: string, search: string): View {
   if (check.kind === "checking") return check;
@@ -67,7 +97,9 @@ function decide(check: CheckState, session: Session | null, pathname: string, se
   }
   if (session === null) return { kind: "redirect", to: loginHref(pathname + search) };
   const def = BUILT[route.page];
-  return def === undefined ? { kind: "redirect", to: HOME_PATH } : { kind: "page", session, page: route.page, def };
+  return def === undefined
+    ? { kind: "redirect", to: HOME_PATH }
+    : { kind: "page", session, page: route.page, params: route.params, def };
 }
 
 function readHref(): string {
@@ -179,7 +211,7 @@ function Root() {
         <>
           <Layout
             session={view.session}
-            current={view.page}
+            current={view.def.nav ?? view.page}
             title={t(view.def.title)}
             ownHeading={view.def.ownHeading}
             onNavigate={navigate}
@@ -187,7 +219,7 @@ function Root() {
             signingOut={signingOut}
             signOutError={signOutError}
           >
-            {view.def.render()}
+            {view.def.render({ params: view.params, navigate })}
           </Layout>
           <ReloginDialog
             open={relogin}
