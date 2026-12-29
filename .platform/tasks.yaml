@@ -5981,7 +5981,7 @@ tasks:
       四，正文是 channel_id、platform_order_id、action、payload；payload 的拼法照 app/domain/platform_events.py 的 parse_payload，写在 api/manualEvents.ts。platform_time 用 lib/time.ts 的 localInputToUtc 换成带 Z 的 UTC 文本（设计第 4.4 节的例外），不用带偏移的写法。
       五，pages/platformOrders/RegisterReview.tsx 是只读的复核，与表单同一个网址、换掉表单显示：平台、订单号、动作、发生时间、各行，写几行共几件；提交登记、返回修改、作废。返回修改不换键；作废先弹 ConfirmDialog，清空草稿并换新键。复核在这个网址里，刷新就没有了。
       六，成功后去订单详情，路径用回答里的 platform_order_row_id（platform_order 为空时去列表），提示放 api/manualEvents.ts 的一个模块变量，pages/platformOrders/PlatformOrderPage.tsx 打开时取走、只在同一张订单时显示在最上面：按 result 与 result_code 分 applied、held、ignored、attention 四种，照视觉稿，标记名用 CORE-TASK-141 导出的；带重放标记的另写这次提交之前已成功。提示里的登记下一步按钮由 CORE-TASK-180 加。
-      七，被拒留在复核页，内容不丢：STATE_CONFLICT 的 missing_prior_action 按 details.missing 写先登记哪一步，order_held、auto_events_exist、events_pending 各一句；PLATFORM_ORDER_NOT_FOUND 写先登记新订单；422 与其余的码用 errorText.ts。去平台订单的链接到列表。结果未知只许同键重试，没有放弃，返回修改与作废都不显示，另给去平台订单看有没有登记上。
+      七，被拒留在复核页，内容不丢：STATE_CONFLICT 的 missing_prior_action 按 details.missing 写先登记哪一步，order_held、auto_events_exist、events_pending 各一句；PLATFORM_ORDER_NOT_FOUND 写先登记新订单；422 的 details 只带 channel_id 时写这个平台入口已停用；其余的 422 与别的码用 errorText.ts。去平台订单的链接到列表。结果未知只许同键重试，没有放弃，返回修改与作废都不显示，另给去平台订单看有没有登记上。
       八，填了内容还没提交时，点导航、站内链接会先弹离开这一页；提交中与结果未知时也弹，正文改写不知道有没有登记上、离开后到平台订单里看，点去平台订单看的那个链接不弹。做法：api/manualEvents.ts 记着现在要不要问，src/App.tsx 的 navigate 先看它。关闭与刷新用浏览器自己的提示（beforeunload）；浏览器的后退拦不住，草稿就丢掉。退出登录不弹。页面卸载时清掉要不要问的标记；离开之后才到的回答不跳转、也不留提示。草稿只在内存里。
       九，接上别处留下的去人工登记：pages/platformOrders/PlatformOrdersPage.tsx 右上角与一张订单都没有时，pages/counts/StopShippingNotice.tsx，pages/stockImports/GoLivePage.tsx 上线后的第 1 步（文字同时照 OtherLinks 改成新订单、待发货）。src/App.tsx 的路由表与 src/components/Layout.tsx 的导航各加人工登记；styles.css 补样式，组件里不写 style 属性。平台订单号与各种 ID 不进路径与查询串。
       明确不做：一次登记几张单；从 CSV 登记；草稿存到浏览器或服务端。
@@ -6067,7 +6067,7 @@ tasks:
       二，pages/platformOrders/PlatformOrderPage.tsx 右上角：有能登记的动作才给登记下一步，待处理时是白底按钮（主按钮留给 CORE-TASK-178 的），有标记的已确认单照样给。登记成功后的提示里也给这个按钮。入口已停用（GET pools 的 status 不是 active）时不给，直接打开网址时写这个平台已停用。
       三，网址是 /admin/platform-orders/register 带查询串 platform_order_row_id，只有这一个参数，订单号不进网址；格式不对的当作没有、显示原来的登记页。带着它时由新页面 pages/platformOrders/RegisterNextPage.tsx 显示，导航让平台订单为当前项，上面给返回订单。打开时重读订单，读失败给重试、不显示表单，不存在写没有这张订单，没有能登记的动作写没有要登记的并给返回订单。
       四，上面写平台、订单号、阶段，都不能改；动作只列能登记的，只有一个时直接选好。取消按阶段知道扣没扣过库存，不再问订单现在：未付款与待处理选整张单或只取消几件，已确认填退款 ID。
-      五，各行从订单带出平台行 ID、SKU、件数与已取消，只填这一步的件数，不预填；没涉及的行空着、不进正文，至少填一行。已确认的取消要同时填这次取消与累计已取消，未付款与待处理的只取消几件只有累计已取消一格；退货验收一格填了另一格空着算 0。手机上每行一张卡片。单据 ID、平台没有给 ID、发生时间、检查与正文都用 CORE-TASK-179 的。待发货与整张单取消没有行。
+      五，各行从订单带出平台行 ID、SKU、件数与已取消，只填这一步的件数，不预填；没涉及的行空着、不进正文，至少填一行。已确认的取消要同时填这次取消与累计已取消，未付款与待处理的只取消几件只有累计已取消一格；退货验收一格填了另一格空着算 0。交运的件数、累计已取消、退货两格相加都不能超过这一行的件数，超过的标出来、不进复核：交上去服务端照样记下，订单会带上标记，还没确认的单清不掉。手机上每行一张卡片。单据 ID、平台没有给 ID、发生时间、检查与正文都用 CORE-TASK-179 的。待发货与整张单取消没有行。
       六，复核、提交、被拒、可能重复、离开提醒都用 CORE-TASK-142、179 写好的；复核里作废回到订单详情。成功后回订单详情，提示与 CORE-TASK-142 相同。提交时订单已经变了：回答是 ignored 的照成功处理，提示写之前已经做过；被拒的照那里的文字写，422 指到这张表单没有的一格时写订单刚有变化；被拒的都另给重新读取订单（填的内容会清空，写明）。
       七，RegisterPage.tsx 的动作下面加一句：登记过的单从订单详情点登记下一步，各行会自动带出来，链到平台订单列表。styles.css 补样式，组件里不写 style 属性。
       明确不做：预填件数；替管理员选动作（只有一个时除外）；自动登记。
@@ -6080,7 +6080,7 @@ tasks:
     acceptance_criteria:
       - 能登记哪几个动作有测试：四个阶段，待处理分有没有登记过待发货，有自动来的事件的四个阶段各一条
       - 网址只带 platform_order_row_id，不合格的当作没有，生成与解析有测试；订单号不出现在网址里
-      - 从带出的行拼正文有测试：空着的行不进正文，一行都没填不发请求，退货一格空着算 0，已确认的取消只填一格标出错误
+      - 从带出的行拼正文有测试：空着的行不进正文，一行都没填不发请求，退货一格空着算 0，已确认的取消只填一格、或件数超过这一行的件数都标出错误
       - 未付款、待处理与已确认的取消各得到对应的正文（整张单、只取消几件、带退款 ID），有测试
       - 没有能登记的动作、入口已停用、订单读失败与不存在时都不显示表单
       - 输入框都有关联的 label，没有 style 属性，不开新窗口
@@ -6110,7 +6110,7 @@ tasks:
       二，每栏写逾期标记（只用服务端给的 overdue，不在浏览器算）、上次核对到的时间、已逾期时的后果、表单与最近的核对（从、到、有没有差异、说明），用 Pager 看更早的。上次核对到取第一页第一条的 checked_until，翻页时不变；第一页与 overdue 由同一次读取得到。
       三，GET pools 的 connection_mode 为 auto 的写自动模式，status 不是 active 的写已停用，这两种都不显示表单与逾期，只列以前的核对。没有连接（connection_mode 为空）的照人工模式显示。没有 platform 入口时写还没有平台入口。
       四，表单：从（缺省是上次的 checked_until，从没核对过时空着，写填开始人工登记的时间）、核对到、有没有差异（二选一，不预先选好）、说明（可不填，备注的规则同 CORE-TASK-139）。填到现在填浏览器时间减 1 分钟。两个时间必填、都不早于 2000 年 1 月 1 日，从要早于核对到，没选有没有差异，都在浏览器里标出、不发请求。
-      五，正文是 channel_id、checked_from、checked_until（按 UTC+8 理解，带加八小时的偏移）、found_discrepancy（布尔）与填了的 note。浏览器里都查过之后，422 只剩结束时间晚于服务器当前时间，写结束时间不能晚于服务器当前时间，标在核对到；STATE_CONFLICT 的 channel_not_active 写这个平台入口已停用。其余的码用 errorText.ts，填的内容保留。
+      五，正文是 channel_id、checked_from、checked_until（按 UTC+8 理解，带加八小时的偏移）、found_discrepancy（布尔）与填了的 note。422 按 details 分：field 为 checked_until 的写结束时间不能晚于服务器当前时间，标在核对到；没有 field 而带 channel_id 的，与 STATE_CONFLICT 的 channel_not_active 一样，写这个平台入口已停用（填表时刚被停用，通常得到的是这个 422）。其余的码用 errorText.ts，填的内容保留。
       六，成功后写已记下哪个平台、核对到什么时候，有差异的给去人工登记；重读这一栏的第一页，从换成这次核对到的时间，其余清空。重读失败时成功的提示还在，只写记录没有读到。带重放标记的另写这次提交之前已成功。结果未知可用同一提交重试，也可放弃；放弃后填的内容还在，重读记录，先看最近的核对里有没有。
       src/App.tsx 的路由表与 src/components/Layout.tsx 的导航各加一项；styles.css 补样式，组件里不写 style 属性。
       明确不做：顶栏的逾期横幅（CORE-TASK-145）；改或删核对记录（接口没有）；在这页切换模式（CORE-TASK-144）。
@@ -6129,7 +6129,7 @@ tasks:
       - 填到现在是给定时刻减 1 分钟，按马来西亚时间写进输入框，有测试
       - 逾期只用服务端的 overdue，代码里没有据时钟判断逾期的逻辑；自动模式、已停用、没有连接、从没核对过各显示什么写成纯函数并有测试
       - 两栏互不影响：一栏读失败、提交中或结果未知时另一栏照常，有测试
-      - 时间过晚与 channel_not_active 的文字中英各一份，有测试；放弃后换新提交键、内容保留
+      - 时间过晚与入口已停用的文字中英各一份，入口已停用含 422 只带 channel_id 与 channel_not_active 两种回答，有测试；放弃后换新提交键、内容保留
       - 输入框与单选都有关联的 label，没有 style 属性，不开新窗口
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
