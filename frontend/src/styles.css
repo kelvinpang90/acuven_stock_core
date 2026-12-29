@@ -817,7 +817,12 @@ a:focus-visible {
 }
 
 .stock-code {
+  color: #0843cc;
   white-space: nowrap;
+}
+
+.stock-code:hover {
+  color: #0a1433;
 }
 
 .stock-inactive {
@@ -964,6 +969,338 @@ a:focus-visible {
   justify-content: flex-end;
   gap: 6px;
   margin-top: 0;
+}
+
+/* --- 单个 SKU 的配额页（外观照 docs/design/admin-stock/ 的 SkuAllocation、SkuAllocationPhone、SkuConflict、
+   SkuConflictPhone、SkuAllocationStates） --- */
+
+.back-link {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  min-height: 44px;
+  margin: -8px 0 -12px;
+  color: #0843cc;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.back-link:hover {
+  color: #0a1433;
+}
+
+.sku-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.sku-status {
+  color: #4c5672;
+  font-size: 14px;
+}
+
+/* 账面各量一行五格。 */
+.sku-quantities {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+  padding: 14px 24px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.sku-quantities > div {
+  min-width: 0;
+}
+
+.sku-quantities dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.sku-quantities dd {
+  margin: 0;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sku-quantities .strong {
+  font-weight: 700;
+}
+
+/* 改配额、平台商品、配额变更记录各一块白底。 */
+.sku-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 24px 24px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.sku-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 16px;
+}
+
+.sku-section h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.3;
+}
+
+/* 三张表共用。 */
+.sku-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: #ffffff;
+}
+
+.sku-table thead th {
+  padding: 8px;
+  border-bottom: 1px solid #d9deea;
+  background: #f8f9fc;
+  color: #4c5672;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  vertical-align: bottom;
+}
+
+.sku-table tbody th,
+.sku-table tbody td {
+  padding: 10px 8px;
+  border-bottom: 1px solid #d9deea;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
+}
+
+.sku-table .num {
+  text-align: right;
+}
+
+.sku-table .group-start {
+  border-left: 1px solid #d9deea;
+}
+
+.sku-table .nowrap {
+  white-space: nowrap;
+}
+
+/* 平台给的 ID 与账号 ID 很长时折行，不撑宽表格。 */
+.sku-id {
+  overflow-wrap: anywhere;
+}
+
+.sku-actor {
+  color: #4c5672;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* 表单：左边是各项、原因与按钮，右边是预览。 */
+.alloc-form {
+  display: grid;
+  grid-template-areas:
+    "rows preview"
+    "reason preview"
+    "actions preview";
+  grid-template-rows: auto auto 1fr;
+  grid-template-columns: minmax(0, 1fr) 288px;
+  align-items: start;
+  gap: 20px 28px;
+}
+
+.alloc-rows {
+  grid-area: rows;
+}
+
+.alloc-preview {
+  grid-area: preview;
+}
+
+.alloc-reason {
+  grid-area: reason;
+}
+
+.alloc-actions {
+  display: flex;
+  grid-area: actions;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.alloc-table tbody th,
+.alloc-table tbody td {
+  vertical-align: middle;
+}
+
+.alloc-name {
+  font-weight: 600;
+}
+
+.alloc-sub {
+  display: block;
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.alloc-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* 手机上才显示的“现在 8，已售未扣 0”与“原来 …”。 */
+.alloc-phone,
+.alloc-badges.alloc-phone {
+  display: none;
+}
+
+.alloc-error {
+  display: block;
+  margin-top: 4px;
+}
+
+/* 冲突重读后变了的数。 */
+.alloc-table .alloc-changed {
+  background: #fff3d1;
+  font-weight: 700;
+}
+
+.alloc-input {
+  box-sizing: border-box;
+  width: 96px;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid #7d879f;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #0a1433;
+  font-family: inherit;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.alloc-input[aria-invalid="true"] {
+  border: 2px solid #b3261e;
+}
+
+.alloc-input:read-only {
+  background: #eef1f6;
+}
+
+.alloc-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 6px;
+  background: #f3f5f9;
+  font-size: 14px;
+}
+
+.alloc-preview-title {
+  font-weight: 700;
+}
+
+.alloc-preview-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.alloc-preview-total {
+  align-items: baseline;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid #7d879f;
+  font-weight: 700;
+}
+
+.alloc-preview-total .qty {
+  font-size: 20px;
+  white-space: nowrap;
+}
+
+.alloc-preview-now {
+  color: #4c5672;
+}
+
+.alloc-preview-warn {
+  color: #8f1d13;
+  font-weight: 600;
+}
+
+.alloc-preview-note {
+  color: #4c5672;
+  font-size: 13px;
+}
+
+/* ALLOCATION_EXCEEDS_UNALLOCATED 的五个数。 */
+.notice-figures {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0 0;
+}
+
+.notice-figures > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.notice-figures dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 平台商品与配额变更记录：手机上的列表；桌面不显示。 */
+.sku-cards {
+  display: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sku-card {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 0;
+  border-top: 1px solid #d9deea;
+  font-size: 14px;
+}
+
+.sku-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sku-card-strong {
+  font-weight: 600;
+}
+
+.sku-card-muted {
+  color: #4c5672;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 手机（视觉稿宽 390）：按钮与输入框加高、字号 16，免得点不准与 iOS 放大。 */
@@ -1173,5 +1510,109 @@ a:focus-visible {
   .relogin-actions > .button-row,
   .relogin-actions > .button-row > .btn {
     width: 100%;
+  }
+
+  /* 配额页：账面各量三格一行；配额表排成一条一条，预览在原因上面；下面两块换成列表，不左右滑。 */
+  .sku-quantities {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 14px 16px;
+  }
+
+  .sku-section {
+    padding: 16px;
+  }
+
+  .alloc-form {
+    grid-template-areas:
+      "rows"
+      "preview"
+      "reason"
+      "actions";
+    grid-template-rows: none;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .alloc-rows {
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+  }
+
+  .alloc-rows .table-scroll {
+    overflow: visible;
+  }
+
+  .alloc-table thead {
+    display: none;
+  }
+
+  .alloc-table,
+  .alloc-table tbody {
+    display: block;
+  }
+
+  .alloc-table tr {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 0;
+    border-top: 1px solid #d9deea;
+  }
+
+  .alloc-table tbody th,
+  .alloc-table tbody td {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+
+  .alloc-table tbody th {
+    min-width: 0;
+  }
+
+  .alloc-table .alloc-num {
+    display: none;
+  }
+
+  .alloc-phone {
+    display: block;
+    margin-top: 4px;
+  }
+
+  .alloc-badges.alloc-phone {
+    display: flex;
+  }
+
+  .alloc-input {
+    width: 112px;
+    height: 48px;
+    font-size: 16px;
+  }
+
+  .alloc-actions,
+  .alloc-actions .button-row,
+  .alloc-actions .btn {
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .sku-list {
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+  }
+
+  .sku-list .sku-list-table {
+    display: none;
+  }
+
+  .sku-list .sku-cards {
+    display: block;
+  }
+
+  .sku-list .pager {
+    padding: 10px 0 0;
   }
 }

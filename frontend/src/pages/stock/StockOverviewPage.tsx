@@ -9,10 +9,12 @@ import {
   INITIAL_OVERVIEW,
   fetchOverview,
   filterBySkuCode,
+  isPlainClick,
   modeLabel,
   noMatchText,
   overviewArrived,
   platformName,
+  skuPagePath,
   startLoad,
   type ChannelCell,
   type ChannelColumn,
@@ -76,12 +78,23 @@ function CellBadges({ cell }: { readonly cell: ChannelCell }) {
   );
 }
 
-function SkuHeader({ row }: { readonly row: OverviewRow }) {
+/** SKU 编码链到这个 SKU 的配额页。 */
+function SkuHeader({ row, onNavigate }: { readonly row: OverviewRow; readonly onNavigate: (to: string) => void }) {
   const { t } = useLang();
+  const href = skuPagePath(row.skuId);
   return (
     <>
-      {/* CORE-TASK-172 改成到这个 SKU 配额页的链接。 */}
-      <span className="stock-code">{row.skuCode}</span>
+      <a
+        className="stock-code"
+        href={href}
+        onClick={(event) => {
+          if (!isPlainClick(event)) return;
+          event.preventDefault();
+          onNavigate(href);
+        }}
+      >
+        {row.skuCode}
+      </a>
       {row.inactive && <span className="stock-inactive">{t(INACTIVE)}</span>}
     </>
   );
@@ -90,10 +103,11 @@ function SkuHeader({ row }: { readonly row: OverviewRow }) {
 interface RowsProps {
   readonly columns: readonly ChannelColumn[];
   readonly rows: readonly OverviewRow[];
+  readonly onNavigate: (to: string) => void;
 }
 
 /** 桌面：表头两行，库存量一组、每个平台入口一组。 */
-function StockTable({ columns, rows, showRows }: RowsProps & { readonly showRows: boolean }) {
+function StockTable({ columns, rows, showRows, onNavigate }: RowsProps & { readonly showRows: boolean }) {
   const { t } = useLang();
   return (
     <div className="table-scroll stock-table-scroll">
@@ -154,7 +168,7 @@ function StockTable({ columns, rows, showRows }: RowsProps & { readonly showRows
             {rows.map((row) => (
               <tr key={row.skuId}>
                 <th scope="row">
-                  <SkuHeader row={row} />
+                  <SkuHeader row={row} onNavigate={onNavigate} />
                 </th>
                 <td className="num group-start">
                   <Qty value={row.stockBalance} />
@@ -201,7 +215,7 @@ function StockTable({ columns, rows, showRows }: RowsProps & { readonly showRows
 }
 
 /** 手机：每个 SKU 一张卡片，不左右滑。 */
-function StockCards({ columns, rows }: RowsProps) {
+function StockCards({ columns, rows, onNavigate }: RowsProps) {
   const { t } = useLang();
   const grid: readonly [Text, (row: OverviewRow) => number, boolean][] = [
     [STOCK_BALANCE, (row) => row.stockBalance, false],
@@ -217,7 +231,7 @@ function StockCards({ columns, rows }: RowsProps) {
         <li key={row.skuId} className="stock-card">
           <div className="stock-card-head">
             <span className="stock-card-sku">
-              <SkuHeader row={row} />
+              <SkuHeader row={row} onNavigate={onNavigate} />
             </span>
             <span className="stock-card-unallocated">
               {t(UNALLOCATED)}{" "}
@@ -267,7 +281,7 @@ function StockCards({ columns, rows }: RowsProps) {
   );
 }
 
-export function StockOverviewPage() {
+export function StockOverviewPage({ onNavigate }: { readonly onNavigate: (to: string) => void }) {
   const { t } = useLang();
   const filterId = useId();
   const [state, setState] = useState<OverviewState>(INITIAL_OVERVIEW);
@@ -357,8 +371,13 @@ export function StockOverviewPage() {
         />
       ) : (
         <div className="table-card stock-frame">
-          <StockTable columns={columns} rows={rows} showRows={!loading && rows.length > 0} />
-          {!loading && rows.length > 0 && <StockCards columns={columns} rows={rows} />}
+          <StockTable
+            columns={columns}
+            rows={rows}
+            showRows={!loading && rows.length > 0}
+            onNavigate={onNavigate}
+          />
+          {!loading && rows.length > 0 && <StockCards columns={columns} rows={rows} onNavigate={onNavigate} />}
           {message}
           <Pager
             pager={state.pager}
