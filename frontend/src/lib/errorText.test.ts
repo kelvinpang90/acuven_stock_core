@@ -32,6 +32,10 @@ const SECTION_5_3 = [
 // 第 3.1 节登录表与第 3.3 节的会话类码。
 const SECTION_3 = [
   "invalid_credentials",
+  "invalid_credentials_captcha_required",
+  "captcha_required",
+  "captcha_invalid",
+  "captcha_expired",
   "login_locked",
   "login_busy",
   "database_unreachable",
@@ -95,6 +99,14 @@ const ZH: Record<string, string> = {
   BARCODE_TAKEN: "这个条码已被别的 SKU 使用：换一个再提交",
 };
 
+// CORE-TASK-133 加的四个码：中文照第 3.1 节的表，逐字。
+const CAPTCHA_ZH: Record<string, string> = {
+  invalid_credentials_captcha_required: "已经错了至少 3 次，请填验证码后再登录。",
+  captcha_required: "请填验证码后再登录",
+  captcha_invalid: "验证码不对，已换一张",
+  captcha_expired: "验证码已过期，已换一张",
+};
+
 // 第 4.7 节登录页那张表。
 const LOGIN_EN: Record<string, string> = {
   invalid_credentials: "Wrong username or password",
@@ -105,13 +117,33 @@ const LOGIN_EN: Record<string, string> = {
   cross_site_request: "Request refused",
   unsupported_media_type: "Request refused",
   invalid_request: "Request refused",
+  invalid_credentials_captcha_required: "At least 3 failed attempts. Enter the code in the image to sign in.",
+  captcha_required: "Enter the code in the image to sign in",
+  captcha_invalid: "Wrong code. Here is a new image.",
+  captcha_expired: "Code expired. Here is a new image.",
 };
 
 const CHINESE = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
 
 describe("errorText", () => {
   it.each([...SECTION_5_3, ...SECTION_3])("%s 有映射", (code) => {
-    expect(Object.keys(ZH)).toContain(code);
+    expect([...Object.keys(ZH), ...Object.keys(CAPTCHA_ZH)]).toContain(code);
+  });
+
+  it.each(Object.entries(CAPTCHA_ZH))("%s 的中文照第 3.1 节", (code, zh) => {
+    expect(errorText(code).zh).toBe(zh);
+  });
+
+  it("错满 3 次那一句只写第二行，不与“用户名或密码错误”拼在一起", () => {
+    const text = errorText("invalid_credentials_captcha_required");
+    expect(text.zh).not.toContain("用户名或密码错误");
+    expect(text.en).not.toContain("Wrong username or password");
+  });
+
+  it("STATE_CONFLICT 的英文（CORE-TASK-170 的审查建议）", () => {
+    expect(errorText("STATE_CONFLICT").en).toBe(
+      "The status has already changed. Reload the latest status, then decide what to do.",
+    );
   });
 
   it.each(Object.entries(ZH))("%s 的中文没变，英文不空也不夹中文", (code, zh) => {

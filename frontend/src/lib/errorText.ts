@@ -9,6 +9,23 @@ const ERROR_TEXT: Readonly<Record<string, Text>> = {
     zh: "用户名或密码错误",
     en: "Wrong username or password",
   },
+  // 只是第二行：登录页的标题仍是“用户名或密码错误”（api/session.ts 的 loginNotice）。
+  invalid_credentials_captcha_required: {
+    zh: "已经错了至少 3 次，请填验证码后再登录。",
+    en: "At least 3 failed attempts. Enter the code in the image to sign in.",
+  },
+  captcha_required: {
+    zh: "请填验证码后再登录",
+    en: "Enter the code in the image to sign in",
+  },
+  captcha_invalid: {
+    zh: "验证码不对，已换一张",
+    en: "Wrong code. Here is a new image.",
+  },
+  captcha_expired: {
+    zh: "验证码已过期，已换一张",
+    en: "Code expired. Here is a new image.",
+  },
   login_locked: {
     zh: "登录尝试过多，已锁定；最早一次失败满 60 分钟后自动解除",
     en: "Too many attempts. Sign-in is locked. Unlocks 60 minutes after the earliest failed attempt.",
@@ -127,7 +144,7 @@ const ERROR_TEXT: Readonly<Record<string, Text>> = {
   },
   STATE_CONFLICT: {
     zh: "对象的状态已经变了：重新读取最新状态再处理",
-    en: "The status has already changed. Reload the latest status, then continue.",
+    en: "The status has already changed. Reload the latest status, then decide what to do.",
   },
   POOL_NOT_LIVE: {
     zh: "库存池还在初始化：只能做期初、更正与查看",

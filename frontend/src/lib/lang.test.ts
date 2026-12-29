@@ -53,6 +53,13 @@ describe("initialLang", () => {
 });
 
 describe("存在浏览器里的语言", () => {
+  it("存储键逐字是 core_admin_lang（设计第 4.7 节）", () => {
+    expect(LANG_KEY).toBe("core_admin_lang");
+    const items = stubStorage();
+    storeLang("zh");
+    expect([...items.keys()]).toEqual(["core_admin_lang"]);
+  });
+
   it("只读写一个键", () => {
     const items = stubStorage();
     expect(readStoredLang()).toBeNull();
