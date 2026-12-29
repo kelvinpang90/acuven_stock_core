@@ -3,7 +3,7 @@
 // 都在 api/catalog.ts 的纯函数里，这里只接线。桌面是表格，手机是每个 SKU 一张卡片，由 styles.css 的媒体查询切换。
 // 外观照 docs/design/admin-catalog/ 的 Catalog、CatalogPhone、CatalogStates、ProductNew、ProductNewPhone；样式在 styles.css。
 // 点“新建商品”在列表上方展开 ProductNewForm，同时收起查找一栏与这个按钮，取消再收起表单；新建结果未知时查找一栏重新显示
-// （在表单上方），好先按编码查一下。每行有“看商品”。还没有 SKU 时的“去目录导入”由 CORE-TASK-136 接。
+// （在表单上方），好先按编码查一下。每行有“看商品”。还没有 SKU 时写先导入目录，链到目录导入（CORE-TASK-136）。
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
@@ -29,6 +29,7 @@ import {
   type Sku,
   type StatusFilter,
 } from "../../api/catalog";
+import { importNewHref } from "../../api/catalogImports";
 import { Notice, requestIdText } from "../../components/display";
 import { Pager } from "../../components/table";
 import { useLang, type Text } from "../../lib/lang";
@@ -65,6 +66,7 @@ const BARCODE: Text = { zh: "条码", en: "Barcode" };
 const PRICE: Text = { zh: "参考价", en: "Reference price" };
 const LOADING: Text = { zh: "正在读取…", en: "Loading…" };
 const RETRY: Text = { zh: "重试", en: "Retry" };
+const GO_IMPORT: Text = { zh: "去目录导入", en: "Go to catalog import" };
 
 function labelled(label: Text, value: Text): Text {
   return { zh: `${label.zh} ${value.zh}`, en: `${label.en} ${value.en}` };
@@ -329,7 +331,18 @@ function SkuList({ filter, onNavigate }: NavigateProps & { readonly filter: Stat
       </div>
     );
   } else if (items.length === 0) {
-    message = <div className="table-message">{t(emptyListText(filter))}</div>;
+    const importHref = importNewHref();
+    message = (
+      <div className="table-message">
+        {t(emptyListText(filter))}
+        {/* 还没有 SKU：先导入目录（CORE-TASK-136）。 */}
+        {filter === "all" && (
+          <a href={importHref} onClick={navigateOnPlainClick(importHref, onNavigate)}>
+            {t(GO_IMPORT)}
+          </a>
+        )}
+      </div>
+    );
   }
   return (
     <div className="table-card catalog-frame">
