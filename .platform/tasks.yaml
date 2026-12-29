@@ -5794,28 +5794,89 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CORE-TASK-140
-    title: 后台盘点页：开单、提交实数并提示先清收件箱、确认与取消
+    title: 后台盘点页：开单、盘点单列表、分次提交点到的数，平台订单没处理完时挡下
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节盘点一行、第 4.3 节（提交实数与确认只许同键重试），契约 6.6、8.3 的 INBOX_NOT_DRAINED，PLATFORM_CHANNELS 第 6.3 节。调 CORE-TASK-104 沿用 /v1 的盘点路径与 GET counts?pool_id=&count_ref=。 新页面 pages/counts/CountNewPage.tsx（count_ref 由页面生成）与 pages/counts/CountPage.tsx（/admin/counts/{count_id}：各行、提交实数、确认、取消）。提交前提示先停止在平台上交运这些 SKU、人工模式下先登记完交运；INBOX_NOT_DRAINED 列出 details.sku_ids；分批提交是新的提交、新键。另接上 CORE-TASK-138 留下的链接（视觉稿 docs/design/admin-go-live/ 的 StockImportNewStates）：pages/stockImports/PoolLiveNotice.tsx 加去盘点；与 CORE-TASK-176 留下的链接（视觉稿 docs/design/admin-stock-ops/ 的 CorrectionStates）：pages/stockOps/CorrectionPage.tsx 的三处不能更正（superseded、pool_live、CORRECTION_BREAKS_INVARIANTS）加去盘点。 上线后人工点检（不挡合并）：开一张单再取消。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.9（Kelvin 2026-12-30 随视觉稿批准） 第 2.2 节盘点一行、第 4.2、4.3、4.5 节，契约 6.6、8.3 的 INBOX_NOT_DRAINED，PLATFORM_CHANNELS 第 6.3 节。确认与取消拆成 CORE-TASK-177（画完视觉稿后合计估计超过一个任务 1500 行的上限）。调 CORE-TASK-104 沿用 /v1 的 POST counts、POST counts/{count_id}/submit、GET counts/{count_id}，与 CORE-TASK-157 的 GET counts?pool_id=&status=&after=&limit=（都在 /api/v1/admin 下）。
+      外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-counts-orders/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 CountNew、CountNewPhone，Count、CountPhone 里除确认盘点以外的部分，CountStates 里开单、提交、读取与列表的几格，OtherLinks 的前两格。
+      一，新页面 pages/counts/CountNewPage.tsx（/admin/counts/new）：上面开单，只有一格备注（可不填，规则同 CORE-TASK-135 在 api/catalog.ts 写好的检查，不另写），count_ref 由 lib/submission.ts 的 refKind 生成；成功后去这张盘点单。结果未知可用同一提交重试，也可放弃，放弃后引用不变、重读列表；BUSINESS_REF_CONFLICT 写上一次其实已经开好、备注与这次不同，请看下面的列表，也重读列表。
+      二，同一页下面是盘点单列表：状态下拉（未确认、已确认、已取消、全部状态，缺省未确认，放查询串的 status，取值 open、confirmed、cancelled、all，不认得的当作没有；all 时请求不带 status），每条写开单时间（链到这张单）、备注、已提交几个 SKU、状态，用 Pager 翻页。空的写法照视觉稿。
+      三，新页面 pages/counts/CountPage.tsx（/admin/counts/{count_id}）：标题旁写状态，下面是开单时间与备注。未确认时显示填点到的数与已提交的 SKU 两块；已确认、已取消的由 CORE-TASK-177 做，本任务先只读地显示同一张已提交的 SKU 表，不给表单。
+      四，两页上面都有点数之前先停止在平台上交运的提示，写成 pages/counts/StopShippingNotice.tsx 共用，本任务只写文字，去人工登记的链接由 CORE-TASK-142 加。已确认、已取消的单不显示它。
+      五，填点到的数：每行 SkuPicker、架上件数、不可售件数，1 到 100 行，可加一行、移除，只剩一行时不能移除；手机上每行一张卡片，不左右滑。提交前全查一遍、一次全标出来，有一处不对就不发请求：没有这个编码、编码没读到、已合并（写已合并到哪个编码）；两个件数都是 0 到 1000000 的整数，空着不当作 0；同一个 SKU 填了两行时标在后一行。整行都空的不算填了，全空时写请至少填一行。
+      六，提交的正文是 skus，每项 sku_id、shelf_count、unsellable_count。结果未知时只许同键重试、没有放弃（设计第 4.3 节，submission 的 sameKeyOnly）。成功后清空填的行，用回答换掉已提交的表，写已提交几个 SKU、账面还没有改；带重放标记的另写这次提交之前已成功。再填一批是新的提交、新键。
+      七，被拒时填的数都留着：INBOX_NOT_DRAINED 按 details.sku_ids 写有几个 SKU 的平台订单还没处理完，列出编码，过几分钟再提交（去平台订单的链接由 CORE-TASK-141 加，本任务只写文字）；422 的 details.reason 为 count_sku_limit 时照 sku_count 与 limit 写一张单最多 100 个；SKU_MERGED、SKU_NOT_FOUND 标到行上；STATE_CONFLICT 自动重读这张单，写别人刚确认或取消、你这次没有生效；COUNT_NOT_FOUND 换成没有这张单。其余的码用 errorText.ts。
+      八，已提交的 SKU 表：每个 SKU 写架上与不可售各自的账上、点到、差，和提交时间；账上的数等于点到的减去回答里的 d_shelf、d_u，不自己从快照推。上面写几个 SKU、几个有差。未确认时每行有重新点，点了把这个编码放进填的行（已在里面就只把光标移过去），件数空着。SKU 的编码与名称按 GET skus?ids= 读，没读到时先写 ID、给重试，不挡别的。
+      九，池不是 live 时（读法用 CORE-TASK-138 在 api/stockImports.ts 导出的，或提交得到 POOL_NOT_LIVE）两页都不显示表单，写库存池还没上线、去期初与上线切换；列表与已有的单照常看。读取中、读失败、没有这张单照视觉稿，读失败时不显示表单，迟到的回答丢掉。
+      十，接上别处留下的去盘点：pages/stockImports/PoolLiveNotice.tsx，与 pages/stockOps/CorrectionPage.tsx 的三处不能更正（superseded、pool_live、CORRECTION_BREAKS_INVARIANTS）。src/App.tsx 的路由表加两页，src/components/Layout.tsx 的导航加盘点（两页都让它为当前项）；styles.css 补样式，组件里不写 style 属性。
+      明确不做：确认、取消与它们的结果（CORE-TASK-177）；从 CSV 导入点数；打印盘点表；页面上算账面。
+      上线后人工点检（不挡合并）：开一张盘点单，看到它在列表里（取消留到 CORE-TASK-177 点检）。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
       - CORE-TASK-176
     acceptance_criteria:
-      - api/counts.ts 的测试：开单、提交实数、确认、取消的正文；实数 0 到 1000000
-      - INBOX_NOT_DRAINED、COUNT_STALE、COUNT_BELOW_COMMITMENTS 的文字与下一步有测试
-      - 提交实数结果未知时只能同键重试（用 submission 的状态机，有测试）
-      - 库存池已上线那一块与更正页的三处不能更正都有去盘点的链接，地址正确
-      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
+      - api/counts.ts 的测试：开单与提交的正文（备注没填不带键，件数是整数），列表的查询参数与查询串互转，不认得的状态当作没有
+      - 浏览器里的检查有测试：空着、小数、负数、1000001、同一 SKU 两行、已合并、全空，一次全标出且不发请求；0 可以提交
+      - 账上的数由点到的减去差得出，几个有差的统计，都有测试
+      - INBOX_NOT_DRAINED、count_sku_limit、SKU_MERGED、SKU_NOT_FOUND、STATE_CONFLICT 的文字与下一步，中英各一份，有测试
+      - 提交点到的数结果未知时只能同键重试；开单放弃后换新提交键而引用不变，有测试
+      - 池不是 live 时两页都不显示表单并链到上线切换页；库存池已上线那一块与更正页的三处不能更正都有去盘点的链接，地址正确
+      - 输入框与下拉框都有关联的 label，没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
-      - frontend/src/pages/stockImports/PoolLiveNotice.tsx
-      - frontend/src/pages/stockOps/CorrectionPage.tsx
       - frontend/src/api/counts.ts
       - frontend/src/api/counts.test.ts
       - frontend/src/pages/counts/CountNewPage.tsx
       - frontend/src/pages/counts/CountPage.tsx
+      - frontend/src/pages/counts/StopShippingNotice.tsx
+      - frontend/src/pages/stockImports/PoolLiveNotice.tsx
+      - frontend/src/pages/stockOps/CorrectionPage.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
+      - frontend/src/styles.css
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-177
+    title: 后台盘点单的确认与取消：按差改账面，要重新点或不够已卖出时给下一步
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.9（Kelvin 2026-12-30 随视觉稿批准） 第 2.2 节盘点一行、第 4.2、4.3 节，契约 6.6。从 CORE-TASK-140 拆出。调 CORE-TASK-104 的 POST counts/{count_id}/confirm 与 cancel（都在 /api/v1/admin 下）。
+      外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-counts-orders/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 CountConfirm、CountConfirmPhone、CountDone、CountDonePhone，Count、CountPhone 里的确认盘点一块，CountStates 里确认与取消的几格。
+      一，CORE-TASK-140 的 pages/counts/CountPage.tsx 在未确认时加确认盘点一块，写成 pages/counts/CountConfirm.tsx：原因（下拉，必选）、备注（选其他时必填，规则同 CORE-TASK-139）、确认盘点与取消这张盘点单两个按钮。一个 SKU 都没提交时确认的按钮不能点，写提交后才能确认；取消照样可以。
+      二，原因的中英名称与存的代码照视觉稿 README.md 的表，加进 CORE-TASK-139 的 api/stockOps.ts 的对照（流水页写盘点的原因名称用的就是它），不另建一份。
+      三，点确认盘点先在浏览器里检查，再弹 ConfirmDialog：写有几个 SKU 的账面会改、几个和账上一样，列出有差的 SKU 与架上差、不可售差；全都没有差时写账面不会改，不列表。点取消也弹，写已提交的点数会丢掉、账面不变、不能恢复。有还没提交的行时，两个对话框里各多一句填了还没提交的不算。
+      四，确认的正文是 reason_code 与填了的 note；取消没有正文。两种操作都只许同键重试、没有放弃；结果未知时另给重新读取这张单，读到已确认或已取消就照那个状态显示，还是未确认就留着原来那次提交、照样只能同键重试。一种操作在路上或结果未知时，另一种与提交点到的数都不能点。
+      五，确认成功后换成只读的盘点结果：绿色提示写改了几个 SKU、可用变少的点开 SKU 看未分配有没有小于 0，链到库存总览；下面是开单时间、备注、确认时间、原因、确认备注、盘点单 ID、同一张表（没有重新点），有差的 SKU 各给一个看流水的链接（用 CORE-TASK-176 的地址写法，最多 5 个）。打开时就已确认的没有绿色提示；带重放标记的另写这次提交之前已成功。已取消的写取消时间与账面没有改，提交过的点数还在表里。
+      六，被拒：COUNT_STALE 按 details.sku_ids 写有几个 SKU 要重新点，表里那几行标要重新点，重新提交过的去掉标记；COUNT_BELOW_COMMITMENTS 按 details.skus 列出账面、已预留、不可售与还差几件（shortfall），写先处理缺货的订单、再直接确认、不用重新点（去平台订单的链接由 CORE-TASK-141 加，本任务只写文字）；422 的 count_has_no_lines 写还没有提交；STATE_CONFLICT 自动重读，写别人刚确认或取消、你这次没有生效；COUNT_NOT_FOUND 换成没有这张单。其余的码用 errorText.ts，填的内容保留。
+      styles.css 补样式，组件里不写 style 属性。
+      明确不做：确认之后再改或撤回（契约没有，再有出入另开一张）；只确认其中几个 SKU。
+      上线后人工点检（不挡合并）：把 CORE-TASK-140 点检时开的那张取消。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
+      页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
+    status: ready
+    depends_on:
+      - CORE-TASK-140
+    acceptance_criteria:
+      - api/counts.ts 的测试：确认的正文（没填的备注不带键）与取消没有正文；没选原因、选其他没写备注都不发请求
+      - 盘点的三个原因代码与中英名称逐个核对，代码合契约 6.2 的格式，用 api/stockOps.ts 按代码取名称的函数取得到，有测试
+      - 确认对话框里会改几个、和账上一样几个、列哪几个 SKU 写成纯函数并有测试，含全都没有差
+      - COUNT_STALE、COUNT_BELOW_COMMITMENTS、count_has_no_lines、STATE_CONFLICT 的文字与下一步，中英各一份，有测试；要重新点的标记在重新提交后去掉，有测试
+      - 确认与取消结果未知时只能同键重试，重新读取后已确认或已取消就换成只读，有测试
+      - 确认后有差的 SKU 有到流水页的链接，打开后已选好 SKU，链接的生成有测试
+      - 输入框与下拉框都有关联的 label，没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
+    allowed_change_paths:
+      - frontend/src/api/counts.ts
+      - frontend/src/api/counts.test.ts
+      - frontend/src/api/stockOps.ts
+      - frontend/src/api/stockOps.test.ts
+      - frontend/src/pages/counts/CountPage.tsx
+      - frontend/src/pages/counts/CountConfirm.tsx
+      - frontend/src/styles.css
     allowed_commands:
       - tests.unit
       - lint.check
@@ -5823,28 +5884,86 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CORE-TASK-141
-    title: 后台平台订单页：列表与待处理视图、订单详情与事件，待处理重试、继续处理与关闭
+    title: 后台平台订单页：列表与待处理、有标记两个视图，订单详情写各行与经过
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节平台订单与待处理一行，契约 5.10 与 8.6 第 2 条后台对平台订单的操作。调 CORE-TASK-106 的 GET platform-orders 与单个读，CORE-TASK-108 的 retry、resume、close。 新页面 pages/platformOrders/PlatformOrdersPage.tsx（/admin/platform-orders：入口、阶段、标记的筛选，预设待处理与有标记两个视图）与 pages/platformOrders/PlatformOrderPage.tsx（订单头、各行、事件按时间列出；held 时显示三个按钮，结果按设计第 5 节显示）。 平台订单号只在正文与页面上显示，不进路径与查询串（路径用 platform_order_row_id）。 上线后人工点检（不挡合并）：打开待处理视图与一张订单的详情。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.9（Kelvin 2026-12-30 随视觉稿批准） 第 2.2 节平台订单与待处理一行，契约 5.10 与 8.6 第 2 条后台对平台订单的读接口。待处理的三个操作拆成 CORE-TASK-178（画完视觉稿后合计估计超过一个任务 1500 行的上限）。调 CORE-TASK-106 的 GET platform-orders 与 GET platform-orders/{platform_order_row_id}，平台名取 GET pools（都在 /api/v1/admin 下）。
+      外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-counts-orders/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 PlatformOrders、PlatformOrdersPhone，PlatformOrder、PlatformOrderPhone 与 PlatformOrderHeld、PlatformOrderHeldPhone 里除按钮与这张单要处理以外的部分，PlatformOrderStates 里视图、标记、平台自动更新的单与读取的几格。
+      一，新页面 pages/platformOrders/PlatformOrdersPage.tsx（/admin/platform-orders）：全部、待处理、有标记三个标签，下面是平台、阶段、标记三个筛选。待处理就是只选了阶段 held，有标记就是只选了标记 any，其余组合算全部；点标签时保留平台、换掉另两个筛选。标记的下拉是不限、有标记（any）与 11 种标记，没有没有标记这一项（接口不支持，视觉稿上的不照做）。
+      二，筛选放查询串的 channel_id、stage、attention，格式不对的当作没有；换筛选回到第一页，用 Pager 翻页，迟到的回答丢掉。平台下拉列本池全部 platform 入口，含已停用的。每条写平台订单号（链到详情）、平台、阶段、标记、待发货时间、更新时间；手机上每条一张卡片，不左右滑。平台入口在 GET pools 里找不到时写 channel_id。
+      三，新页面 pages/platformOrders/PlatformOrderPage.tsx（/admin/platform-orders/{platform_order_row_id}）：标题是平台订单号与阶段，下面三块：订单（平台、建立、待发货、更新时间，库存账里的订单号）、买了什么、经过。有标记的在上面写是什么标记、哪一步没有生效、照卖家后台核对；待处理的写还没扣库存与原因，处理的按钮由 CORE-TASK-178 加。
+      四，买了什么：平台行 ID、平台商品 ID 与规格 ID（减号写无规格）、SKU（编码链到 /admin/stock/{sku_id}，没挂上的写没挂上 SKU，编码没读到先写 ID）、件数、已取消、占用配额、加回配额，有已知差异的标出（接口不给说明文字）。
+      五，经过照接口给的顺序，最早的在最上面：收到时间、动作、来源（webhook 平台通知、pull 补拉、manual 人工登记）、结果（applied 已处理、ignored 不用处理、held 待处理、attention 没生效、还没处理的等待处理）、内容。内容从 payload 写：新订单写几行共几件，待发货且已处理的写已扣库存，取消、交运、退货验收写单据 ID（没有就写平台没有给 ID）与件数，整单取消写整张单；payload 认不得时只写动作。动作、来源、结果不认得的原样显示。
+      六，11 种标记的中英名称照 PlatformOrderStates，列表、详情与经过用同一套，写在 api/platformOrders.ts 并导出；附上原码，core_rejected 的结果码是 INSUFFICIENT_STOCK 时写库存不够，别的写没扣成库存；不认得的原样显示。
+      七，空的、读取中、读失败与没有这张订单照视觉稿；一张订单都没有时只写文字，去人工登记的链接与右上角的人工登记由 CORE-TASK-142 加，登记下一步由 CORE-TASK-180 加。平台订单号只在正文与页面上显示，不进路径与查询串。
+      八，接上盘点留下的去平台订单：pages/counts/CountPage.tsx 的 INBOX_NOT_DRAINED，pages/counts/CountConfirm.tsx 的 COUNT_BELOW_COMMITMENTS。src/App.tsx 的路由表加两页，src/components/Layout.tsx 的导航加平台订单（详情也让它为当前项）；styles.css 补样式，组件里不写 style 属性。
+      明确不做：重试、继续处理、关闭（CORE-TASK-178）；清除标记与记已知差异（CORE-TASK-147）；改正事件（CORE-TASK-164）；按订单号搜索（接口没有）。
+      上线后人工点检（不挡合并）：打开待处理视图，看到订单或没有待处理的平台订单。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
-      - CORE-TASK-140
+      - CORE-TASK-177
       - CORE-TASK-133
       - CORE-TASK-106
       - CORE-TASK-108
     acceptance_criteria:
-      - api/platformOrders.ts 的测试：列表与详情的解析（行与事件），三个操作无正文、带提交键
-      - 筛选与查询串互转只放入口 ID、阶段与标记值，有测试
-      - 三个操作的结果未知时只许同键重试，有测试
-      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
+      - api/platformOrders.ts 的测试：列表与详情的解析（行与事件），形状不对时算读失败
+      - 筛选与查询串互转只放入口 ID、阶段与标记值，不合格的当作没有；哪个标签为当前的判断，都有测试
+      - 11 种标记、四个阶段、五种动作、三种来源与各种结果的中英名称逐个核对，不认得的原样显示，有测试
+      - 经过里每种动作的内容各有测试，含整单取消、没有单据 ID 与 payload 认不得
+      - 平台订单号不出现在任何路径与查询串里，有测试
+      - 盘点的两处都有去平台订单的链接，地址正确
+      - 筛选框都有关联的 label，没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
       - frontend/src/api/platformOrders.ts
       - frontend/src/api/platformOrders.test.ts
       - frontend/src/pages/platformOrders/PlatformOrdersPage.tsx
       - frontend/src/pages/platformOrders/PlatformOrderPage.tsx
+      - frontend/src/pages/counts/CountPage.tsx
+      - frontend/src/pages/counts/CountConfirm.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
+      - frontend/src/styles.css
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-178
+    title: 后台待处理的平台订单：重试、继续处理与关闭，按原因给主按钮与下一步
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.9（Kelvin 2026-12-30 随视觉稿批准） 第 2.2 节平台订单与待处理一行、第 4.3 节，契约 5.10 后台的人工操作。从 CORE-TASK-141 拆出。调 CORE-TASK-108 的 POST platform-orders/{platform_order_row_id}/retry、resume、close，都没有正文（都在 /api/v1/admin 下）。
+      外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-counts-orders/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 PlatformOrderHeld、PlatformOrderHeldPhone 的这张单要处理，PlatformOrderStates 里重试、继续处理、关闭、不能这样处理、处理中与结果未知的几格。
+      一，CORE-TASK-141 的 pages/platformOrders/PlatformOrderPage.tsx 在阶段为 held 时，在订单那一块上面加这张单要处理，写成 pages/platformOrders/HeldOrderPanel.tsx：原因、下一步与重试、继续处理、关闭三个按钮，各有一句说明。标记是 unmapped 时主按钮是继续处理，写先去平台商品页挂上（链到 /admin/listings），其余的主按钮是重试。三个都能点，能不能做由服务端判。
+      二，关闭先弹 ConfirmDialog：先在卖家后台确认已经取消，关闭后不能恢复，占用的配额不加回。重试与继续处理不弹。
+      三，三个按钮共用一个提交键的状态机，一个在路上或结果未知时另两个都不能点；结果未知只许同键重试同一个操作、没有放弃，另给重新读取订单（读到阶段不是 held 就照新的显示、收起这一块；还是 held 时留着原来那次提交，照样只能同键重试）。
+      四，得到回答后用里面的 platform_order 换掉整页（为空时重读），再按操作、result 与换上来的阶段写一句，照视觉稿：重试后已确认写库存已扣；重试或继续处理后还是 held 的写仍在待处理与新的原因，库存不够时给去收货、去盘点；继续处理后回到未付款或已确认各一句；关闭后写已取消、配额没有加回。带重放标记的另写这次提交之前已成功。提示在换页或下一次操作时去掉。
+      五，被拒按 STATE_CONFLICT 的 details.reason 写 not_retryable、not_unmapped、still_unmapped、not_held、events_pending 五种，照视觉稿；not_held 自动重读。404 换成没有这张订单。其余的码用 errorText.ts。
+      styles.css 补样式，组件里不写 style 属性。
+      明确不做：一次处理几张单；在这里改配额或挂平台商品。
+      上线后人工点检（不挡合并）：有待处理的单时打开它，看到三个按钮，点关闭后选先不关；没有就跳过并照实写。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
+      页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
+    status: ready
+    depends_on:
+      - CORE-TASK-141
+      - CORE-TASK-108
+    acceptance_criteria:
+      - api/platformOrders.ts 的测试：三个操作的路径、没有正文、带提交键；同一个键不会用在两个操作上
+      - 主按钮按标记选哪一个、每种标记的下一步写成纯函数并有测试
+      - 得到回答后的提示按操作、结果与阶段分，每种各有测试，中英各一份，含重试后仍不够与带重放标记
+      - STATE_CONFLICT 的五种原因各有中英文字与测试，not_held 会重读
+      - 结果未知时只许同键重试同一个操作，另两个按钮不能点；重新读取后不是待处理就收起，有测试
+      - 没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
+    allowed_change_paths:
+      - frontend/src/api/platformOrders.ts
+      - frontend/src/api/platformOrders.test.ts
+      - frontend/src/pages/platformOrders/PlatformOrderPage.tsx
+      - frontend/src/pages/platformOrders/HeldOrderPanel.tsx
+      - frontend/src/styles.css
     allowed_commands:
       - tests.unit
       - lint.check
@@ -5852,28 +5971,130 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CORE-TASK-142
-    title: 后台平台订单人工登记页：按动作填写、复核后提交，可能重复时核对再交
+    title: 后台人工登记页：登记新订单与待发货，复核后提交，离开前提醒没登记完
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.4 节（人工登记）、PLATFORM_CHANNELS 第 6.2 节第 2、4 条，契约 5.10 的引用格式与后台的人工操作。调 CORE-TASK-106 的 POST platform-orders/events；入口取 GET pools，平台商品取 GET listings?channel_id=。 新页面 pages/platformOrders/RegisterPage.tsx（/admin/platform-orders/register）与 pages/platformOrders/RegisterReview.tsx（只读的复核）。动作：新订单、待发货、取消、交运、退货验收；交运、已确认后的取消与退货要填包裹、退款或退货 ID，或勾选平台没有给 ID；payload 的拼法照 CORE-TASK-106 引用的 parse_payload；发生时间作为 payload 的 platform_time 提交成带 Z 的 UTC 文本（设计 0.4 第 4.4 节的例外：输入框按 UTC+8 理解，页面换成 UTC），不用带偏移的写法。 复核返回修改不换键；作废清空草稿；草稿只在内存、离开页面有草稿时提示；POSSIBLE_DUPLICATE 显示可能重复的单据、勾选已核对后作为新提交再交；成功后跳到详情页。常驻提示只填编号与件数、不填顾客资料。另接上 CORE-TASK-175 留下的链接（视觉稿 docs/design/admin-go-live/ 的 GoLiveDone）：pages/stockImports/GoLivePage.tsx 上线后的第 1 步加去人工登记。 上线后人工点检（不挡合并）：填一单到复核页再作废（不提交）。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.9（Kelvin 2026-12-30 随视觉稿批准） 第 2.4 节（人工登记）、PLATFORM_CHANNELS 第 6.2 节第 2、4 条，契约 5.10 后台的人工操作。取消、交运与退货验收拆成 CORE-TASK-179，从订单详情进来的登记下一步为 CORE-TASK-180（画完视觉稿后合计估计超过一个任务 1500 行的上限）。调 CORE-TASK-106 的 POST platform-orders/events；平台取 GET pools，平台商品取 GET listings?channel_id=&status=active，全部读完（都在 /api/v1/admin 下）。
+      外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-counts-orders/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 Register、RegisterPhone、RegisterReview、RegisterReviewPhone，RegisterForms 的待发货与平台商品不在列表里两格，RegisterStates 里除可能重复与从订单详情进来以外的几格，OtherLinks 的第三格。
+      一，新页面 pages/platformOrders/RegisterPage.tsx（/admin/platform-orders/register）：平台（只列启用中的 platform 入口）、平台订单号（1 到 128 个字符、不含控制字符，首尾空白先去掉）、发生了什么。本任务只列新订单与待发货两个动作，另三个由 CORE-TASK-179 加。上面常驻只填平台给的编号和件数、不填顾客资料的提示。换动作保留平台与订单号；换平台清空选好的平台商品。
+      二，新订单：1 到 100 行，每行平台行 ID、平台商品（按 SKU 编码选，下面写商品 ID 与规格 ID）、件数。下拉列这个平台生效的平台商品，最后一项是没挂上 SKU、自己填 ID：填平台商品 ID 与规格 ID（没有规格填减号），旁边写可以登记但会停在待处理。待发货不用填行。两种都可填平台上的发生时间，不填就不带这个键。SKU 编码没读到时先写 ID。
+      三，点下一步：复核时全查一遍、一次全标出来，有一处不对就不进复核：没填、超过 128 个字符或含控制字符的 ID，行 ID 重复，件数不是 1 到 1000000 的整数。行里的 ID 去掉首尾空白再提交。
+      四，正文是 channel_id、platform_order_id、action、payload；payload 的拼法照 app/domain/platform_events.py 的 parse_payload，写在 api/manualEvents.ts。platform_time 用 lib/time.ts 的 localInputToUtc 换成带 Z 的 UTC 文本（设计第 4.4 节的例外），不用带偏移的写法。
+      五，pages/platformOrders/RegisterReview.tsx 是只读的复核，与表单同一个网址、换掉表单显示：平台、订单号、动作、发生时间、各行，写几行共几件；提交登记、返回修改、作废。返回修改不换键；作废先弹 ConfirmDialog，清空草稿并换新键。复核在这个网址里，刷新就没有了。
+      六，成功后去订单详情，路径用回答里的 platform_order_row_id（platform_order 为空时去列表），提示放 api/manualEvents.ts 的一个模块变量，pages/platformOrders/PlatformOrderPage.tsx 打开时取走、只在同一张订单时显示在最上面：按 result 与 result_code 分 applied、held、ignored、attention 四种，照视觉稿，标记名用 CORE-TASK-141 导出的；带重放标记的另写这次提交之前已成功。提示里的登记下一步按钮由 CORE-TASK-180 加。
+      七，被拒留在复核页，内容不丢：STATE_CONFLICT 的 missing_prior_action 按 details.missing 写先登记哪一步，order_held、auto_events_exist、events_pending 各一句；PLATFORM_ORDER_NOT_FOUND 写先登记新订单；422 与其余的码用 errorText.ts。去平台订单的链接到列表。结果未知只许同键重试，没有放弃，也不能返回修改，另给去平台订单看有没有登记上。
+      八，填了内容还没提交时，点导航、站内链接会先弹离开这一页；提交中与结果未知时也弹，正文改写不知道有没有登记上、离开后到平台订单里看，点去平台订单看的那个链接不弹。做法：api/manualEvents.ts 记着现在要不要问，src/App.tsx 的 navigate 先看它。关闭与刷新用浏览器自己的提示（beforeunload）；浏览器的后退拦不住，草稿就丢掉。退出登录不弹。草稿只在内存里。
+      九，接上别处留下的去人工登记：pages/platformOrders/PlatformOrdersPage.tsx 右上角与一张订单都没有时，pages/counts/StopShippingNotice.tsx，pages/stockImports/GoLivePage.tsx 上线后的第 1 步（文字同时照 OtherLinks 改成新订单、待发货）。src/App.tsx 的路由表与 src/components/Layout.tsx 的导航各加人工登记；styles.css 补样式，组件里不写 style 属性。平台订单号与各种 ID 不进路径与查询串。
+      明确不做：一次登记几张单；从 CSV 登记；草稿存到浏览器或服务端。
+      上线后人工点检（不挡合并）：填一张新订单到复核页再作废（不提交）。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
-      - CORE-TASK-141
+      - CORE-TASK-178
     acceptance_criteria:
-      - api/manualEvents.ts 的测试：五种动作各一条正文拼法（与 CORE-TASK-106 的 parse_payload 规则对上：行、平台商品与规格、件数、发生时间、包裹或退款或退货 ID、no_platform_id）
-      - 平台订单号 1 到 128 个字符、不含控制字符的检查有测试
-      - POSSIBLE_DUPLICATE 后再交时 confirm_possible_duplicate 为真且用新键，有测试
-      - 复核返回修改时提交键不变，作废后换键，有测试
-      - 上线切换页上线后的第 1 步有去人工登记的链接，地址正确
-      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
+      - api/manualEvents.ts 的测试：新订单与待发货的正文（与 parse_payload 的规则对上，时间是带 Z 的 UTC 文本，没填的不带键），自己填 ID 与规格为减号的行
+      - 浏览器里的检查有测试：订单号与 ID 为空、129 个字符、含控制字符，行 ID 重复，件数 0 与 1000001，一次全标出且进不了复核
+      - 复核返回修改时提交键不变，作废后换键；结果未知时只许同键重试、不能返回修改，有测试
+      - 四种 result 的提示与登记被拒的几种文字，中英各一份，有测试；提示只在同一张订单显示一次
+      - 离开前要不要问写成纯函数并有测试：没填、填了、提交中、结果未知、已成功
+      - 平台订单列表、盘点提示与上线切换页第 1 步都有去人工登记的链接，地址正确；第 1 步的文字写新订单与待发货
+      - 输入框与下拉框都有关联的 label，没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
-      - frontend/src/pages/stockImports/GoLivePage.tsx
       - frontend/src/api/manualEvents.ts
       - frontend/src/api/manualEvents.test.ts
       - frontend/src/pages/platformOrders/RegisterPage.tsx
       - frontend/src/pages/platformOrders/RegisterReview.tsx
+      - frontend/src/pages/platformOrders/PlatformOrdersPage.tsx
+      - frontend/src/pages/platformOrders/PlatformOrderPage.tsx
+      - frontend/src/pages/counts/StopShippingNotice.tsx
+      - frontend/src/pages/stockImports/GoLivePage.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
+      - frontend/src/styles.css
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-179
+    title: 后台人工登记加取消、交运与退货验收：填单据编号，可能重复时核对再交
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.9（Kelvin 2026-12-30 随视觉稿批准） 第 2.4 节（人工登记），契约 5.10 的引用格式与后台的人工操作。从 CORE-TASK-142 拆出。调 CORE-TASK-106 的 POST platform-orders/events（在 /api/v1/admin 下）。
+      外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-counts-orders/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 RegisterForms 里取消两格、交运与退货验收，RegisterStates 的有几处没填对与可能重复。
+      一，CORE-TASK-142 的 pages/platformOrders/RegisterPage.tsx 补上取消、交运、退货验收，五个动作照 Register 排。三种表单写成 pages/platformOrders/DocumentFields.tsx，CORE-TASK-180 与 CORE-TASK-164 要用同一套字段与拼法。
+      二，取消先选订单现在是还没扣库存还是已扣库存、还没寄。还没扣库存的选整张单（payload 不带 lines）或只取消几件（每行平台行 ID 与这一行累计已取消，不带件数与退款 ID）。已扣库存的填退款 ID，每行平台行 ID、这次取消（quantity）与累计已取消（cancelled_total，含这次，不能小于这次取消）。
+      三，交运填包裹 ID，每行平台行 ID 与这个包裹里的件数；写一个包裹登记一次。退货验收填退货 ID，每行还能卖的件数与不能卖的件数，都可以是 0 但不能都是 0。这三种都是 1 到 100 行，行 ID 不能重复。
+      四，平台没有给 ID：只用在已扣库存的取消、交运与退货验收，勾了就锁住并清空单据 ID，正文带 no_platform_id 为真。只在这个平台的 connection_mode 为 manual 时能勾（取 GET pools，api/stock.ts 已有的读法），别的模式不显示这一项。
+      五，检查、复核、提交、离开提醒都用 CORE-TASK-142 写好的；复核写出单据 ID 或平台没有给 ID，与各行件数。422 的 details.field 为 refund_id、package_id、return_id、no_platform_id 时回到表单标在那一格。
+      六，POSSIBLE_DUPLICATE：按 details.events 列出已登记的那几次与平台上的发生时间，勾选已核对、不是重复之后仍然登记才能点；再交时 confirm_possible_duplicate 为真，是新的一次提交、新键。返回修改或作废后勾选清掉。
+      styles.css 补样式，组件里不写 style 属性。
+      明确不做：从订单详情带出各行（CORE-TASK-180）；改正事件（CORE-TASK-164）；退货申请（人工登记没有这个动作）。
+      上线后人工点检（不挡合并）：选交运填到复核页再作废（不提交）。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
+      页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
+    status: ready
+    depends_on:
+      - CORE-TASK-142
+    acceptance_criteria:
+      - api/manualEvents.ts 的测试：取消的整张单、只取消几件、已扣库存三种，与交运、退货验收的正文，都与 parse_payload 的规则对上
+      - 平台没有给 ID 时正文不带单据 ID 且 no_platform_id 为真；只在人工模式能勾，有测试
+      - 浏览器里的检查有测试：没填单据 ID、累计已取消小于这次取消、退货两个件数都是 0、行 ID 重复，一次全标出且进不了复核
+      - POSSIBLE_DUPLICATE 后没勾选不能再交，再交时 confirm_possible_duplicate 为真且用新键；返回修改后勾选清掉，有测试
+      - 422 的 details.field 标到对应的格子，有测试
+      - 输入框与勾选框都有关联的 label，没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
+    allowed_change_paths:
+      - frontend/src/api/manualEvents.ts
+      - frontend/src/api/manualEvents.test.ts
+      - frontend/src/pages/platformOrders/RegisterPage.tsx
+      - frontend/src/pages/platformOrders/RegisterReview.tsx
+      - frontend/src/pages/platformOrders/DocumentFields.tsx
+      - frontend/src/styles.css
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-180
+    title: 后台订单详情加登记下一步：自动带出平台、订单号与各行，只填这一步的内容
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.9（Kelvin 2026-12-30 随视觉稿批准） 第 2.1 节（人工登记带订单的网址）、第 2.4 节的登记下一步，契约 5.10 第 4 步的阶段判定与后台的人工操作。从 CORE-TASK-142 拆出。读 GET platform-orders/{platform_order_row_id}，提交仍是 CORE-TASK-106 的 POST platform-orders/events（都在 /api/v1/admin 下），不改后端。
+      外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-counts-orders/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 RegisterNext、RegisterNextPhone，PlatformOrder、PlatformOrderPhone 与 PlatformOrderHeld、PlatformOrderHeldPhone 右上角的按钮，PlatformOrderStates 的什么时候有登记下一步，RegisterForms 与 RegisterStates 里从订单详情进来的几格和登记成功的按钮。
+      一，能登记哪几个动作写成纯函数，放 api/manualEvents.ts，按订单详情判：未付款是待发货、取消；待处理是取消，ready_at 为空时另加待发货；已确认是取消、交运、退货验收；已取消没有。这张单的事件里有来源为 webhook 或 pull 的，只有已确认时能登记退货验收，别的阶段没有。这只决定显示，能不能做由服务端判。
+      二，pages/platformOrders/PlatformOrderPage.tsx 右上角：有能登记的动作才给登记下一步，待处理时是白底按钮（主按钮留给 CORE-TASK-178 的），有标记的已确认单照样给。登记成功后的提示里也给这个按钮。入口已停用（GET pools 的 status 不是 active）时不给，直接打开网址时写这个平台已停用。
+      三，网址是 /admin/platform-orders/register 带查询串 platform_order_row_id，只有这一个参数，订单号不进网址；格式不对的当作没有、显示原来的登记页。带着它时由新页面 pages/platformOrders/RegisterNextPage.tsx 显示，导航让平台订单为当前项，上面给返回订单。打开时重读订单，读失败给重试、不显示表单，不存在写没有这张订单，没有能登记的动作写没有要登记的并给返回订单。
+      四，上面写平台、订单号、阶段，都不能改；动作只列能登记的，只有一个时直接选好。取消按阶段知道扣没扣过库存，不再问订单现在：未付款与待处理选整张单或只取消几件，已确认填退款 ID。
+      五，各行从订单带出平台行 ID、SKU、件数与已取消，只填这一步的件数，不预填；没涉及的行空着、不进正文，至少填一行。取消要同时填这次取消与累计已取消，退货验收一格填了另一格空着算 0。手机上每行一张卡片。单据 ID、平台没有给 ID、发生时间、检查与正文都用 CORE-TASK-179 的。待发货与整张单取消没有行。
+      六，复核、提交、被拒、可能重复、离开提醒都用 CORE-TASK-142、179 写好的；复核里作废回到订单详情。成功后回订单详情，提示与 CORE-TASK-142 相同。提交时订单已经变了的由服务端拒绝，照那里的文字写，另给重新读取订单（填的内容会清空，写明）。
+      七，RegisterPage.tsx 的动作下面加一句：登记过的单从订单详情点登记下一步，各行会自动带出来，链到平台订单列表。styles.css 补样式，组件里不写 style 属性。
+      明确不做：预填件数；替管理员选动作（只有一个时除外）；自动登记。
+      上线后人工点检（不挡合并）：从一张人工登记的单点登记下一步，看到各行已带出，再作废（没有这样的单就跳过并照实写）。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
+      页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
+    status: ready
+    depends_on:
+      - CORE-TASK-179
+    acceptance_criteria:
+      - 能登记哪几个动作有测试：四个阶段，待处理分有没有登记过待发货，有自动来的事件的四个阶段各一条
+      - 网址只带 platform_order_row_id，不合格的当作没有，生成与解析有测试；订单号不出现在网址里
+      - 从带出的行拼正文有测试：空着的行不进正文，一行都没填不发请求，退货一格空着算 0，取消只填一格标出错误
+      - 未付款、待处理与已确认的取消各得到对应的正文（整张单、只取消几件、带退款 ID），有测试
+      - 没有能登记的动作、入口已停用、订单读失败与不存在时都不显示表单
+      - 输入框都有关联的 label，没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
+    allowed_change_paths:
+      - frontend/src/api/manualEvents.ts
+      - frontend/src/api/manualEvents.test.ts
+      - frontend/src/pages/platformOrders/RegisterPage.tsx
+      - frontend/src/pages/platformOrders/RegisterNextPage.tsx
+      - frontend/src/pages/platformOrders/RegisterReview.tsx
+      - frontend/src/pages/platformOrders/DocumentFields.tsx
+      - frontend/src/pages/platformOrders/PlatformOrderPage.tsx
+      - frontend/src/App.tsx
+      - frontend/src/styles.css
     allowed_commands:
       - tests.unit
       - lint.check
@@ -5881,25 +6102,44 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CORE-TASK-143
-    title: 后台人工核对页：各人工模式入口的逾期状态与核对记录，记一次人工核对
+    title: 后台人工核对页：各平台的逾期状态与核对记录，记一次人工核对
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.2（Kelvin 2026-11-24 批准） 第 2.2 节人工核对一行，契约 3.2 的人工核对与逾期规则，PLATFORM_CHANNELS 第 6.2 节第 3 条。调 CORE-TASK-109 的 GET 与 POST manual-checks；入口取 CORE-TASK-100 的 GET pools。 新页面 pages/manualChecks/ManualChecksPage.tsx（/admin/manual-checks：每个 platform 入口一栏，显示服务端给的 overdue 与最近的核对，翻页看更早的）。表单：起止时间（起点默认上一次的 checked_until）、是否发现差异、说明；填到现在按钮填浏览器时间减 1 分钟；结束时间晚于服务器时间的 422 显示对应提示。 上线后人工点检（不挡合并）：页面显示两个入口的逾期状态。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表与 src/components/Layout.tsx 的导航里各加一行。
+      按 docs/ADMIN_FRONTEND.md 0.9（Kelvin 2026-12-30 随视觉稿批准） 第 2.2 节人工核对一行，契约 3.2 的人工核对与逾期规则，PLATFORM_CHANNELS 第 6.2 节第 3 条。调 CORE-TASK-109 的 GET 与 POST manual-checks；平台与模式取 CORE-TASK-100 的 GET pools（都在 /api/v1/admin 下）。
+      外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-counts-orders/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 ManualChecks、ManualChecksPhone、ManualCheckStates。估计不超过 1500 行，不拆。
+      一，新页面 pages/manualChecks/ManualChecksPage.tsx（/admin/manual-checks）：每个 platform 入口一栏，桌面两栏并排，手机上下排，写成 pages/manualChecks/ChannelChecks.tsx；两栏各读各的，一栏读失败只换掉这一栏并给重试，不写成没有逾期。上面写至少每 12 小时核对一次，给去平台订单、去人工登记。
+      二，每栏写逾期标记（只用服务端给的 overdue，不在浏览器算）、上次核对到的时间、已逾期时的后果、表单与最近的核对（从、到、有没有差异、说明），用 Pager 看更早的。上次核对到取第一页第一条的 checked_until，翻页时不变；第一页与 overdue 由同一次读取得到。
+      三，GET pools 的 connection_mode 为 auto 的写自动模式，status 不是 active 的写已停用，这两种都不显示表单与逾期，只列以前的核对。没有连接（connection_mode 为空）的照人工模式显示。没有 platform 入口时写还没有平台入口。
+      四，表单：从（缺省是上次的 checked_until，从没核对过时空着，写填开始人工登记的时间）、核对到、有没有差异（二选一，不预先选好）、说明（可不填，备注的规则同 CORE-TASK-139）。填到现在填浏览器时间减 1 分钟。两个时间必填，从要早于核对到，没选有没有差异，都在浏览器里标出、不发请求。
+      五，正文是 channel_id、checked_from、checked_until（按 UTC+8 理解，带加八小时的偏移）、found_discrepancy（布尔）与填了的 note。结束时间晚于服务器当前时间等 422 写结束时间不能晚于服务器当前时间，标在核对到；STATE_CONFLICT 的 channel_not_active 写这个平台入口已停用。其余的码用 errorText.ts，填的内容保留。
+      六，成功后写已记下哪个平台、核对到什么时候，有差异的给去人工登记；重读这一栏的第一页，从换成这次核对到的时间，其余清空。重读失败时成功的提示还在，只写记录没有读到。带重放标记的另写这次提交之前已成功。结果未知可用同一提交重试，也可放弃；放弃后填的内容还在，重读记录，先看最近的核对里有没有。
+      src/App.tsx 的路由表与 src/components/Layout.tsx 的导航各加一项；styles.css 补样式，组件里不写 style 属性。
+      明确不做：顶栏的逾期横幅（CORE-TASK-145）；改或删核对记录（接口没有）；在这页切换模式（CORE-TASK-144）。
+      上线后人工点检（不挡合并）：页面显示两个平台的逾期状态，不提交。
+      页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
-      - CORE-TASK-142
+      - CORE-TASK-180
       - CORE-TASK-133
+      - CORE-TASK-100
       - CORE-TASK-109
     acceptance_criteria:
-      - api/manualChecks.ts 的测试：列表解析含 overdue，游标原样传；正文的时间带 +08:00、checked_from 早于 checked_until 的检查
-      - 逾期只用服务端的 overdue，不在浏览器算（代码里没有据时钟判断逾期的逻辑）
-      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表
+      - api/manualChecks.ts 的测试：列表解析含 overdue，游标原样传；正文的时间带加八小时的偏移，没填的说明不带键，found_discrepancy 是布尔
+      - 浏览器里的检查有测试：没填时间、从不早于核对到、没选有没有差异，一次全标出且不发请求
+      - 填到现在是给定时刻减 1 分钟，按马来西亚时间写进输入框，有测试
+      - 逾期只用服务端的 overdue，代码里没有据时钟判断逾期的逻辑；自动模式、已停用、没有连接、从没核对过各显示什么写成纯函数并有测试
+      - 两栏互不影响：一栏读失败、提交中或结果未知时另一栏照常，有测试
+      - 时间过晚与 channel_not_active 的文字中英各一份，有测试；放弃后换新提交键、内容保留
+      - 输入框与单选都有关联的 label，没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
     allowed_change_paths:
       - frontend/src/api/manualChecks.ts
       - frontend/src/api/manualChecks.test.ts
       - frontend/src/pages/manualChecks/ManualChecksPage.tsx
+      - frontend/src/pages/manualChecks/ChannelChecks.tsx
       - frontend/src/App.tsx
       - frontend/src/components/Layout.tsx
+      - frontend/src/styles.css
     allowed_commands:
       - tests.unit
       - lint.check
@@ -6131,12 +6371,12 @@ tasks:
   - id: CORE-TASK-164
     title: 后台平台订单详情加改正事件：事件上的改正与已改正标记，改正表单与复核
     purpose: >-
-      按 docs/ADMIN_FRONTEND.md 0.4（Kelvin 2026-12-07 批准） 第 2.5 节，契约 5.10 的改正事件。调 CORE-TASK-161 的 POST platform-orders/{platform_order_row_id}/corrections；订单详情的每个事件带 corrects_event_row_id（不是改正事件为 null）。 一，详情页 pages/platformOrders/PlatformOrderPage.tsx：事件按 corrects_event_row_id 连起来，改正事件那一行写改正第 n 条（n 是被改正的事件在本页事件列表里的序号，点了跳到那一行），被改正的事件写已改正并带上改正那一条的结果（applied 已生效、ignored 已忽略、attention 仍被拒），链到那一条；指向的事件不在这张订单的事件里时只显示它的 ID。改正按钮的显示条件：订单 stage 为 committed 且 attention 非空，这个事件 result 为 attention、动作是 shipped、cancelled、return_received 之一、还没有事件指向它；改正事件自己被拒时按钮出现在它上面。条件只决定显示，能不能做由服务端判。api/platformOrders.ts 的事件解析加 corrects_event_row_id。 二，新页面 pages/platformOrders/EventCorrectionPage.tsx（路径为 platform-orders 下订单行 ID 再接 corrections/new，查询串只有 event_row_id）与只读的复核 pages/platformOrders/EventCorrectionReview.tsx。打开时读订单详情、按上面的条件再判一次，不满足不显示表单、写明原因并链回详情。动作取被改正事件的，只显示不能改；字段与人工登记同一动作的相同，payload 用 CORE-TASK-142 的 api/manualEvents.ts 的拼法；预填被改正事件的 payload（表单认不得的键不带过去），发生时间预填 payload 里的 platform_time：没动时原样带回原文，改了的把输入的 UTC+8 时间换成带 Z 的 UTC 文本（设计第 4.4 节的例外）；这个换算写在 api/eventCorrections.ts 里，不依赖 api/manualEvents.ts 对时间的处理。交运的包裹 ID、取消的退款 ID 与各行件数、退货验收的退货 ID 必填；平台没有给 ID 只在这个入口的连接为人工模式时显示（模式用 CORE-TASK-144 的 api/connections.ts 读连接列表）。复核并排显示原 payload 与将提交的 payload、标出改了的项；返回修改不换键，作废清空草稿；常驻提示不填顾客资料。正文为 corrects_event_row_id、payload、no_platform_id、confirm_possible_duplicate。 三，结果：成功后回详情并用响应里的 platform_order 刷新，按 result 给一句（applied、ignored、attention 三种），都另写一句改正不清除这张订单的待处理标记。被拒照设计第 2.5 节的表：STATE_CONFLICT 的 not_committed（写出 stage）、attention_cleared、not_correctable、already_corrected（链到 corrected_by）、events_pending；422 的 field 为 lines、单据 ID 的键或 no_platform_id 时标到字段，为 payload 时显示在表单顶部；POSSIBLE_DUPLICATE 核对后勾选再交、用新键；404 与 503 照设计第 5.4、4.1 节。结果未知只许同键重试。连法、显示条件、预填与正文拼法、被拒的文字都写在新模块 api/eventCorrections.ts 里。 平台订单号与各种单据 ID 只在请求体里，不进路径与查询串。api/manualEvents.ts 只为复用导出已有的函数，不改行为。 明确不做：清除待处理标记与记已知差异（CORE-TASK-147）；人工登记页；后端。 上线后人工点检（不挡合并）：打开一张已确认订单的详情，事件列表照常显示，没有被拒的事件时不出现改正按钮。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表里加一行，不加导航项。
+      按 docs/ADMIN_FRONTEND.md 0.4（Kelvin 2026-12-07 批准） 第 2.5 节，契约 5.10 的改正事件。调 CORE-TASK-161 的 POST platform-orders/{platform_order_row_id}/corrections；订单详情的每个事件带 corrects_event_row_id（不是改正事件为 null）。 一，详情页 pages/platformOrders/PlatformOrderPage.tsx：事件按 corrects_event_row_id 连起来，改正事件那一行写改正第 n 条（n 是被改正的事件在本页事件列表里的序号，点了跳到那一行），被改正的事件写已改正并带上改正那一条的结果（applied 已生效、ignored 已忽略、attention 仍被拒），链到那一条；指向的事件不在这张订单的事件里时只显示它的 ID。改正按钮的显示条件：订单 stage 为 committed 且 attention 非空，这个事件 result 为 attention、动作是 shipped、cancelled、return_received 之一、还没有事件指向它；改正事件自己被拒时按钮出现在它上面。条件只决定显示，能不能做由服务端判。api/platformOrders.ts 的事件解析加 corrects_event_row_id。 二，新页面 pages/platformOrders/EventCorrectionPage.tsx（路径为 platform-orders 下订单行 ID 再接 corrections/new，查询串只有 event_row_id）与只读的复核 pages/platformOrders/EventCorrectionReview.tsx。打开时读订单详情、按上面的条件再判一次，不满足不显示表单、写明原因并链回详情。动作取被改正事件的，只显示不能改；字段与人工登记同一动作的相同，payload 用 CORE-TASK-179 的 api/manualEvents.ts 的拼法；预填被改正事件的 payload（表单认不得的键不带过去），发生时间预填 payload 里的 platform_time：没动时原样带回原文，改了的把输入的 UTC+8 时间换成带 Z 的 UTC 文本（设计第 4.4 节的例外）；这个换算写在 api/eventCorrections.ts 里，不依赖 api/manualEvents.ts 对时间的处理。交运的包裹 ID、取消的退款 ID 与各行件数、退货验收的退货 ID 必填；平台没有给 ID 只在这个入口的连接为人工模式时显示（模式用 CORE-TASK-144 的 api/connections.ts 读连接列表）。复核并排显示原 payload 与将提交的 payload、标出改了的项；返回修改不换键，作废清空草稿；常驻提示不填顾客资料。正文为 corrects_event_row_id、payload、no_platform_id、confirm_possible_duplicate。 三，结果：成功后回详情并用响应里的 platform_order 刷新，按 result 给一句（applied、ignored、attention 三种），都另写一句改正不清除这张订单的待处理标记。被拒照设计第 2.5 节的表：STATE_CONFLICT 的 not_committed（写出 stage）、attention_cleared、not_correctable、already_corrected（链到 corrected_by）、events_pending；422 的 field 为 lines、单据 ID 的键或 no_platform_id 时标到字段，为 payload 时显示在表单顶部；POSSIBLE_DUPLICATE 核对后勾选再交、用新键；404 与 503 照设计第 5.4、4.1 节。结果未知只许同键重试。连法、显示条件、预填与正文拼法、被拒的文字都写在新模块 api/eventCorrections.ts 里。 平台订单号与各种单据 ID 只在请求体里，不进路径与查询串。api/manualEvents.ts 只为复用导出已有的函数，不改行为。 明确不做：清除待处理标记与记已知差异（CORE-TASK-147）；人工登记页；后端。 上线后人工点检（不挡合并）：打开一张已确认订单的详情，事件列表照常显示，没有被拒的事件时不出现改正按钮。 页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。新页面在 src/App.tsx 的路由表里加一行，不加导航项。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
     status: ready
     depends_on:
       - CORE-TASK-148
-      - CORE-TASK-142
+      - CORE-TASK-179
       - CORE-TASK-144
       - CORE-TASK-147
       - CORE-TASK-161
