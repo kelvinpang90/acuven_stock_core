@@ -21,6 +21,8 @@ import { ReloginDialog } from "./components/ReloginDialog";
 import { Notice } from "./components/display";
 import { LangProvider, useLang, type Text } from "./lib/lang";
 import { HOME_PATH, createAppHistory, loginHref, resolve, type PageName } from "./lib/router";
+import { CATALOG_TITLE, CatalogSearchPage } from "./pages/catalog/CatalogSearchPage";
+import { SKU_PAGE_TITLE, SkuPage } from "./pages/catalog/SkuPage";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
 import { SKU_ALLOCATION_TITLE, SkuAllocationPage } from "./pages/stock/SkuAllocationPage";
 import { STOCK_OVERVIEW_TITLE, StockOverviewPage } from "./pages/stock/StockOverviewPage";
@@ -31,6 +33,8 @@ const RETRY: Text = { zh: "重试", en: "Retry" };
 interface PageContext {
   /** 路径参数（已解码）。 */
   readonly params: Readonly<Record<string, string>>;
+  /** 地址栏的查询串（含 `?`，没有为空串）：列表页的筛选条件。 */
+  readonly search: string;
   /** 站内跳转（`pushState`）。 */
   readonly navigate: (to: string) => void;
 }
@@ -59,6 +63,21 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
       const skuId = params.sku_id ?? "";
       // 换了 SKU 就换一份页面状态（表单、提交键与两块列表）。
       return <SkuAllocationPage key={skuId} skuId={skuId} onNavigate={navigate} />;
+    },
+  },
+  catalog: {
+    title: CATALOG_TITLE,
+    ownHeading: true,
+    render: ({ search, navigate }) => <CatalogSearchPage search={search} onNavigate={navigate} />,
+  },
+  catalogSku: {
+    title: SKU_PAGE_TITLE,
+    ownHeading: true,
+    nav: "catalog",
+    render: ({ params, navigate }) => {
+      const skuId = params.sku_id ?? "";
+      // 换了 SKU 就换一份页面状态（表单与两个提交键）。
+      return <SkuPage key={skuId} skuId={skuId} onNavigate={navigate} />;
     },
   },
 };
@@ -219,7 +238,7 @@ function Root() {
             signingOut={signingOut}
             signOutError={signOutError}
           >
-            {view.def.render({ params: view.params, navigate })}
+            {view.def.render({ params: view.params, search, navigate })}
           </Layout>
           <ReloginDialog
             open={relogin}
