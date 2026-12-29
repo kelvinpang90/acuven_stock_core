@@ -42,6 +42,10 @@ export const NAV: readonly NavGroup[] = [
     label: { zh: "总览", en: "Overview" },
     items: [{ page: "stock", label: { zh: "库存总览", en: "Stock overview" } }],
   },
+  {
+    label: { zh: "目录", en: "Catalog" },
+    items: [{ page: "catalog", label: { zh: "商品与 SKU", en: "Products and SKUs" } }],
+  },
 ];
 
 const MAIN_NAV: Text = { zh: "主导航", en: "Main navigation" };
