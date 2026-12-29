@@ -9,8 +9,11 @@ import {
   PREVIEW_FILTERS,
   PREVIEW_SUBMISSION,
   RESULT_FILTERS,
+  SPLIT,
   bodyBytes,
   canConfirm,
+  columnProblem,
+  columnProblemOf,
   confirmLabel,
   confirmPath,
   confirmStep,
@@ -32,6 +35,7 @@ import {
   noRowsText,
   noneCreatedDetail,
   notImportedTitle,
+  parseImportCsv,
   postConfirm,
   postPreview,
   previewOutcome,
@@ -41,6 +45,7 @@ import {
   priceBody,
   productCount,
   readImport,
+  readFileText,
   readImportAnswer,
   readImportFile,
   readImportText,
@@ -852,5 +857,41 @@ describe("请求", () => {
     // 商品与 SKU 列表没有内容时链到这里。
     expect(importNewHref()).toBe("/admin/catalog/imports/new");
     expect(importHref("imp_1")).toBe("/admin/catalog/imports/imp_1");
+  });
+});
+
+// --- 与导入期初共用的读法（CORE-TASK-138） ---
+
+describe("共用的读法", () => {
+  it("列名按给的必填与可选列判；目录导入的列不变", () => {
+    expect(columnProblemOf(["sku_code", "stock"], ["sku_code", "quantity"], [])).toEqual({
+      kind: "columns",
+      missing: ["quantity"],
+      unknown: ["stock"],
+    });
+    expect(columnProblemOf(["quantity", "sku_code"], ["sku_code", "quantity"], [])).toBeNull();
+    expect(columnProblem(HEADER.split(","))).toBeNull();
+  });
+
+  it("CSV 的错误、列名与没有行依次挡下，通过的给 lib/csv.ts 的行", () => {
+    expect(parseImportCsv("", ["a"], [])).toEqual({ ok: false, problem: { kind: "csv", error: { kind: "empty" } } });
+    expect(parseImportCsv("b\n1", ["a"], [])).toEqual({
+      ok: false,
+      problem: { kind: "columns", missing: ["a"], unknown: ["b"] },
+    });
+    expect(parseImportCsv("a\n", ["a"], [])).toEqual({ ok: false, problem: { kind: "noRows" } });
+    expect(parseImportCsv("a\n\nx", ["a"], [])).toEqual({ ok: true, rows: [{ line: 3, fields: { a: "x" } }] });
+  });
+
+  it("读文件：先看大小，再严格按 UTF-8 解码", () => {
+    expect(readFileText(encode("a"))).toEqual({ ok: true, text: "a" });
+    expect(readFileText(new Uint8Array([0xff]))).toEqual({ ok: false, problem: { kind: "notUtf8" } });
+    expect(readFileText(new Uint8Array(MAX_BODY_BYTES + 1))).toEqual({ ok: false, problem: { kind: "tooLarge" } });
+  });
+
+  it("超过 100 行的下一步可以另给；不给时照目录导入写", () => {
+    const problem = { kind: "csv", error: { kind: "tooManyRows", rows: 101, max: 100 } } as const;
+    expect(fileProblemText(problem, { tooManyRowsDetail: SPLIT }).detail).toEqual(SPLIT);
+    expect(fileProblemText(problem).detail.zh).toBe("拆成几个文件，分几次导入。同一个商品的行要放在同一个文件里。");
   });
 });

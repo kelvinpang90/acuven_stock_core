@@ -51,6 +51,13 @@ export const NAV: readonly NavGroup[] = [
       { page: "listings", label: { zh: "平台商品", en: "Platform listings" } },
     ],
   },
+  {
+    label: { zh: "库存", en: "Stock" },
+    items: [
+      // 先指到选文件页，选文件页与一次导入的页都标这一项；上线切换页做好后（CORE-TASK-175）改指到那一页。
+      { page: "stockImportNew", label: { zh: "期初与上线切换", en: "Opening and go-live" } },
+    ],
+  },
 ];
 
 const MAIN_NAV: Text = { zh: "主导航", en: "Main navigation" };

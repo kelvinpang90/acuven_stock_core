@@ -2,8 +2,9 @@
 // 在浏览器里读出 CSV、挡下不发请求的几种问题、把每行拼成预览的正文；预览、查看与确认（CORE-TASK-101 沿用 /v1 的路径，
 // 前缀 /api/v1/admin）；导入表示的解析、能不能确认、逐行结果的说明与筛选、确认之后的计数。都是导出的纯函数
 // （catalogImports.test.ts），页面只接线。文字返回中英两份（Text），不返回选好语言的字符串。
+// 读文件、挡下 CSV 与列名的问题、这些问题的写法与回答的拒绝原因，导入期初（api/stockImports.ts）也用。
 
-import { parseCsv, type CsvError } from "../lib/csv";
+import { parseCsv, type CsvError, type CsvRow } from "../lib/csv";
 import { NETWORK_ERROR_TEXT, errorText } from "../lib/errorText";
 import type { Text } from "../lib/lang";
 import { request, type Answer, type ApiError } from "../lib/request";
@@ -38,7 +39,6 @@ export function importHref(importId: string): string {
 /** 五个必填列与两个可以整列没有的列（契约 §2.3 正文）；列名与正文字段名相同。 */
 export const REQUIRED_COLUMNS = ["external_ref", "product_ref", "product_name", "sku_code", "sku_name"] as const;
 export const OPTIONAL_COLUMNS = ["barcode", "reference_price"] as const;
-const KNOWN_COLUMNS: ReadonlySet<string> = new Set([...REQUIRED_COLUMNS, ...OPTIONAL_COLUMNS]);
 
 /** 文件与拼好的正文都不超过 128 KiB（按 UTF-8 字节数，第 5.2 节的 413）。 */
 export const MAX_BODY_BYTES = 128 * 1024;
@@ -101,14 +101,52 @@ export function decodeUtf8(bytes: Uint8Array): string | null {
 }
 
 /** 正文按 JSON 发出时的 UTF-8 字节数（同 lib/request.ts 的 `JSON.stringify`）。 */
-export function bodyBytes(body: PreviewBody): number {
+export function bodyBytes(body: unknown): number {
   return new TextEncoder().encode(JSON.stringify(body)).length;
 }
 
-export function columnProblem(columns: readonly string[]): FileProblem | null {
-  const missing = REQUIRED_COLUMNS.filter((column) => !columns.includes(column));
-  const unknown = columns.filter((column) => !KNOWN_COLUMNS.has(column));
+/** 列名对不对：必填的少了哪些、不认识的有哪些，一次全列出。 */
+export function columnProblemOf(
+  columns: readonly string[],
+  required: readonly string[],
+  optional: readonly string[],
+): FileProblem | null {
+  const known: ReadonlySet<string> = new Set([...required, ...optional]);
+  const missing = required.filter((column) => !columns.includes(column));
+  const unknown = columns.filter((column) => !known.has(column));
   return missing.length === 0 && unknown.length === 0 ? null : { kind: "columns", missing, unknown };
+}
+
+export function columnProblem(columns: readonly string[]): FileProblem | null {
+  return columnProblemOf(columns, REQUIRED_COLUMNS, OPTIONAL_COLUMNS);
+}
+
+export type FileTextResult = { readonly ok: true; readonly text: string } | { readonly ok: false; readonly problem: FileProblem };
+
+/** 读出来的文件内容：先看大小，再严格按 UTF-8 解码。 */
+export function readFileText(bytes: Uint8Array): FileTextResult {
+  const size = fileSizeProblem(bytes.length);
+  if (size !== null) return { ok: false, problem: size };
+  const text = decodeUtf8(bytes);
+  return text === null ? { ok: false, problem: { kind: "notUtf8" } } : { ok: true, text };
+}
+
+export type CsvRowsResult =
+  | { readonly ok: true; readonly rows: readonly CsvRow[] }
+  | { readonly ok: false; readonly problem: FileProblem };
+
+/** 解码之后的文字：CSV 的错误（含超过 100 行）、列名与没有行在这里挡下。 */
+export function parseImportCsv(
+  text: string,
+  required: readonly string[],
+  optional: readonly string[],
+): CsvRowsResult {
+  const parsed = parseCsv(text);
+  if (!parsed.ok) return { ok: false, problem: { kind: "csv", error: parsed.error } };
+  const columns = columnProblemOf(parsed.columns, required, optional);
+  if (columns !== null) return { ok: false, problem: columns };
+  if (parsed.rows.length === 0) return { ok: false, problem: { kind: "noRows" } };
+  return { ok: true, rows: parsed.rows };
 }
 
 // 三个大写字母的币种、一个空格、金额（去掉首尾空白之后）。
@@ -153,11 +191,8 @@ export function productCount(rows: readonly ImportRowBody[]): number {
 
 /** 解码之后的文字：CSV 的错误、列名、没有行、超过 100 行与正文太大都在这里挡下。行里的其他问题留给服务端预览。 */
 export function readImportText(text: string): FileResult {
-  const parsed = parseCsv(text);
-  if (!parsed.ok) return { ok: false, problem: { kind: "csv", error: parsed.error } };
-  const columns = columnProblem(parsed.columns);
-  if (columns !== null) return { ok: false, problem: columns };
-  if (parsed.rows.length === 0) return { ok: false, problem: { kind: "noRows" } };
+  const parsed = parseImportCsv(text, REQUIRED_COLUMNS, OPTIONAL_COLUMNS);
+  if (!parsed.ok) return parsed;
   const rows = parsed.rows.map((row) => rowBody(row.fields));
   const body: PreviewBody = { rows };
   if (bodyBytes(body) > MAX_BODY_BYTES) return { ok: false, problem: { kind: "tooLarge" } };
@@ -166,11 +201,8 @@ export function readImportText(text: string): FileResult {
 
 /** 读出来的文件内容。 */
 export function readImportFile(bytes: Uint8Array): FileResult {
-  const size = fileSizeProblem(bytes.length);
-  if (size !== null) return { ok: false, problem: size };
-  const text = decodeUtf8(bytes);
-  if (text === null) return { ok: false, problem: { kind: "notUtf8" } };
-  return readImportText(text);
+  const read = readFileText(bytes);
+  return read.ok ? readImportText(read.text) : read;
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -197,7 +229,16 @@ export function fileSummaryText(rowCount: number, products: number): Text {
   };
 }
 
-const SPLIT: Text = { zh: "拆成几个文件，分几次导入。", en: "Split it into smaller files and import them one by one." };
+export const SPLIT: Text = { zh: "拆成几个文件，分几次导入。", en: "Split it into smaller files and import them one by one." };
+const SPLIT_BY_PRODUCT: Text = {
+  zh: `${SPLIT.zh}同一个商品的行要放在同一个文件里。`,
+  en: `${SPLIT.en} Keep all rows of the same product in one file.`,
+};
+
+export interface ProblemTextOptions {
+  /** 超过 100 行时的下一步；目录导入另写同一个商品放在同一个文件里。 */
+  readonly tooManyRowsDetail?: Text;
+}
 const QUOTE_DETAIL: Text = {
   zh: "内容里本来就有双引号时，要写成两个。",
   en: "If the text itself contains a double quote, write it twice.",
@@ -207,7 +248,7 @@ const COLUMNS_DETAIL: Text = {
   en: "Correct the names as shown in “How to write the file” and delete extra columns.",
 };
 
-function csvProblemText(error: CsvError): { title: Text; detail: Text } {
+function csvProblemText(error: CsvError, tooManyRowsDetail: Text): { title: Text; detail: Text } {
   switch (error.kind) {
     case "empty":
       return {
@@ -256,10 +297,7 @@ function csvProblemText(error: CsvError): { title: Text; detail: Text } {
           zh: `文件有 ${String(error.rows)} 行，一次最多 ${String(error.max)} 行`,
           en: `The file has ${String(error.rows)} rows. The limit is ${String(error.max)} at a time.`,
         },
-        detail: {
-          zh: `${SPLIT.zh}同一个商品的行要放在同一个文件里。`,
-          en: `${SPLIT.en} Keep all rows of the same product in one file.`,
-        },
+        detail: tooManyRowsDetail,
       };
     case "notInteger":
       // 目录导入没有整数列，不会出现；照格数不对的写法给一句。
@@ -274,7 +312,7 @@ function csvProblemText(error: CsvError): { title: Text; detail: Text } {
 }
 
 /** 文件框下面的错误提示：发生了什么与下一步。 */
-export function fileProblemText(problem: FileProblem): { title: Text; detail: Text } {
+export function fileProblemText(problem: FileProblem, options: ProblemTextOptions = {}): { title: Text; detail: Text } {
   switch (problem.kind) {
     case "tooLarge":
       return {
@@ -295,7 +333,7 @@ export function fileProblemText(problem: FileProblem): { title: Text; detail: Te
         },
       };
     case "csv":
-      return csvProblemText(problem.error);
+      return csvProblemText(problem.error, options.tooManyRowsDetail ?? SPLIT_BY_PRODUCT);
     case "columns": {
       const zh: string[] = [];
       const en: string[] = [];
@@ -560,7 +598,7 @@ function rawDetail(error: ApiError): Text {
 }
 
 /** 确定的结果、确定未生效与会话类拒绝写什么；进行中与结果未知看提交键的阶段，为 null。 */
-function rejectionOf(answer: Answer): Rejection | null {
+export function rejectionOf(answer: Answer): Rejection | null {
   switch (answer.kind) {
     case "business": {
       const { error } = answer;

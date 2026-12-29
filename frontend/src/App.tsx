@@ -30,6 +30,8 @@ import { LISTINGS_TITLE, ListingsPage } from "./pages/listings/ListingsPage";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
 import { SKU_ALLOCATION_TITLE, SkuAllocationPage } from "./pages/stock/SkuAllocationPage";
 import { STOCK_OVERVIEW_TITLE, StockOverviewPage } from "./pages/stock/StockOverviewPage";
+import { STOCK_IMPORT_TITLE, StockImportNewPage } from "./pages/stockImports/StockImportNewPage";
+import { StockImportPage } from "./pages/stockImports/StockImportPage";
 
 const CHECKING: Text = { zh: "正在确认登录状态…", en: "Checking your sign-in…" };
 const RETRY: Text = { zh: "重试", en: "Retry" };
@@ -113,6 +115,21 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
     title: LISTINGS_TITLE,
     ownHeading: true,
     render: ({ search, navigate }) => <ListingsPage search={search} onNavigate={navigate} />,
+  },
+  stockImportNew: {
+    title: STOCK_IMPORT_TITLE,
+    ownHeading: true,
+    render: ({ navigate }) => <StockImportNewPage onNavigate={navigate} />,
+  },
+  stockImport: {
+    title: STOCK_IMPORT_TITLE,
+    ownHeading: true,
+    nav: "stockImportNew",
+    render: ({ params, navigate }) => {
+      const importId = params.import_id ?? "";
+      // 换了导入就换一份页面状态（读到的内容、编码、确认的提交键与筛选）。
+      return <StockImportPage key={importId} importId={importId} onNavigate={navigate} />;
+    },
   },
 };
 
