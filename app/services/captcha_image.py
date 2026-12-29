@@ -21,7 +21,9 @@ _random = secrets.SystemRandom()
 
 
 def _ink() -> tuple[int, int, int]:
-    return tuple(_random.randint(20, INK_MAX) for _ in range(3))
+    # 比 INK_MAX 再深一截：笔画边上抗锯齿的过渡像素也多半在 INK_MAX 以下，
+    # 细的数字（7、2）在最小字号时也不至于只剩一条笔画芯。
+    return tuple(_random.randint(20, INK_MAX - 30) for _ in range(3))
 
 
 def _clutter() -> tuple[int, int, int]:
