@@ -16,6 +16,7 @@ import {
   type Session,
   type SessionCheck,
 } from "./api/session";
+import { clearStockOpsDrafts } from "./api/stockOps";
 import { Layout, type SignOutError } from "./components/Layout";
 import { ReloginDialog } from "./components/ReloginDialog";
 import { Notice } from "./components/display";
@@ -33,6 +34,8 @@ import { STOCK_OVERVIEW_TITLE, StockOverviewPage } from "./pages/stock/StockOver
 import { GO_LIVE_TITLE, GoLivePage } from "./pages/stockImports/GoLivePage";
 import { STOCK_IMPORT_TITLE, StockImportNewPage } from "./pages/stockImports/StockImportNewPage";
 import { StockImportPage } from "./pages/stockImports/StockImportPage";
+import { ADJUSTMENT_TITLE, AdjustmentPage } from "./pages/stockOps/AdjustmentPage";
+import { RECEIPT_TITLE, ReceiptPage } from "./pages/stockOps/ReceiptPage";
 
 const CHECKING: Text = { zh: "正在确认登录状态…", en: "Checking your sign-in…" };
 const RETRY: Text = { zh: "重试", en: "Retry" };
@@ -138,6 +141,16 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
       return <StockImportPage key={importId} importId={importId} onNavigate={navigate} />;
     },
   },
+  receiptNew: {
+    title: RECEIPT_TITLE,
+    ownHeading: true,
+    render: ({ navigate }) => <ReceiptPage onNavigate={navigate} />,
+  },
+  adjustmentNew: {
+    title: ADJUSTMENT_TITLE,
+    ownHeading: true,
+    render: ({ navigate }) => <AdjustmentPage onNavigate={navigate} />,
+  },
 };
 
 type CheckState =
@@ -235,7 +248,8 @@ function Root() {
     setSigningOut(false);
     switch (result.kind) {
       case "signedOut":
-        // 内存已清空：路由随之去登录页，页面数据随页面一起卸掉。
+        // 内存已清空：路由随之去登录页，页面数据随页面一起卸掉；收货与不可售与报损留下的表单也清掉。
+        clearStockOpsDrafts();
         dismissRelogin();
         return;
       case "switched":
