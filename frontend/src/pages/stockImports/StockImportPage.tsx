@@ -3,7 +3,7 @@
 // 结果未知只许同键重试；确认成功直接用回答显示结果，不再读一次。过期（或确认得到 IMPORT_EXPIRED 后重读）写预览已过有效期、
 // 库存没有变；确认得到 POOL_ALREADY_LIVE 换成库存池已上线那一块；两种情形逐行结果照样显示。
 // 已确认的按逐行结果写已记期初（给看库存的链接）、0 件不记、没有记、跳过。服务端只给 sku_id：编码与名称另读一次，
-// 读不到时先写 ID，上面给只重读编码的重试。逐行结果可筛，筛选只放内存。
+// 读不到时先写 ID，上面给只重读编码的重试。逐行结果可筛，筛选只放内存。导入结果的按钮里有返回期初与上线切换（GoLivePage）。
 // 判断、计数与说明都在 api/stockImports.ts 的纯函数里，这里只接线。桌面是表格，手机每行一张卡片，由 styles.css 切换。
 // 外观照 docs/design/admin-go-live/ 的 StockImportPreview、StockImportPreviewPhone、StockImportStates、StockImportDone、
 // StockImportDonePhone。
@@ -30,6 +30,7 @@ import {
   fetchImportSkus,
   fetchStockImport,
   filterRows,
+  goLiveHref,
   importPageReducer,
   importStatusText,
   noRowsText,
@@ -66,7 +67,7 @@ import { isLocked, open, type SubmissionState } from "../../lib/submission";
 import { MYT_LABEL } from "../../lib/time";
 import { deliver, navigateOnPlainClick } from "../catalog/SkuPage";
 import { PoolLiveNotice } from "./PoolLiveNotice";
-import { STOCK_IMPORT_TITLE } from "./StockImportNewPage";
+import { BACK_TO_GO_LIVE, STOCK_IMPORT_TITLE } from "./StockImportNewPage";
 
 const BACK: Text = { zh: "返回选文件", en: "Back to choose file" };
 const LOADING: Text = { zh: "正在读取…", en: "Loading…" };
@@ -438,13 +439,20 @@ function DonePart({ imp, counts, notice, onNavigate }: DonePartProps) {
             <p className="catalog-note">{t(PARTIAL_DETAIL)}</p>
           </>
         )}
+        {/* 全部记了时返回期初与上线切换在前、是主按钮；还有没记的时再导入在前。一个都没记成时只有再导入。 */}
         <div className="import-actions">
+          {kind === "all" && (
+            <TextLink href={goLiveHref()} label={BACK_TO_GO_LIVE} className="btn btn-primary" onNavigate={onNavigate} />
+          )}
           <TextLink
             href={stockImportNewHref()}
             label={IMPORT_ANOTHER}
             className={kind === "all" ? "btn" : "btn btn-primary"}
             onNavigate={onNavigate}
           />
+          {kind === "partial" && (
+            <TextLink href={goLiveHref()} label={BACK_TO_GO_LIVE} className="btn" onNavigate={onNavigate} />
+          )}
         </div>
         <Figures items={doneFigures(counts)} />
       </section>

@@ -152,12 +152,27 @@ export interface ConfirmDialogProps {
   readonly onConfirm: () => void;
   /** 点取消或按 Esc。 */
   readonly onCancel: () => void;
+  /**
+   * 请求在路上：两个按钮都禁用，按 Esc 也不关（不调 `onCancel`）；确认按钮的文字由页面换成进行中的。
+   * 不给时同前。
+   */
+  readonly busy?: boolean | undefined;
 }
 
 /** 只用于做了就不能退回的操作；原生 `<dialog>`，模态打开。 */
-export function ConfirmDialog({ open, title, body, confirmLabel, cancelLabel, onConfirm, onCancel }: ConfirmDialogProps) {
+export function ConfirmDialog({
+  open,
+  title,
+  body,
+  confirmLabel,
+  cancelLabel,
+  onConfirm,
+  onCancel,
+  busy,
+}: ConfirmDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const locked = busy === true;
 
   useEffect(() => {
     const dialog = ref.current;
@@ -171,19 +186,25 @@ export function ConfirmDialog({ open, title, body, confirmLabel, cancelLabel, on
       ref={ref}
       className="confirm-dialog"
       aria-labelledby={titleId}
+      aria-busy={locked ? true : undefined}
       onCancel={(event) => {
         // 开关由页面的 `open` 决定。
         event.preventDefault();
-        onCancel();
+        if (!locked) onCancel();
+      }}
+      onClose={(event) => {
+        // 发送中浏览器仍把它关了（连按 Esc 时有的浏览器不再给 cancel）：页面还开着就再打开。
+        const dialog = event.currentTarget;
+        if (locked && open && !dialog.open) dialog.showModal();
       }}
     >
       <h2 id={titleId}>{title}</h2>
       {body !== undefined && <div className="confirm-dialog-body">{body}</div>}
       <div className="confirm-dialog-actions">
-        <button type="button" className="btn" onClick={onCancel}>
+        <button type="button" className="btn" disabled={locked} onClick={onCancel}>
           {cancelLabel}
         </button>
-        <button type="button" className="btn btn-danger" onClick={onConfirm}>
+        <button type="button" className="btn btn-danger" disabled={locked} onClick={onConfirm}>
           {confirmLabel}
         </button>
       </div>

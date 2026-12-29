@@ -2,16 +2,35 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { skuLookupPath } from "../components/form";
 import type { Answer, ApiError } from "../lib/request";
-import { canAbandon, open, receive, sameKeyRetryOnly, submit, type IdSource } from "../lib/submission";
+import { abandon, canAbandon, open, receive, sameKeyRetryOnly, submit, type IdSource } from "../lib/submission";
 import type { Sku } from "./catalog";
 import { MAX_BODY_BYTES } from "./catalogImports";
 import { skusByIdsPath } from "./listings";
 import { dismissRelogin } from "./session";
 import { POOLS_PATH } from "./stock";
 import {
+  ALREADY_WENT_LIVE,
   CODES_NOT_LOADED,
   EXPIRED_NOTICE,
+  GO_LIVE_DISCARD_HINT,
+  GO_LIVE_SUBMISSION,
+  GO_LIVE_UNKNOWN,
+  INITIAL_GO_LIVE_PAGE,
   INITIAL_IMPORT_PAGE,
+  WENT_LIVE_NOTICE,
+  fetchPool,
+  goLiveHref,
+  goLivePageReducer,
+  goLivePath,
+  goLiveStep,
+  goLiveView,
+  isLive,
+  notWentLiveText,
+  poolStatusLabel,
+  postGoLive,
+  readPool,
+  stockOverviewHref,
+  type GoLivePageState,
   LOOKUP_STOPPED,
   MISSING_DETAIL,
   POOL_LIVE_NOTICE,
@@ -1021,5 +1040,223 @@ describe("逐行结果的筛选", () => {
     expect(readRowFilter("ready", PREVIEW_FILTERS)).toBe("ready");
     expect(readRowFilter("recorded", PREVIEW_FILTERS)).toBe("all");
     expect(readRowFilter("recorded", RESULT_FILTERS)).toBe("recorded");
+  });
+});
+
+// ======================================================================================
+// 上线切换
+// ======================================================================================
+
+function loadedPage(status: string): GoLivePageState {
+  const pool = readPool(poolData(status));
+  if (pool === null) throw new Error("应该读得出");
+  return goLivePageReducer(INITIAL_GO_LIVE_PAGE, { type: "arrived", seq: 1, result: { kind: "ok", pool } });
+}
+
+describe("池的表示", () => {
+  it("初始化与已上线都读得出；形状不对为 null", () => {
+    const initializing = readPool(poolData("initializing"));
+    expect(initializing).toEqual({
+      poolId: "pool_1",
+      locationId: "loc_1",
+      name: "Main",
+      status: "initializing",
+      wentLiveAt: null,
+      createdAt: "2026-11-01T01:00:00.000000Z",
+    });
+    expect(initializing !== null && isLive(initializing)).toBe(false);
+    const live = readPool(poolData("live"));
+    expect(live?.wentLiveAt).toBe("2026-12-28T01:00:00.000000Z");
+    expect(live !== null && isLive(live)).toBe(true);
+    expect(readPool({ ...poolData("live"), status: 1 })).toBeNull();
+    expect(readPool({ ...poolData("live"), created_at: null })).toBeNull();
+    expect(readPool({ ...poolData("live"), went_live_at: 5 })).toBeNull();
+    expect(readPool(null)).toBeNull();
+  });
+
+  it("状态：初始化黄色、已上线绿色，中英各一份", () => {
+    const initializing = readPool(poolData("initializing"));
+    const live = readPool(poolData("live"));
+    if (initializing === null || live === null) throw new Error("应该读得出");
+    expect(poolStatusLabel(initializing)).toEqual({ text: { zh: "初始化", en: "Setup" }, tone: "warning" });
+    expect(poolStatusLabel(live)).toEqual({ text: { zh: "已上线", en: "Live" }, tone: "success" });
+  });
+
+  it("GET pools/{pool_id}：路径里的 pool_id 经编码；读失败写没有读到库存池", async () => {
+    const sent: Sent[] = [];
+    const result = await fetchPool("pool/1", { fetch: fakeFetch([ok(poolData("initializing"))], sent) });
+    expect(sent[0]?.url).toBe("/api/v1/admin/pools/pool%2F1");
+    expect(result.kind).toBe("ok");
+    expect(await fetchPool("pool_1", { fetch: fakeFetch([errorReply(503, "UNAVAILABLE")], []) })).toEqual({
+      kind: "failed",
+      text: { zh: "服务暂时不可用，没有读到库存池", en: "Service unavailable. The stock pool was not loaded." },
+      requestId: "req_503",
+    });
+  });
+});
+
+describe("池切 live 的请求", () => {
+  it("POST pools/{pool_id}/go-live：没有请求体，带提交键，路径里的 pool_id 正确", async () => {
+    const sent: Sent[] = [];
+    const fetchFn = fakeFetch([ok(poolData("live")), ok(poolData("live"))], sent);
+    await postGoLive("pool_1", "adm:GL1", { fetch: fetchFn });
+    await postGoLive("pool/2", "adm:GL2", { fetch: fetchFn });
+    expect(sent.map((item) => [item.url, item.init.method])).toEqual([
+      ["/api/v1/admin/pools/pool_1/go-live", "POST"],
+      ["/api/v1/admin/pools/pool%2F2/go-live", "POST"],
+    ]);
+    expect(sent[0]?.init.body).toBeUndefined();
+    expect(sent[1]?.init.body).toBeUndefined();
+    expect((sent[0]?.init.headers as Record<string, string>)["Idempotency-Key"]).toBe("adm:GL1");
+    expect(goLivePath("pool_1")).toBe("/api/v1/admin/pools/pool_1/go-live");
+  });
+
+  it("页面的链接：本页、导入期初与库存总览", () => {
+    expect(goLiveHref()).toBe("/admin/go-live");
+    expect(stockOverviewHref()).toBe("/admin/stock");
+  });
+
+  it("读池与判断显示哪一种样子都不发 go-live（确认之前不发）", async () => {
+    const sent: Sent[] = [];
+    const replies = [ok({ items: [{ pool_id: "pool_1", channels: [] }] }), ok(poolData("initializing"))];
+    const result = await fetchCurrentPool({ fetch: fakeFetch(replies, sent) });
+    const page = goLivePageReducer(INITIAL_GO_LIVE_PAGE, { type: "arrived", seq: 1, result });
+    expect(goLiveView(page).kind).toBe("before");
+    expect(sent.map((item) => item.url)).toEqual([POOLS_PATH, `${POOLS_PATH}/pool_1`]);
+    expect(sent.every((item) => item.init.method === undefined || item.init.method === "GET")).toBe(true);
+  });
+});
+
+describe("上线切换页显示哪一种样子", () => {
+  it("读取中、读失败与没有池都不显示步骤", () => {
+    expect(goLiveView(INITIAL_GO_LIVE_PAGE)).toEqual({ kind: "loading" });
+    const failure = { kind: "failed", text: { zh: "x", en: "x" }, requestId: "req_1" } as const;
+    expect(goLiveView(goLivePageReducer(INITIAL_GO_LIVE_PAGE, { type: "arrived", seq: 1, result: failure }))).toEqual(
+      failure,
+    );
+    const none = goLivePageReducer(INITIAL_GO_LIVE_PAGE, { type: "arrived", seq: 1, result: { kind: "noPool" } });
+    expect(goLiveView(none)).toEqual({ kind: "noPool" });
+  });
+
+  it("初始化：上线之前的四步", () => {
+    const view = goLiveView(loadedPage("initializing"));
+    expect(view.kind).toBe("before");
+  });
+
+  it("刚切换：用回答里的池显示接下来的三步，写库存池已上线", () => {
+    const step = goLiveStep(success(poolData("live")));
+    expect(step).toMatchObject({ kind: "live", replayed: false });
+    const page = goLivePageReducer(loadedPage("initializing"), { type: "answered", step });
+    const view = goLiveView(page);
+    expect(view.kind).toBe("after");
+    expect(view.kind === "after" && view.notice).toBe("switched");
+    expect(view.kind === "after" && view.pool.wentLiveAt).toBe("2026-12-28T01:00:00.000000Z");
+    expect(WENT_LIVE_NOTICE).toEqual({
+      title: { zh: "库存池已上线", en: "The stock pool is live" },
+      detail: {
+        zh: "从现在起可以收货、盘点和处理平台订单。",
+        en: "You can now record receipts, do stock counts and process platform orders.",
+      },
+    });
+  });
+
+  it("带重放标记：写库存池之前已切换上线", () => {
+    const page = goLivePageReducer(loadedPage("initializing"), {
+      type: "answered",
+      step: goLiveStep(success(poolData("live"), true)),
+    });
+    const view = goLiveView(page);
+    expect(view.kind === "after" && view.notice).toBe("replayed");
+    expect(ALREADY_WENT_LIVE).toEqual({ zh: "库存池之前已切换上线", en: "The stock pool had already gone live" });
+  });
+
+  it("打开时就已上线：接下来的三步，没有提示", () => {
+    expect(goLiveView(loadedPage("live"))).toMatchObject({ kind: "after", notice: "none" });
+  });
+
+  it("成功而读不出池：重读", () => {
+    expect(goLiveStep(success({}))).toEqual({ kind: "reread" });
+  });
+
+  it("迟到的读池回答丢掉", () => {
+    let page = goLivePageReducer(INITIAL_GO_LIVE_PAGE, { type: "read", seq: 2 });
+    const pool = readPool(poolData("initializing"));
+    if (pool === null) throw new Error("应该读得出");
+    page = goLivePageReducer(page, { type: "arrived", seq: 1, result: { kind: "ok", pool } });
+    expect(goLiveView(page)).toEqual({ kind: "loading" });
+  });
+});
+
+describe("切换没有生效与结果未知", () => {
+  it("确定没有生效：第 4 步写没有切换与原因、请求编号，还是初始化（切换上线照样能再点）", () => {
+    const step = goLiveStep({
+      kind: "notApplied",
+      status: 503,
+      code: "UNAVAILABLE",
+      error: null,
+      requestId: "req_503",
+      retryAfterSeconds: null,
+    });
+    expect(step).toEqual({
+      kind: "notApplied",
+      text: { zh: "服务暂时不可用，没有切换", en: "Service unavailable. The stock pool did not go live." },
+      requestId: "req_503",
+    });
+    const page = goLivePageReducer(loadedPage("initializing"), { type: "answered", step });
+    expect(page.failure).toEqual({
+      text: { zh: "服务暂时不可用，没有切换", en: "Service unavailable. The stock pool did not go live." },
+      requestId: "req_503",
+    });
+    expect(goLiveView(page).kind).toBe("before");
+    // 再点时提示清掉。
+    expect(goLivePageReducer(page, { type: "sent" }).failure).toBeNull();
+    expect(goLiveStep(business(404, "POOL_NOT_FOUND")).kind).toBe("notApplied");
+    expect(notWentLiveText({ zh: "请求被拒绝", en: "Request refused." })).toEqual({
+      zh: "请求被拒绝，没有切换",
+      en: "Request refused. The stock pool did not go live.",
+    });
+  });
+
+  it("结果未知：中英各一份；页面照旧，看提交键的阶段", () => {
+    expect(goLiveStep(UNKNOWN)).toEqual({ kind: "pending" });
+    const page = loadedPage("initializing");
+    expect(goLivePageReducer(page, { type: "answered", step: { kind: "pending" } })).toBe(page);
+    expect(GO_LIVE_UNKNOWN).toEqual({
+      title: { zh: "不知道有没有切换", en: "We do not know if the stock pool went live" },
+      detail: {
+        zh: "用同一提交重试是安全的：已经切换就显示当时的结果，没有切换就执行一次。",
+        en: "Retrying the same submission is safe. If it went live, you see that result. If not, it runs once.",
+      },
+    });
+    expect(GO_LIVE_DISCARD_HINT).toEqual({
+      zh: "放弃后会重新读取库存池的状态。",
+      en: "Discarding reloads the status of the stock pool.",
+    });
+  });
+
+  it("允许放弃：放弃后换新提交键并重读池；重读到已上线的照打开时就已上线的显示，没有绿色提示", () => {
+    let n = 0;
+    const ids: IdSource = {
+      key: () => {
+        n += 1;
+        return `adm:GO${String(n)}`;
+      },
+      ref: () => "unused",
+    };
+    expect(GO_LIVE_SUBMISSION).toEqual({ refKind: null, sameKeyOnly: false });
+    const unknown = receive(submit(open(GO_LIVE_SUBMISSION, ids)), UNKNOWN, ids);
+    expect(unknown.phase).toBe("unknown");
+    expect(canAbandon(unknown)).toBe(true);
+    const discarded = abandon(unknown, ids);
+    expect(discarded.key).not.toBe(unknown.key);
+    expect(discarded.phase).toBe("editing");
+
+    let page = goLivePageReducer(loadedPage("initializing"), { type: "read", seq: 2 });
+    expect(goLiveView(page)).toEqual({ kind: "loading" });
+    const live = readPool(poolData("live"));
+    if (live === null) throw new Error("应该读得出");
+    page = goLivePageReducer(page, { type: "arrived", seq: 2, result: { kind: "ok", pool: live } });
+    expect(goLiveView(page)).toMatchObject({ kind: "after", notice: "none" });
+    expect(goLiveView(page)).toEqual(goLiveView(loadedPage("live")));
   });
 });
