@@ -926,7 +926,8 @@ export function fieldGroupText(group: FieldGroup): Text {
   return { zh: group.fields.join("、") + group.tail.zh, en: group.fields.join(", ") + group.tail.en };
 }
 
-const PREVIEW_EXPLAIN: Readonly<Record<Exclude<PreviewResult, "ok" | "invalid_format">, Text>> = {
+const PREVIEW_EXPLAIN: Readonly<Record<Exclude<PreviewResult, "invalid_format">, Text>> = {
+  ok: { zh: "这一行没问题，确认后新建这个 SKU。", en: "This row is fine. Confirming creates this SKU." },
   duplicate_sku_code: {
     zh: "文件里有别的行用了同一个 SKU 编码，不分大小写。",
     en: "Another row in the file has the same SKU code. Upper and lower case count as the same.",
@@ -996,7 +997,6 @@ function invalidExplanation(fields: readonly string[]): Explanation {
 
 /** 预览的一行怎么说。 */
 export function previewExplanation(result: PreviewResult, invalidFields: readonly string[]): Explanation {
-  if (result === "ok") return { kind: "none" };
   if (result === "invalid_format") return invalidExplanation(invalidFields);
   return { kind: "text", text: PREVIEW_EXPLAIN[result] };
 }

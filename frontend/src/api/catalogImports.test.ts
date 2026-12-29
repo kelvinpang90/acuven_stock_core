@@ -493,7 +493,10 @@ describe("预览的解析与说明", () => {
       "error",
       "warning",
     ]);
-    expect(views[0]?.explanation).toEqual({ kind: "none" });
+    expect(textOf(views[0])).toEqual({
+      zh: "这一行没问题，确认后新建这个 SKU。",
+      en: "This row is fine. Confirming creates this SKU.",
+    });
     expect(textOf(views[3])).toEqual({
       zh: "这一行没问题，但同一个商品的别的行有问题。一个商品要么全导入，要么都不导入。",
       en: "This row is fine, but another row of the same product has a problem. A product is imported whole or not at all.",
