@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { NETWORK_ERROR_TEXT, errorText } from "../lib/errorText";
 import type { Answer } from "../lib/request";
+import { HOME_PATH, loginHref } from "../lib/router";
 import {
   CAPTCHA_HIDDEN,
   CAPTCHA_PATH,
@@ -24,6 +25,7 @@ import {
   fetchCaptcha,
   isExpiring,
   login,
+  loginNext,
   loginNotice,
   logout,
   logoutAfterCsrf,
@@ -426,6 +428,62 @@ describe("请求体里的验证码字段", () => {
 });
 
 // --- 登录表单 ---
+
+describe("登录后回哪里", () => {
+  it("接受 /admin/ 下的路径，带查询串与 #", () => {
+    expect(loginNext("/admin/stock/sku_1")).toBe("/admin/stock/sku_1");
+    expect(loginNext("/admin/platform-orders?stage=held")).toBe("/admin/platform-orders?stage=held");
+    expect(loginNext("/admin/stock#top")).toBe("/admin/stock#top");
+    expect(loginNext("/admin/")).toBe("/admin/");
+  });
+
+  it("化掉 /admin/ 之内的 . 与 ..", () => {
+    expect(loginNext("/admin/catalog/../stock")).toBe("/admin/stock");
+    expect(loginNext("/admin/./stock")).toBe("/admin/stock");
+    expect(loginNext("/admin/stock/%2E%2E/alerts")).toBe("/admin/alerts");
+    expect(loginNext("/admin/stock/..")).toBe("/admin/");
+  });
+
+  it.each([
+    "https://evil.example/admin/stock",
+    "http://evil.example",
+    "//evil.example/admin/",
+    "///evil.example",
+    "/\\evil.example",
+    "javascript:alert(1)",
+    "/admin",
+    "/stock",
+    "/api/v1/admin/session",
+    "admin/stock",
+    "",
+    "/admin/../evil",
+    "/admin/..",
+    "/admin/..//evil.example",
+    "/admin/%2e%2e//evil.example",
+    "/admin/.%2E/evil",
+    "/admin/\\\\evil.example",
+    "/admin/\tstock",
+    "/admin/\nstock",
+    "/admin/login",
+    "/admin/login/",
+    "/admin/stock/../login",
+    "/admin/login?next=/admin/stock",
+  ])("%j 退回 /admin/stock", (next) => {
+    expect(loginNext(next)).toBe(HOME_PATH);
+  });
+
+  it("没有 next 退回 /admin/stock", () => {
+    expect(loginNext(null)).toBe(HOME_PATH);
+    expect(loginNext(undefined)).toBe(HOME_PATH);
+  });
+
+  it("loginHref 带上的 next 原样回来", () => {
+    const current = "/admin/platform-orders?stage=held&channel_id=ch_1";
+    const href = loginHref(current);
+    const next = new URLSearchParams(href.slice(href.indexOf("?"))).get("next");
+    expect(loginNext(next)).toBe(current);
+  });
+});
 
 describe("登录表单", () => {
   it("用户名与密码的 autocomplete", () => {

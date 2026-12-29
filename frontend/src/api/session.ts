@@ -5,6 +5,7 @@
 import { NETWORK_ERROR_TEXT, errorText } from "../lib/errorText";
 import type { Text } from "../lib/lang";
 import { request, type Answer, type RequestOptions } from "../lib/request";
+import { ADMIN_PREFIX, HOME_PATH, LOGIN_PATH } from "../lib/router";
 import { MYT_LABEL, formatMyt, parseRfc3339 } from "../lib/time";
 
 export const SESSION_PATH = "/api/v1/admin/session";
@@ -359,6 +360,52 @@ export function captchaFields(state: CaptchaState): { captcha_id: string; captch
   const answer = state.answer.trim();
   if (answer === "") return null;
   return { captcha_id: state.image.id, captcha_answer: answer };
+}
+
+// --- 登录后回哪里 ---
+
+function isDot(segment: string): boolean {
+  return segment === "." || segment === "%2e";
+}
+
+function isDotDot(segment: string): boolean {
+  return segment === ".." || segment === ".%2e" || segment === "%2e." || segment === "%2e%2e";
+}
+
+/**
+ * 登录后回哪里（第 3.1 节，防开放跳转）：`next` 只接受以 `/admin/` 开头、不以 `//` 开头的站内路径，否则回 `/admin/stock`。
+ * 另外拒绝反斜杠与控制字符；路径里的 `.`、`..`（含 `%2e` 写法）照浏览器的规则化掉之后仍须在 `/admin/` 下、
+ * 仍不以 `//` 开头；回登录页本身也改回总览。只做字符串处理，不拿任何绝对地址作基准解析。
+ */
+export function loginNext(next: string | null | undefined): string {
+  if (typeof next !== "string") return HOME_PATH;
+  if (!next.startsWith(ADMIN_PREFIX) || next.startsWith("//")) return HOME_PATH;
+  for (const ch of next) {
+    const code = ch.charCodeAt(0);
+    if (ch === "\\" || code < 0x20 || code === 0x7f) return HOME_PATH;
+  }
+  const cut = next.search(/[?#]/);
+  const path = cut < 0 ? next : next.slice(0, cut);
+  const tail = cut < 0 ? "" : next.slice(cut);
+  const segments = path.split("/");
+  const kept: string[] = [];
+  for (const [i, segment] of segments.entries()) {
+    const lower = segment.toLowerCase();
+    const last = i === segments.length - 1;
+    if (isDot(lower)) {
+      if (last) kept.push("");
+    } else if (isDotDot(lower)) {
+      // 第一项是开头斜杠前的空串，不弹掉。
+      if (kept.length > 1) kept.pop();
+      if (last) kept.push("");
+    } else {
+      kept.push(segment);
+    }
+  }
+  const pathname = kept.join("/");
+  if (!pathname.startsWith(ADMIN_PREFIX) || pathname.startsWith("//")) return HOME_PATH;
+  if (pathname === LOGIN_PATH || pathname === `${LOGIN_PATH}/`) return HOME_PATH;
+  return pathname + tail;
 }
 
 // --- 登录表单 ---

@@ -8,6 +8,7 @@ import {
   checkSession,
   currentSession,
   dismissRelogin,
+  loginNext,
   logout,
   reloginRequested,
   subscribeRelogin,
@@ -19,7 +20,7 @@ import { Layout, type SignOutError } from "./components/Layout";
 import { ReloginDialog } from "./components/ReloginDialog";
 import { Notice } from "./components/display";
 import { LangProvider, useLang, type Text } from "./lib/lang";
-import { HOME_PATH, createAppHistory, loginHref, resolve, safeNext, type PageName } from "./lib/router";
+import { HOME_PATH, createAppHistory, loginHref, resolve, type PageName } from "./lib/router";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
 
 const CHECKING: Text = { zh: "正在确认登录状态…", en: "Checking your sign-in…" };
@@ -65,7 +66,7 @@ function decide(check: CheckState, session: Session | null, pathname: string, se
   const route = resolve(pathname);
   if (route.kind === "redirect") return route;
   if (route.page === "login") {
-    const next = safeNext(new URLSearchParams(search).get("next"));
+    const next = loginNext(new URLSearchParams(search).get("next"));
     return session === null ? { kind: "login", next } : { kind: "redirect", to: next };
   }
   if (session === null) return { kind: "redirect", to: loginHref(pathname + search) };
