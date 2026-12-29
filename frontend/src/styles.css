@@ -1678,6 +1678,187 @@ a:focus-visible {
   max-width: 560px;
 }
 
+/* --- 目录导入（外观照 docs/design/admin-catalog-import/ 的 ImportNew、ImportNewStates、ImportPreview、ImportDone、
+   ImportStates 与各自的 Phone） --- */
+
+/* 标题下面两句说明，贴着标题。 */
+.import-intro {
+  margin-top: -8px;
+  font-size: 14px;
+}
+
+/* 选文件：虚线框里是按钮与文件名；有问题时换成红色实线。文件框本身藏起来，由 label 当按钮。 */
+.import-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 14px 16px;
+  border: 1px dashed #7d879f;
+  border-radius: 6px;
+}
+
+.import-file-error {
+  border: 2px solid #b3261e;
+}
+
+.import-file-button,
+.import-actions a.btn {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  align-items: center;
+  text-decoration: none;
+}
+
+.import-file-input:focus-visible + .import-file-button {
+  outline: 3px solid #0b57ff;
+  outline-offset: 2px;
+}
+
+.import-file-input:disabled + .import-file-button {
+  border-color: #c5ccda;
+  background: #e4e8f0;
+  color: #4c5672;
+  cursor: not-allowed;
+}
+
+.import-file-status {
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.import-file-name {
+  font-weight: 600;
+}
+
+/* 预览、确认、重新选文件、再导入一个文件并排。 */
+.import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+/* 列名、引用与例子等宽显示。 */
+.import-code {
+  font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+  font-size: 0.95em;
+  overflow-wrap: anywhere;
+}
+
+/* 文件怎么写：桌面是表格，手机是一条一条。 */
+.import-format-list {
+  display: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.import-format-list > li {
+  padding: 10px 0;
+  border-top: 1px solid #d9deea;
+  font-size: 14px;
+}
+
+.import-format-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.import-format-head > span {
+  flex: none;
+}
+
+/* 结果的标记：可以导入与已新建绿色，跳过蓝色。 */
+.badge-success {
+  border-color: #8fc7a8;
+  background: #e5f4eb;
+  color: #14532f;
+}
+
+.badge-info {
+  border-color: #a9c2f7;
+  background: #e6eeff;
+  color: #0a3192;
+}
+
+/* 汇总的几格：预览六格、确认后三格。 */
+.import-figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid #d9deea;
+}
+
+.import-figures-six {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.import-figures > div {
+  min-width: 0;
+}
+
+.import-figures dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.import-figures dd {
+  margin: 0;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.import-hint {
+  margin: 0;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.import-loading {
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+/* 逐行结果：标题与筛选一行，下面一句行号的说明。 */
+.import-rows-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 没填对的几列各占一行。 */
+.import-field-line {
+  display: block;
+}
+
+.import-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+/* 手机的一行一张卡片。 */
+.import-card {
+  padding: 12px 16px 14px;
+}
+
+.import-card-ref {
+  min-width: 0;
+  font-size: 16px;
+}
+
+.import-card-detail {
+  margin-top: 4px;
+}
+
 /* 手机（视觉稿宽 390）：按钮与输入框加高、字号 16，免得点不准与 iOS 放大。 */
 @media (max-width: 640px) {
   .btn {
@@ -2078,5 +2259,47 @@ a:focus-visible {
 
   .product-rename {
     max-width: none;
+  }
+
+  /* 目录导入：按钮占满一行、上下排；文件怎么写与逐行结果排成一条一条，不左右滑；汇总两格一行。 */
+  .import-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .import-actions .btn {
+    width: 100%;
+  }
+
+  .import-actions .catalog-text-link {
+    align-self: flex-start;
+  }
+
+  .import-format {
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+  }
+
+  .import-format-table {
+    display: none;
+  }
+
+  .import-format-list {
+    display: block;
+  }
+
+  .import-figures-six {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .import-links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    margin: -8px 0;
+    font-weight: 600;
+    text-decoration: underline;
   }
 }

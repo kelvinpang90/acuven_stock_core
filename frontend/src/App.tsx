@@ -21,6 +21,8 @@ import { ReloginDialog } from "./components/ReloginDialog";
 import { Notice } from "./components/display";
 import { LangProvider, useLang, type Text } from "./lib/lang";
 import { HOME_PATH, createAppHistory, loginHref, resolve, type PageName } from "./lib/router";
+import { IMPORT_TITLE, CatalogImportNewPage } from "./pages/catalog/CatalogImportNewPage";
+import { CatalogImportPage } from "./pages/catalog/CatalogImportPage";
 import { CATALOG_TITLE, CatalogSearchPage } from "./pages/catalog/CatalogSearchPage";
 import { PRODUCT_PAGE_TITLE, ProductPage } from "./pages/catalog/ProductPage";
 import { SKU_PAGE_TITLE, SkuPage } from "./pages/catalog/SkuPage";
@@ -89,6 +91,21 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
       const skuId = params.sku_id ?? "";
       // 换了 SKU 就换一份页面状态（表单与两个提交键）。
       return <SkuPage key={skuId} skuId={skuId} onNavigate={navigate} />;
+    },
+  },
+  catalogImportNew: {
+    title: IMPORT_TITLE,
+    ownHeading: true,
+    render: ({ navigate }) => <CatalogImportNewPage onNavigate={navigate} />,
+  },
+  catalogImport: {
+    title: IMPORT_TITLE,
+    ownHeading: true,
+    nav: "catalogImportNew",
+    render: ({ params, navigate }) => {
+      const importId = params.import_id ?? "";
+      // 换了导入就换一份页面状态（读到的内容、确认的提交键与筛选）。
+      return <CatalogImportPage key={importId} importId={importId} onNavigate={navigate} />;
     },
   },
 };
