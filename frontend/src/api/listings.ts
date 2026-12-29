@@ -1,7 +1,8 @@
 // 平台商品（docs/ADMIN_FRONTEND.md 第 2.2 节“平台商品”一行，第 4、5 节；契约 §2.9）：按入口、SKU 与状态列出，挂上与重新挂上
 // （CORE-TASK-102 的 GET listings、单个读与 POST listings）。筛选与查询串的互换、入口与 SKU 编码的读法、每条能做什么、
 // 挂上的格式检查与正文、两个专有 409、入口已停用与 SKU 不能用的说明都是导出的纯函数（listings.test.ts），页面只接线。
-// 改挂与解除由 CORE-TASK-174 加；SKU_HAS_ACTIVE_LISTINGS 到这页的地址（`activeListingsHref`）SKU 页与商品页也用。
+// 改挂与解除（CORE-TASK-174，POST listings/relink、listings/unlink）的正文、回答、VERSION_CONFLICT 重读后的判断与说明也在这里。
+// SKU_HAS_ACTIVE_LISTINGS 到这页的地址（`activeListingsHref`）SKU 页与商品页也用。
 
 import { errorText } from "../lib/errorText";
 import type { Text } from "../lib/lang";
@@ -9,11 +10,20 @@ import { currentAfter, firstPage, loaded, pageParams, type Pager } from "../lib/
 import { request, type Answer, type ApiError } from "../lib/request";
 import { pathFor } from "../lib/router";
 import type { PickedSku } from "../components/form";
-import { CODE_REQUIRED, SKUS_PATH, checkReason, fetchSku as fetchCatalogSku, readSku, type Sku } from "./catalog";
+import {
+  CODE_REQUIRED,
+  SKUS_PATH,
+  checkReason,
+  fetchSku as fetchCatalogSku,
+  readSku,
+  stockSkuHref,
+  type Sku,
+} from "./catalog";
 import { currentSession, requestRelogin, sessionRejection, type CallOptions } from "./session";
 import {
   LISTINGS_PATH,
   POOLS_PATH,
+  REPLAYED_TEXT,
   baseFailure,
   listingIdsText,
   platformName,
@@ -64,10 +74,15 @@ export interface ListFilter {
 
 export const NO_FILTER: ListFilter = { channelId: null, skuId: null, status: null };
 
-/** 挂上的表单；带 `listingId` 是重新挂上（先读那一条）。 */
-export interface FormQuery {
-  readonly listingId: string | null;
-}
+/** 改挂或解除。 */
+export type ChangeAction = "relink" | "unlink";
+
+/**
+ * 打开的表单：挂上带 `listingId` 是重新挂上（先读那一条）；改挂与解除一定带 `listingId`。
+ */
+export type FormQuery =
+  | { readonly kind: "link"; readonly listingId: string | null }
+  | { readonly kind: ChangeAction; readonly listingId: string };
 
 export interface ListingsQuery {
   readonly filter: ListFilter;
@@ -76,8 +91,13 @@ export interface ListingsQuery {
 }
 
 const FORM_LINK = "link";
+const FORM_RELINK = "relink";
+const FORM_UNLINK = "unlink";
 
-/** 地址栏的查询串 → 筛选与表单。格式不对的当作没有；`form` 认不得的当作没有。 */
+/**
+ * 地址栏的查询串 → 筛选与表单。格式不对的当作没有；`form` 认不得的当作没有；改挂与解除没有合格的 `listing_id` 时
+ * 当作没有 `form`。
+ */
 export function readQuery(search: string): ListingsQuery {
   const params = new URLSearchParams(search);
   const id = (name: string): string | null => {
@@ -90,7 +110,13 @@ export function readQuery(search: string): ListingsQuery {
     skuId: id("sku_id"),
     status: status === ACTIVE || status === INACTIVE ? status : null,
   };
-  const form = params.get("form") === FORM_LINK ? { listingId: id("listing_id") } : null;
+  const formName = params.get("form");
+  const listingId = id("listing_id");
+  let form: FormQuery | null = null;
+  if (formName === FORM_LINK) form = { kind: "link", listingId };
+  else if ((formName === FORM_RELINK || formName === FORM_UNLINK) && listingId !== null) {
+    form = { kind: formName, listingId };
+  }
   return { filter, form };
 }
 
@@ -101,12 +127,17 @@ export function listingsHref(filter: ListFilter, form: FormQuery | null = null):
   if (filter.skuId !== null) params.set("sku_id", filter.skuId);
   if (filter.status !== null) params.set("status", filter.status);
   if (form !== null) {
-    params.set("form", FORM_LINK);
+    params.set("form", form.kind);
     if (form.listingId !== null) params.set("listing_id", form.listingId);
   }
   const base = pathFor("listings");
   const query = params.toString();
   return query === "" ? base : `${base}?${query}`;
+}
+
+/** 列表上某一条的改挂或解除；打开、返回与成功后都回到 `filter`。 */
+export function changeHref(filter: ListFilter, action: ChangeAction, listingId: string): string {
+  return listingsHref(filter, { kind: action, listingId });
 }
 
 export function hasFilter(filter: ListFilter): boolean {
@@ -132,6 +163,13 @@ export function activeListingsLink(answer: Answer | null, skuId: string | null):
 /** 结果未知后放弃：只按这个入口与 SKU 过滤、不带状态（带着已解除的筛选会看不到其实已生效的那一条）。 */
 export function abandonedHref(body: Pick<LinkBody, "channel_id" | "sku_id">): string {
   return listingsHref({ channelId: body.channel_id, skuId: body.sku_id, status: null });
+}
+
+/**
+ * 改挂或解除结果未知后放弃：只按这一条的入口过滤、不带状态与 SKU（其实已生效时，带着原来的筛选会看不到它）。
+ */
+export function changeAbandonedHref(channelId: string): string {
+  return listingsHref({ channelId, skuId: null, status: null });
 }
 
 // ======================================================================================
@@ -413,14 +451,24 @@ export interface RowActions {
   readonly channelInactive: boolean;
   /** 已解除且入口启用：给“重新挂上”。 */
   readonly linkAgain: boolean;
+  /** 生效且入口启用：给“改挂”。 */
+  readonly relink: boolean;
+  /** 生效的都给“解除”（停用的入口仍可以解除）。 */
+  readonly unlink: boolean;
 }
 
-/** 生效的改挂与解除由 CORE-TASK-174 加，这里只判重新挂上与入口已停用。读不到入口的不给重新挂上，也不标停用。 */
+/**
+ * 生效的有改挂与解除，入口已停用的只留解除；已解除的有重新挂上。读不到入口的不给重新挂上与改挂，也不标停用。
+ */
 export function rowActions(listing: Listing, channels: readonly PlatformChannel[]): RowActions {
   const channel = findChannel(channels, listing.channelId);
+  const channelActive = channel !== null && channel.active;
+  const active = listing.status === ACTIVE;
   return {
     channelInactive: channel !== null && !channel.active,
-    linkAgain: listing.status === INACTIVE && channel !== null && channel.active,
+    linkAgain: listing.status === INACTIVE && channelActive,
+    relink: active && channelActive,
+    unlink: active,
   };
 }
 
@@ -736,12 +784,13 @@ export function linkAnswer(answer: Answer): LinkAnswer {
   }
 }
 
-/** 标题里的动作：挂上或改挂（CORE-TASK-174 改挂时也用）。 */
-export type ListingAction = "link" | "relink";
+/** 标题里的动作：挂上、改挂或解除。 */
+export type ListingAction = "link" | ChangeAction;
 
 const NOT_DONE: Readonly<Record<ListingAction, Text>> = {
   link: { zh: "没有挂上", en: "Not linked" },
   relink: { zh: "没有改挂", en: "Not relinked" },
+  unlink: { zh: "没有解除", en: "Not unlinked" },
 };
 
 export interface NoticeText {
@@ -749,7 +798,20 @@ export interface NoticeText {
   readonly detail: Text;
 }
 
-/** LISTING_ALREADY_LINKED：现在挂在哪个 SKU（编码读不到写 ID）；要换 SKU 用改挂（去改挂的链接由 CORE-TASK-174 接上）。 */
+/** 提示条右边的站内链接。 */
+export interface NoticeLink {
+  readonly label: Text;
+  readonly href: string;
+}
+
+export const RELINK_IT: Text = { zh: "去改挂", en: "Relink it" };
+
+/** LISTING_ALREADY_LINKED 的“去改挂”：打开那一条的改挂；回答里没有那一条的 ID 时不给。 */
+export function alreadyLinkedLink(filter: ListFilter, listingId: string | null): NoticeLink | null {
+  return listingId === null ? null : { label: RELINK_IT, href: changeHref(filter, "relink", listingId) };
+}
+
+/** LISTING_ALREADY_LINKED：现在挂在哪个 SKU（编码读不到写 ID）；要换 SKU 用改挂（链接用 `alreadyLinkedLink`）。 */
 export function alreadyLinkedText(skuShownText: string | null): NoticeText {
   const detail: Text = { zh: "要换 SKU，用改挂。", en: "To change its SKU, use Relink." };
   if (skuShownText === null) {
@@ -942,4 +1004,466 @@ export const ABANDON_HINT: Text = {
   zh: "放弃后会回到列表。先核对这一条变了没有，再决定要不要重做。",
   en: "Discarding takes you back to the list. Check whether this listing has changed before you try again.",
 };
+
+// ======================================================================================
+// 改挂与解除（契约 §2.9 `listings.relink`、`listings.unlink`）
+// ======================================================================================
+
+export function changePath(action: ChangeAction): string {
+  return `${LISTINGS_PATH}/${action}`;
+}
+
+// --- 打开时读这一条 ---
+
+export type ChangeLoad =
+  /** `codes` 是现在挂的 SKU 的编码；读不到时页面写 ID。 */
+  | {
+      readonly kind: "ok";
+      readonly listing: Listing;
+      readonly channels: readonly PlatformChannel[];
+      readonly codes: SkusResult;
+    }
+  | { readonly kind: "notFound" }
+  /** 打开时就已是解除的：不显示表单。 */
+  | { readonly kind: "alreadyUnlinked" }
+  /** 改挂时这一条的入口已停用：不显示表单。解除不看入口。 */
+  | { readonly kind: "channelInactive"; readonly platform: Text }
+  | ReadFailure;
+
+/** 读到这一条之后：已解除的不显示表单；改挂时入口已停用的也不显示。 */
+export function changeLoadFrom(
+  action: ChangeAction,
+  listing: Listing,
+  channels: readonly PlatformChannel[],
+  codes: SkusResult,
+): ChangeLoad {
+  if (listing.status !== ACTIVE) return { kind: "alreadyUnlinked" };
+  const channel = findChannel(channels, listing.channelId);
+  if (action === "relink" && channel !== null && !channel.active) {
+    return { kind: "channelInactive", platform: channelName(channels, listing.channelId) };
+  }
+  return { kind: "ok", listing, channels, codes };
+}
+
+/** 读入口（平台名与入口状态）、这一条与它现在挂的 SKU 的编码。 */
+export async function loadChangeForm(
+  action: ChangeAction,
+  listingId: string,
+  options: CallOptions = {},
+): Promise<ChangeLoad> {
+  const poolsAnswer = await request(POOLS_PATH, options);
+  const pools = poolsAnswer.kind === "success" ? readPools(poolsAnswer.data) : null;
+  if (pools === null) return failedWith(poolsAnswer, listingNotLoadedText);
+  const result = await fetchListing(listingId, options);
+  if (result.kind !== "ok") return result;
+  const codes = await fetchSkusByIds([result.listing.skuId], options);
+  return changeLoadFrom(action, result.listing, platformChannels(pools), codes);
+}
+
+// --- 表单与正文 ---
+
+export interface ChangeForm {
+  /** 改挂到的 SKU：SkuPicker 输入框里的原文；解除不用。 */
+  readonly skuCode: string;
+  readonly reason: string;
+}
+
+export const EMPTY_CHANGE_FORM: ChangeForm = { skuCode: "", reason: "" };
+
+export const SAME_SKU: Text = {
+  zh: "现在就挂在这个 SKU 上，请填另一个",
+  en: "It is already linked to this SKU. Enter a different one.",
+};
+
+export interface ChangeErrors {
+  readonly sku: Text | null;
+  readonly reason: Text | null;
+}
+
+/** 字段下面的错误：改挂到现在的 SKU 在浏览器里挡下；原因规则同挂上。 */
+export function changeErrors(
+  action: ChangeAction,
+  form: ChangeForm,
+  listing: Listing,
+  picked: PickedSku | null,
+): ChangeErrors {
+  let sku: Text | null = null;
+  if (action === "relink") {
+    if (picked === null) sku = form.skuCode.trim() === "" ? CODE_REQUIRED : SKU_NOT_PICKED;
+    else if (picked.sku_id === listing.skuId) sku = SAME_SKU;
+  }
+  return { sku, reason: reasonError(form.reason) };
+}
+
+export function hasChangeErrors(errors: ChangeErrors): boolean {
+  return errors.sku !== null || errors.reason !== null;
+}
+
+/** `POST /api/v1/admin/listings/relink` 的正文。 */
+export interface RelinkBody {
+  readonly listing_id: string;
+  readonly expected_version: number;
+  readonly sku_id: string;
+  readonly reason: string;
+}
+
+/** `POST /api/v1/admin/listings/unlink` 的正文。 */
+export interface UnlinkBody {
+  readonly listing_id: string;
+  readonly expected_version: number;
+  readonly reason: string;
+}
+
+export type ChangeBody = RelinkBody | UnlinkBody;
+
+export type ChangeBodyResult<B extends ChangeBody = ChangeBody> =
+  | { readonly kind: "invalid"; readonly errors: ChangeErrors }
+  /** 查到的 SKU 不能用：错误写在 SKU 字段下，不发请求。 */
+  | { readonly kind: "skuIssue"; readonly issue: SkuIssue }
+  | { readonly kind: "ready"; readonly body: B };
+
+/** 改挂的正文：`expected_version` 取读到的版本，原因去首尾空白。 */
+export function buildRelinkBody(
+  form: ChangeForm,
+  listing: Listing,
+  picked: PickedSku | null,
+): ChangeBodyResult<RelinkBody> {
+  const errors = changeErrors("relink", form, listing, picked);
+  if (hasChangeErrors(errors) || picked === null) return { kind: "invalid", errors };
+  const issue = pickedSkuIssue(picked);
+  if (issue !== null) return { kind: "skuIssue", issue };
+  return {
+    kind: "ready",
+    body: {
+      listing_id: listing.listingId,
+      expected_version: listing.version,
+      sku_id: picked.sku_id,
+      reason: form.reason.trim(),
+    },
+  };
+}
+
+/** 解除的正文：`expected_version` 取读到的版本，原因去首尾空白。 */
+export function buildUnlinkBody(form: ChangeForm, listing: Listing): ChangeBodyResult<UnlinkBody> {
+  const errors = changeErrors("unlink", form, listing, null);
+  if (hasChangeErrors(errors)) return { kind: "invalid", errors };
+  return {
+    kind: "ready",
+    body: { listing_id: listing.listingId, expected_version: listing.version, reason: form.reason.trim() },
+  };
+}
+
+export function buildChangeBody(
+  action: ChangeAction,
+  form: ChangeForm,
+  listing: Listing,
+  picked: PickedSku | null,
+): ChangeBodyResult {
+  return action === "relink" ? buildRelinkBody(form, listing, picked) : buildUnlinkBody(form, listing);
+}
+
+/** 改挂时正文里要改到的 SKU；解除为 null。 */
+export function targetSkuId(body: ChangeBody): string | null {
+  return "sku_id" in body ? body.sku_id : null;
+}
+
+export async function postChange(
+  action: ChangeAction,
+  body: ChangeBody,
+  idempotencyKey: string,
+  options: CallOptions = {},
+): Promise<Answer> {
+  const token = currentSession()?.csrfToken;
+  return request(changePath(action), {
+    ...options,
+    method: "POST",
+    body,
+    idempotencyKey,
+    ...(token === undefined ? {} : { csrfToken: token }),
+  });
+}
+
+// --- 提交的回答 ---
+
+export type ChangeAnswer =
+  /** 成功；读不出回答里的平台商品时 `listing` 为 null，页面用读到的那一条与正文。 */
+  | { readonly kind: "changed"; readonly listing: Listing | null; readonly replayed: boolean }
+  /** VERSION_CONFLICT：页面自动重读这一条。 */
+  | { readonly kind: "conflict"; readonly requestId: string | null }
+  /** STATE_CONFLICT：这一条已被解除。 */
+  | { readonly kind: "unlinked"; readonly requestId: string | null }
+  | {
+      readonly kind: "hasQuota";
+      readonly skuId: string | null;
+      readonly quota: number | null;
+      readonly requestId: string | null;
+    }
+  | Exclude<LinkAnswer, { readonly kind: "linked" } | { readonly kind: "alreadyLinked" }>;
+
+function detailInteger(details: unknown, key: string): number | null {
+  if (!isRecord(details)) return null;
+  const value = details[key];
+  return typeof value === "number" && Number.isInteger(value) ? value : null;
+}
+
+/** 改挂与解除的回答；LISTING_SKU_TAKEN、入口已停用、SKU 不能用与其余的码同挂上（`linkAnswer`）。 */
+export function changeAnswer(answer: Answer): ChangeAnswer {
+  if (answer.kind === "success") {
+    return { kind: "changed", listing: readListing(answer.data), replayed: answer.replayed };
+  }
+  if (answer.kind === "business") {
+    const { error, requestId } = answer;
+    switch (error.code) {
+      case "VERSION_CONFLICT":
+        return { kind: "conflict", requestId };
+      case "STATE_CONFLICT":
+        return { kind: "unlinked", requestId };
+      case "LISTING_HAS_QUOTA":
+        return {
+          kind: "hasQuota",
+          skuId: detailText(error.details, "sku_id"),
+          quota: detailInteger(error.details, "quota"),
+          requestId,
+        };
+      case "LISTING_ALREADY_LINKED":
+        return { kind: "notice", title: errorText(error.code), detail: null, requestId };
+    }
+  }
+  const outcome = linkAnswer(answer);
+  // 成功与 LISTING_ALREADY_LINKED 上面已经分出去了。
+  if (outcome.kind === "linked" || outcome.kind === "alreadyLinked") return { kind: "none" };
+  return outcome;
+}
+
+// --- 说明与链接 ---
+
+export const CHANGE_QUOTA: Text = { zh: "去改配额", en: "Change quota" };
+export const SET_QUOTA: Text = { zh: "去分配额", en: "Set quota" };
+export const LINK_AGAIN: Text = { zh: "重新挂上", en: "Link again" };
+export const BACK_TO_LISTINGS: Text = { zh: "返回平台商品", en: "Back to platform listings" };
+
+const VERB: Readonly<Record<ChangeAction, Text>> = {
+  relink: { zh: "改挂", en: "relink" },
+  unlink: { zh: "解除", en: "unlink" },
+};
+
+export interface NoticeWithLink extends NoticeText {
+  readonly link: NoticeLink;
+}
+
+/** LISTING_HAS_QUOTA：写 details 的 quota（没给时不写件数），链到这个 SKU 的配额页。 */
+export function hasQuotaNotice(
+  action: ChangeAction,
+  skuShownText: string,
+  platform: Text,
+  quota: number | null,
+  skuId: string,
+): NoticeWithLink {
+  const done = NOT_DONE[action];
+  const verb = VERB[action];
+  const title: Text =
+    quota === null
+      ? {
+          zh: `${done.zh}：${skuShownText} 在 ${platform.zh} 还有配额`,
+          en: `${done.en}: ${skuShownText} still has quota on ${platform.en}`,
+        }
+      : {
+          zh: `${done.zh}：${skuShownText} 在 ${platform.zh} 还有 ${String(quota)} 件配额`,
+          en: `${done.en}: ${skuShownText} still has a quota of ${String(quota)} on ${platform.en}`,
+        };
+  return {
+    title,
+    detail: { zh: `先把配额改为 0，再回来${verb.zh}。`, en: `Set the quota to 0, then come back and ${verb.en}.` },
+    link: { label: CHANGE_QUOTA, href: stockSkuHref(skuId) },
+  };
+}
+
+/**
+ * 这一条已解除：打开时就是（`opened`），或重读与 STATE_CONFLICT 看出刚被别人解除（`justNow`）。
+ * 改挂给重新挂上的链接；解除写不用再解除，给返回。
+ */
+export function unlinkedNotice(
+  action: ChangeAction,
+  when: "opened" | "justNow",
+  filter: ListFilter,
+  listingId: string,
+): NoticeWithLink {
+  const title: Text =
+    when === "opened"
+      ? { zh: "这条平台商品已经解除", en: "This listing is already unlinked" }
+      : { zh: "这条平台商品刚被别人解除", en: "Someone else just unlinked this listing" };
+  if (action === "unlink") {
+    return {
+      title,
+      detail: { zh: "不用再解除。", en: "You do not need to unlink it." },
+      link: { label: BACK_TO_LISTINGS, href: listingsHref(filter) },
+    };
+  }
+  const again: Text = { zh: "还要用的话，重新挂上。", en: "If you still need it, link it again." };
+  const detail: Text =
+    when === "opened" ? again : { zh: `没有改挂。${again.zh}`, en: `It was not relinked. ${again.en}` };
+  return { title, detail, link: { label: LINK_AGAIN, href: listingsHref(filter, { kind: "link", listingId }) } };
+}
+
+/** 改挂时重读到的 SKU 正好是要改到的那个：别人刚改好了，不用再改挂。 */
+export function alreadyTargetNotice(skuShownText: string, filter: ListFilter): NoticeWithLink {
+  return {
+    title: { zh: `别人刚把它改挂到 ${skuShownText}`, en: `Someone else just relinked it to ${skuShownText}` },
+    detail: { zh: "和你要改的一样，不用再改挂。", en: "That is the SKU you chose. You do not need to relink it." },
+    link: { label: BACK_TO_LISTINGS, href: listingsHref(filter) },
+  };
+}
+
+const CONFLICT_TITLE: Text = { zh: "别人刚改过这条平台商品", en: "Someone else just changed this listing" };
+
+/** VERSION_CONFLICT 重读之后：SKU 变了说标在下面，没变不写。 */
+export function conflictText(skuChanged: boolean): NoticeText {
+  return {
+    title: CONFLICT_TITLE,
+    detail: skuChanged
+      ? {
+          zh: "已重新读取，变了的标在下面。核对后再提交一次。",
+          en: "It has been reloaded and the changes are marked below. Check them, then save again.",
+        }
+      : { zh: "已重新读取。核对后再提交一次。", en: "It has been reloaded. Check it, then save again." },
+  };
+}
+
+/** VERSION_CONFLICT 之后重读失败：不许提交，给重试。 */
+export function conflictRereadFailedText(failure: Text): NoticeText {
+  const en = failure.en.replace(/[.。]+$/, "");
+  return {
+    title: CONFLICT_TITLE,
+    detail: { zh: `${failure.zh}。重新读到之前不能提交。`, en: `${en}. You cannot submit until it is reloaded.` },
+  };
+}
+
+export const WAS_PREFIX: Text = { zh: "原来 ", en: "Was " };
+
+// --- VERSION_CONFLICT 之后重读 ---
+
+export type RereadOutcome =
+  /** 还生效、SKU 变了：写现在挂的与原来的（`previousSkuId`）。 */
+  | { readonly kind: "skuChanged"; readonly listing: Listing; readonly previousSkuId: string }
+  /** 还生效、SKU 没变：不写 SKU。 */
+  | { readonly kind: "unchanged"; readonly listing: Listing }
+  /** 改挂时读到的 SKU 正好是要改到的那个：换掉表单。 */
+  | { readonly kind: "alreadyTarget"; readonly listing: Listing }
+  /** 已解除：换掉表单。 */
+  | { readonly kind: "unlinked" };
+
+/**
+ * `before` 是页面上原来那一条，`current` 是重读到的；`targetSkuId` 是改挂要改到的 SKU（解除为 null）。
+ * 还生效的两种都用 `listing` 的新版本、新的提交键再交，填的内容保留。
+ */
+export function rereadOutcome(
+  action: ChangeAction,
+  before: Listing,
+  current: Listing,
+  targetSkuId: string | null,
+): RereadOutcome {
+  if (current.status !== ACTIVE) return { kind: "unlinked" };
+  if (action === "relink" && targetSkuId !== null && current.skuId === targetSkuId) {
+    return { kind: "alreadyTarget", listing: current };
+  }
+  if (current.skuId !== before.skuId) return { kind: "skuChanged", listing: current, previousSkuId: before.skuId };
+  return { kind: "unchanged", listing: current };
+}
+
+// --- 旁边的说明 ---
+
+export interface AsideText {
+  readonly title: Text;
+  readonly points: readonly Text[];
+}
+
+/** 表单旁“改挂/解除之前要知道”；平台名按这一条的入口写。链接“去改配额”到现在挂的 SKU 的配额页。 */
+export function changeAsideText(action: ChangeAction, platform: Text): AsideText {
+  if (action === "relink") {
+    return {
+      title: { zh: "改挂之前要知道", en: "Before you relink" },
+      points: [
+        {
+          zh: `原来的 SKU 在 ${platform.zh} 的配额要先改为 0，不然改挂不了。`,
+          en: `Set the ${platform.en} quota of the current SKU to 0 first. Otherwise you cannot relink.`,
+        },
+        {
+          zh: "改挂后，新订单扣新的 SKU；已经处理过的订单不变。",
+          en: "After relinking, new orders take stock from the new SKU. Orders already processed do not change.",
+        },
+        { zh: "新的 SKU 要另外分配额。", en: "The new SKU needs its own quota." },
+      ],
+    };
+  }
+  return {
+    title: { zh: "解除之前要知道", en: "Before you unlink" },
+    points: [
+      {
+        zh: `这个 SKU 在 ${platform.zh} 的配额要先改为 0，不然解除不了。`,
+        en: `Set the ${platform.en} quota of this SKU to 0 first. Otherwise you cannot unlink.`,
+      },
+      {
+        zh: "平台还在卖的话，先到卖家后台下架。解除之后再来的新订单找不到 SKU，会停在待处理。",
+        en: "If the platform still sells it, take it off sale in Seller Centre first. New orders that arrive after unlinking have no SKU and will be held.",
+      },
+      { zh: "以后可以重新挂上。", en: "You can link it again later." },
+    ],
+  };
+}
+
+// --- 成功 ---
+
+export interface Changed {
+  readonly action: ChangeAction;
+  readonly platform: Text;
+  readonly itemId: string;
+  readonly modelId: string;
+  /** 现在挂的 SKU：改挂是改到的，解除是原来的。 */
+  readonly skuId: string;
+  readonly skuCode: string;
+  readonly replayed: boolean;
+}
+
+/** 成功的结果：回答里读得出平台商品就用它，读不出用页面上那一条与正文。 */
+export function changedFrom(
+  action: ChangeAction,
+  answered: Listing | null,
+  base: Listing,
+  body: ChangeBody,
+  channels: readonly PlatformChannel[],
+  skuCode: string,
+  replayed: boolean,
+): Changed {
+  const listing = answered ?? base;
+  return {
+    action,
+    platform: channelName(channels, listing.channelId),
+    itemId: listing.platformItemId,
+    modelId: listing.platformModelId,
+    skuId: answered?.skuId ?? targetSkuId(body) ?? base.skuId,
+    skuCode,
+    replayed,
+  };
+}
+
+/** 成功后写在列表上面：改挂或解除了哪一条；带重放标记的另写这次提交之前已成功。 */
+export function changedText(changed: Changed): { readonly title: Text; readonly detail: Text | null } {
+  const label = listingLabel(changed.platform, changed.itemId, changed.modelId);
+  if (changed.action === "unlink") {
+    return { title: { zh: `已解除：${label.zh}`, en: `Unlinked: ${label.en}` }, detail: changed.replayed ? REPLAYED_TEXT : null };
+  }
+  const detail: Text = {
+    zh: `现在挂在 ${changed.skuCode} 上。新的 SKU 要另外分配额。`,
+    en: `Now linked to ${changed.skuCode}. The new SKU needs its own quota.`,
+  };
+  return {
+    title: { zh: `已改挂：${label.zh}`, en: `Relinked: ${label.en}` },
+    detail: changed.replayed ? { zh: `${detail.zh}${REPLAYED_TEXT.zh}`, en: `${detail.en} ${REPLAYED_TEXT.en}` } : detail,
+  };
+}
+
+/** 改挂成功给“去分配额”（改到的 SKU 的配额页）；解除不给。 */
+export function changedLink(changed: Changed): NoticeLink | null {
+  return changed.action === "relink" ? { label: SET_QUOTA, href: stockSkuHref(changed.skuId) } : null;
+}
 

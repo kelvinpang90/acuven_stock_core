@@ -1860,7 +1860,7 @@ a:focus-visible {
 }
 
 /* --- 平台商品（外观照 docs/design/admin-listings/ 的 Listings、ListingsPhone、ListingsStates、ListingLink、
-   ListingLinkPhone 与 ListingFormStates 里挂上的几块） --- */
+   ListingLinkPhone、ListingRelink、ListingRelinkPhone、ListingUnlink、ListingUnlinkPhone 与 ListingFormStates） --- */
 
 /* 标题下面一句说明，贴着标题。 */
 .listing-intro {
@@ -1953,6 +1953,87 @@ a:focus-visible {
 
 .listing-cards .listing-actions {
   margin-top: 10px;
+}
+
+/* 改挂、解除、重新挂上：不折行；桌面表格里矮一些，手机卡片上照通用按钮。 */
+.listing-row-btn {
+  white-space: nowrap;
+}
+
+.listing-table .listing-row-btn {
+  min-height: 32px;
+  padding: 0 12px;
+}
+
+/* 改挂与解除（ListingRelink、ListingUnlink）：标题下面一行平台、两个 ID 与现在挂的 SKU。 */
+.listing-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 16px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 14px 24px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.listing-facts > div,
+.listing-conflict-facts > div {
+  min-width: 0;
+}
+
+.listing-facts dt,
+.listing-conflict-facts dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.listing-facts dd,
+.listing-conflict-facts dd {
+  margin: 0;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.listing-facts-sku {
+  color: #0843cc;
+  white-space: nowrap;
+}
+
+/* VERSION_CONFLICT 重读后 SKU 变了：现在挂的，下面标“原来”。 */
+.listing-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.listing-conflict-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin: 0;
+}
+
+/* 旁边说明下面的“去改配额”。 */
+.listing-form-aside-link {
+  margin-top: 10px;
+}
+
+.listing-form-aside-link a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: -8px 0;
+  color: #0843cc;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: underline;
+}
+
+.listing-form-aside-link a:hover {
+  color: #0a1433;
 }
 
 /* 挂上的表单：白底卡片，左边字段，右边“挂上之后”。 */
@@ -2486,5 +2567,11 @@ a:focus-visible {
 
   .listing-form-aside {
     grid-row: 1;
+  }
+
+  /* 改挂与解除：平台、两个 ID 与现在挂的 SKU 两列。 */
+  .listing-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 14px 16px;
   }
 }
