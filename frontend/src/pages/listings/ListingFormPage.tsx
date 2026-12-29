@@ -2,7 +2,8 @@
 // 平台商品 ID、规格 ID、SKU（SkuPicker）、原因。与列表同一个路径，查询串带 form=link（重新挂上另带 listing_id，先读那一条、
 // 照它填好）；返回、取消与成功后回到原来筛选的列表。两个专有 409、入口已停用与 SKU 不能用的说明，正文与格式检查都在
 // api/listings.ts 的纯函数里，这里只接线。外观照 docs/design/admin-listings/ 的 ListingLink、ListingLinkPhone 与
-// ListingFormStates 里挂上的几块；样式在 styles.css。改挂与解除由 CORE-TASK-174 加。
+// ListingFormStates 里挂上的几块；样式在 styles.css。LISTING_ALREADY_LINKED 给“去改挂”，打开那一条的改挂
+// （ListingChangeForm）。
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
@@ -10,6 +11,7 @@ import {
   ABANDON_HINT,
   NOT_FOUND_TEXT,
   abandonedHref,
+  alreadyLinkedLink,
   alreadyLinkedText,
   buildLinkBody,
   channelInactiveText,
@@ -81,7 +83,12 @@ const AFTER_POINTS: readonly Text[] = [
 const SUBMISSION_CONFIG: SubmissionConfig = { refKind: null, sameKeyOnly: false };
 
 type Rejection =
-  | { readonly kind: "alreadyLinked"; readonly skuShown: string | null; readonly requestId: string | null }
+  | {
+      readonly kind: "alreadyLinked";
+      readonly listingId: string | null;
+      readonly skuShown: string | null;
+      readonly requestId: string | null;
+    }
   | {
       readonly kind: "skuTaken";
       readonly channelId: string;
@@ -108,16 +115,31 @@ interface Sent {
 interface RejectionNoticeProps {
   readonly rejection: Rejection;
   readonly channels: readonly PlatformChannel[];
+  readonly filter: ListFilter;
   readonly onNavigate: (to: string) => void;
 }
 
 /** 表单上面的被拒提示（两个专有 409、入口已停用与其余的码）。 */
-function RejectionNotice({ rejection, channels, onNavigate }: RejectionNoticeProps) {
+function RejectionNotice({ rejection, channels, filter, onNavigate }: RejectionNoticeProps) {
   const { t } = useLang();
   switch (rejection.kind) {
     case "alreadyLinked": {
       const text = alreadyLinkedText(rejection.skuShown);
-      return <Notice kind="error" title={t(text.title)} detail={t(text.detail)} requestId={rejection.requestId} />;
+      const link = alreadyLinkedLink(filter, rejection.listingId);
+      if (link === null) {
+        return <Notice kind="error" title={t(text.title)} detail={t(text.detail)} requestId={rejection.requestId} />;
+      }
+      return (
+        <LinkNotice
+          kind="error"
+          title={t(text.title)}
+          detail={t(text.detail)}
+          requestId={rejection.requestId}
+          linkLabel={t(link.label)}
+          href={link.href}
+          onNavigate={onNavigate}
+        />
+      );
     }
     case "skuTaken": {
       const platform = channelName(channels, rejection.channelId);
@@ -231,11 +253,12 @@ export function ListingFormPage({ filter, listingId, onNavigate, onLinked }: Lis
       case "alreadyLinked": {
         // 先写 ID，读到编码再换。
         const linkedSku = outcome.skuId;
-        setRejection({ kind: "alreadyLinked", skuShown: linkedSku, requestId: outcome.requestId });
+        const base = { kind: "alreadyLinked", listingId: outcome.listingId, requestId: outcome.requestId } as const;
+        setRejection({ ...base, skuShown: linkedSku });
         if (linkedSku === null) return;
         const codes = await fetchSkusByIds([linkedSku]);
         if (mine !== attempt.current) return;
-        setRejection({ kind: "alreadyLinked", skuShown: skuShown(codes, linkedSku), requestId: outcome.requestId });
+        setRejection({ ...base, skuShown: skuShown(codes, linkedSku) });
         return;
       }
       case "skuTaken": {
@@ -393,7 +416,7 @@ export function ListingFormPage({ filter, listingId, onNavigate, onLinked }: Lis
             />
           )}
           {submission.phase !== "unknown" && rejection !== null && (
-            <RejectionNotice rejection={rejection} channels={channels} onNavigate={onNavigate} />
+            <RejectionNotice rejection={rejection} channels={channels} filter={filter} onNavigate={onNavigate} />
           )}
           <form className="catalog-form" noValidate onSubmit={submitForm}>
             <FormField id={channelId} label={t(PLATFORM)} error={fieldError(errors?.channel)}>

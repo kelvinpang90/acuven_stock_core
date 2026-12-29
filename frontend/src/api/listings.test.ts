@@ -4,11 +4,43 @@ import type { PickedSku } from "../components/form";
 import { errorText } from "../lib/errorText";
 import { PAGE_LIMIT, firstPage } from "../lib/paging";
 import type { Answer, ApiError } from "../lib/request";
-import { CODE_REQUIRED, REASON_CONTROL, REASON_TOO_LONG, readSku, type Sku } from "./catalog";
+import { CODE_REQUIRED, REASON_CONTROL, REASON_TOO_LONG, readSku, stockSkuHref, type Sku } from "./catalog";
 import {
+  BACK_TO_LISTINGS,
+  CHANGE_QUOTA,
   CHANNEL_REQUIRED,
   CODES_NOT_LOADED,
+  EMPTY_CHANGE_FORM,
   INITIAL_LISTINGS,
+  LINK_AGAIN,
+  RELINK_IT,
+  SAME_SKU,
+  SET_QUOTA,
+  alreadyLinkedLink,
+  alreadyTargetNotice,
+  buildChangeBody,
+  buildRelinkBody,
+  buildUnlinkBody,
+  changeAbandonedHref,
+  changeAnswer,
+  changeAsideText,
+  changeErrors,
+  changeHref,
+  changeLoadFrom,
+  changePath,
+  changedFrom,
+  changedLink,
+  changedText,
+  conflictRereadFailedText,
+  conflictText,
+  hasQuotaNotice,
+  loadChangeForm,
+  rereadOutcome,
+  targetSkuId,
+  unlinkedNotice,
+  type ChangeForm,
+  type RelinkBody,
+  type UnlinkBody,
   ITEM_ID_REQUIRED,
   MODEL_ID_REQUIRED,
   NO_FILTER,
@@ -56,6 +88,7 @@ import {
   skuInputFilled,
   skuInputView,
   skuIssueText,
+  skuShown,
   skuTakenHref,
   skuTakenText,
   skusByIdsPath,
@@ -67,7 +100,7 @@ import {
   type PlatformChannel,
   type SkusResult,
 } from "./listings";
-import { POOLS_PATH, readPools } from "./stock";
+import { POOLS_PATH, REPLAYED_TEXT, readPools } from "./stock";
 
 const SHOPEE = "chn_01JFZ8M3Q7K2V9T4X6B0C5D1E1";
 const TIKTOK = "chn_01JFZ8M3Q7K2V9T4X6B0C5D1E2";
@@ -75,6 +108,7 @@ const OLD_SHOP = "chn_01JFZ8M3Q7K2V9T4X6B0C5D1E3";
 const BACKOFFICE = "chn_01JFZ8M3Q7K2V9T4X6B0C5D1E0";
 const SKU_A = "sku_01JFA2K7Q9M4X8C3V6B1N5D0ET";
 const SKU_B = "sku_01JFA2K7Q9M4X8C3V6B1N5D0EV";
+const SKU_C = "sku_01JFA2K7Q9M4X8C3V6B1N5D0EW";
 const LISTING_1 = "lst_01JFB2K7Q9M4X8C3V6B1N5D0E1";
 const LISTING_2 = "lst_01JFB2K7Q9M4X8C3V6B1N5D0E2";
 const TIME = "2026-12-20T02:02:11.000000Z";
@@ -314,13 +348,46 @@ describe("buildLinkBody", () => {
 describe("readQuery 与 listingsHref", () => {
   it("筛选、form 与 listing_id 来回转换", () => {
     const filter = { channelId: SHOPEE, skuId: SKU_A, status: "inactive" as const };
-    const href = listingsHref(filter, { listingId: LISTING_1 });
+    const href = listingsHref(filter, { kind: "link", listingId: LISTING_1 });
     expect(href).toBe(
       `/admin/listings?channel_id=${SHOPEE}&sku_id=${SKU_A}&status=inactive&form=link&listing_id=${LISTING_1}`,
     );
-    expect(readQuery(href.slice(href.indexOf("?")))).toEqual({ filter, form: { listingId: LISTING_1 } });
+    expect(readQuery(href.slice(href.indexOf("?")))).toEqual({ filter, form: { kind: "link", listingId: LISTING_1 } });
     expect(listingsHref(NO_FILTER)).toBe("/admin/listings");
-    expect(listingsHref(NO_FILTER, { listingId: null })).toBe("/admin/listings?form=link");
+    expect(listingsHref(NO_FILTER, { kind: "link", listingId: null })).toBe("/admin/listings?form=link");
+  });
+
+  it("改挂与解除：form=relink、form=unlink 带 listing_id，来回转换", () => {
+    const filter = { channelId: SHOPEE, skuId: null, status: "active" as const };
+    const relink = changeHref(filter, "relink", LISTING_1);
+    expect(relink).toBe(`/admin/listings?channel_id=${SHOPEE}&status=active&form=relink&listing_id=${LISTING_1}`);
+    expect(readQuery(relink.slice(relink.indexOf("?")))).toEqual({
+      filter,
+      form: { kind: "relink", listingId: LISTING_1 },
+    });
+    const unlink = changeHref(NO_FILTER, "unlink", LISTING_2);
+    expect(unlink).toBe(`/admin/listings?form=unlink&listing_id=${LISTING_2}`);
+    expect(readQuery(unlink.slice(unlink.indexOf("?"))).form).toEqual({ kind: "unlink", listingId: LISTING_2 });
+    expect(listingsHref(filter, { kind: "unlink", listingId: LISTING_2 })).toBe(
+      `/admin/listings?channel_id=${SHOPEE}&status=active&form=unlink&listing_id=${LISTING_2}`,
+    );
+  });
+
+  it("改挂与解除没有合格的 listing_id：当作没有 form，筛选照旧", () => {
+    expect(readQuery("?form=relink")).toEqual({ filter: NO_FILTER, form: null });
+    expect(readQuery("?form=unlink&listing_id=lst_x").form).toBeNull();
+    expect(readQuery(`?form=relink&listing_id=${LISTING_1.toLowerCase()}`).form).toBeNull();
+    expect(readQuery("?status=active&form=unlink&listing_id=").filter.status).toBe("active");
+    // 挂上没有 listing_id 照样是挂上的空表单。
+    expect(readQuery("?form=link").form).toEqual({ kind: "link", listingId: null });
+  });
+
+  it("改挂或解除结果未知后放弃：只按这一条的入口过滤，不带状态与 SKU", () => {
+    expect(changeAbandonedHref(OLD_SHOP)).toBe(`/admin/listings?channel_id=${OLD_SHOP}`);
+    expect(readQuery(changeAbandonedHref(OLD_SHOP).slice(15))).toEqual({
+      filter: { channelId: OLD_SHOP, skuId: null, status: null },
+      form: null,
+    });
   });
 
   it("返回列表时去掉 form 与 listing_id，筛选还在", () => {
@@ -334,7 +401,7 @@ describe("readQuery 与 listingsHref", () => {
       form: null,
     });
     expect(readQuery(`?sku_id=${SKU_A.toLowerCase()}`).filter.skuId).toBeNull();
-    expect(readQuery("?form=link&listing_id=lst_x").form).toEqual({ listingId: null });
+    expect(readQuery("?form=link&listing_id=lst_x").form).toEqual({ kind: "link", listingId: null });
     // 只有 form=link 时才看 listing_id。
     expect(readQuery(`?listing_id=${LISTING_1}`).form).toBeNull();
     expect(isAdminId(SKU_A)).toBe(true);
@@ -404,26 +471,51 @@ describe("platformChannels", () => {
 // --- 每条能做什么 ---
 
 describe("rowActions", () => {
-  it("生效的：没有重新挂上（改挂与解除由 CORE-TASK-174 加）", () => {
-    expect(rowActions(listing(), CHANNELS)).toEqual({ channelInactive: false, linkAgain: false });
+  it("生效的：改挂与解除，没有重新挂上", () => {
+    expect(rowActions(listing(), CHANNELS)).toEqual({
+      channelInactive: false,
+      linkAgain: false,
+      relink: true,
+      unlink: true,
+    });
   });
 
-  it("已解除的：有重新挂上", () => {
-    expect(rowActions(listing({ status: "inactive" }), CHANNELS)).toEqual({ channelInactive: false, linkAgain: true });
+  it("已解除的：只有重新挂上", () => {
+    expect(rowActions(listing({ status: "inactive" }), CHANNELS)).toEqual({
+      channelInactive: false,
+      linkAgain: true,
+      relink: false,
+      unlink: false,
+    });
   });
 
-  it("入口已停用的：标出来，不给重新挂上", () => {
+  it("入口已停用的：标出来；生效的只留解除，已解除的什么都不给", () => {
+    expect(rowActions(listing({ channel_id: OLD_SHOP }), CHANNELS)).toEqual({
+      channelInactive: true,
+      linkAgain: false,
+      relink: false,
+      unlink: true,
+    });
     expect(rowActions(listing({ status: "inactive", channel_id: OLD_SHOP }), CHANNELS)).toEqual({
       channelInactive: true,
       linkAgain: false,
+      relink: false,
+      unlink: false,
     });
-    expect(rowActions(listing({ channel_id: OLD_SHOP }), CHANNELS)).toEqual({ channelInactive: true, linkAgain: false });
   });
 
-  it("读不到入口的：不给重新挂上，也不标停用", () => {
+  it("读不到入口的：不给重新挂上与改挂，也不标停用；生效的仍可解除", () => {
     expect(rowActions(listing({ status: "inactive", channel_id: BACKOFFICE }), CHANNELS)).toEqual({
       channelInactive: false,
       linkAgain: false,
+      relink: false,
+      unlink: false,
+    });
+    expect(rowActions(listing({ channel_id: BACKOFFICE }), CHANNELS)).toEqual({
+      channelInactive: false,
+      linkAgain: false,
+      relink: false,
+      unlink: true,
     });
   });
 });
@@ -621,6 +713,17 @@ describe("两个专有 409 的说明", () => {
     expect(alreadyLinkedText(null).title.en).toBe("Not linked: this variation is already linked");
   });
 
+  it("LISTING_ALREADY_LINKED 的“去改挂”打开那一条的改挂，回到原来的筛选", () => {
+    const filter = { channelId: SHOPEE, skuId: null, status: null };
+    expect(alreadyLinkedLink(filter, LISTING_1)).toEqual({
+      label: RELINK_IT,
+      href: `/admin/listings?channel_id=${SHOPEE}&form=relink&listing_id=${LISTING_1}`,
+    });
+    expect(RELINK_IT).toEqual({ zh: "去改挂", en: "Relink it" });
+    // 回答里没有那一条的 ID：不给链接。
+    expect(alreadyLinkedLink(filter, null)).toBeNull();
+  });
+
   it("LISTING_SKU_TAKEN：写那一条的两个 ID，链到按入口与 SKU 过滤、只看生效的", () => {
     const shopee = { zh: "Shopee", en: "Shopee" };
     expect(skuTakenText("link", "DEMO-TEE-BLK-M", shopee, listing(), LISTING_1)).toEqual({
@@ -766,6 +869,402 @@ describe("loadLinkForm", () => {
       kind: "failed",
       text: { zh: "服务暂时不可用，没有读到这条平台商品", en: "Service unavailable. This listing was not loaded." },
       requestId: "req_503",
+    });
+  });
+});
+
+// --- 改挂与解除 ---
+
+const SHOPEE_NAME = { zh: "Shopee", en: "Shopee" };
+
+function changeForm(overrides: Partial<ChangeForm> = {}): ChangeForm {
+  return { skuCode: "DEMO-TEE-BLK-XL", reason: "  之前挂错了尺码 ", ...overrides };
+}
+
+describe("改挂与解除的正文", () => {
+  it("改挂：listing_id、读到的 version 作 expected_version、查到的 sku_id，原因去首尾空白", () => {
+    const body: RelinkBody = { listing_id: LISTING_1, expected_version: 4, sku_id: SKU_B, reason: "之前挂错了尺码" };
+    const base = listing({ version: 4 });
+    expect(buildRelinkBody(changeForm(), base, picked({ sku_id: SKU_B }))).toEqual({ kind: "ready", body });
+    expect(buildChangeBody("relink", changeForm(), base, picked({ sku_id: SKU_B }))).toEqual({ kind: "ready", body });
+    expect(targetSkuId(body)).toBe(SKU_B);
+  });
+
+  it("解除：只有 listing_id、expected_version 与原因，不看 SKU 输入", () => {
+    const body: UnlinkBody = { listing_id: LISTING_1, expected_version: 4, reason: "之前挂错了尺码" };
+    const base = listing({ version: 4 });
+    expect(buildUnlinkBody(changeForm(), base)).toEqual({ kind: "ready", body });
+    expect(buildChangeBody("unlink", changeForm({ skuCode: "" }), base, null)).toEqual({ kind: "ready", body });
+    expect(targetSkuId(body)).toBeNull();
+  });
+
+  it("VERSION_CONFLICT 重读后换成读到的版本", () => {
+    const relink = buildRelinkBody(changeForm(), listing({ version: 7 }), picked({ sku_id: SKU_B }));
+    expect(relink.kind === "ready" && relink.body.expected_version).toBe(7);
+    const unlink = buildUnlinkBody(changeForm(), listing({ version: 7 }));
+    expect(unlink.kind === "ready" && unlink.body.expected_version).toBe(7);
+  });
+
+  it("改挂到现在的 SKU 在浏览器里挡下", () => {
+    expect(buildRelinkBody(changeForm(), listing(), picked({ sku_id: SKU_A }))).toEqual({
+      kind: "invalid",
+      errors: { sku: SAME_SKU, reason: null },
+    });
+    expect(SAME_SKU).toEqual({
+      zh: "现在就挂在这个 SKU 上，请填另一个",
+      en: "It is already linked to this SKU. Enter a different one.",
+    });
+  });
+
+  it("原因必填，规则同挂上；改挂的 SKU 没填写请填编码、没查到写还没有查到", () => {
+    expect(changeErrors("unlink", changeForm({ reason: " " }), listing(), null)).toEqual({
+      sku: null,
+      reason: REASON_REQUIRED,
+    });
+    expect(changeErrors("relink", changeForm({ reason: "x".repeat(501) }), listing(), picked({ sku_id: SKU_B })).reason).toBe(
+      REASON_TOO_LONG,
+    );
+    expect(changeErrors("unlink", changeForm({ reason: "a\tb" }), listing(), null).reason).toBe(REASON_CONTROL);
+    expect(changeErrors("relink", changeForm({ skuCode: " " }), listing(), null).sku).toBe(CODE_REQUIRED);
+    expect(changeErrors("relink", changeForm(), listing(), null).sku).toBe(SKU_NOT_PICKED);
+    expect(buildUnlinkBody(EMPTY_CHANGE_FORM, listing()).kind).toBe("invalid");
+  });
+
+  it("查到的 SKU 停用或已合并：写在 SKU 字段下，不发请求", () => {
+    expect(buildRelinkBody(changeForm(), listing(), picked({ sku_id: SKU_B, status: "inactive" }))).toEqual({
+      kind: "skuIssue",
+      issue: { kind: "inactive" },
+    });
+    expect(
+      buildRelinkBody(changeForm(), listing(), picked({ sku_id: SKU_B, status: "inactive", merged_into_sku_id: SKU_C })),
+    ).toEqual({ kind: "skuIssue", issue: { kind: "merged", targetId: SKU_C } });
+  });
+
+  it("接口路径", () => {
+    expect(changePath("relink")).toBe("/api/v1/admin/listings/relink");
+    expect(changePath("unlink")).toBe("/api/v1/admin/listings/unlink");
+  });
+});
+
+describe("changeAnswer", () => {
+  it("成功：读出回答里的平台商品与重放标记", () => {
+    const answer: Answer = {
+      kind: "success",
+      status: 200,
+      data: listingData({ sku_id: SKU_B, version: 2 }),
+      requestId: "r",
+      replayed: true,
+    };
+    expect(changeAnswer(answer)).toEqual({
+      kind: "changed",
+      listing: listing({ sku_id: SKU_B, version: 2 }),
+      replayed: true,
+    });
+  });
+
+  it("VERSION_CONFLICT 要重读；STATE_CONFLICT 是已解除", () => {
+    expect(changeAnswer(business(409, "VERSION_CONFLICT"))).toEqual({ kind: "conflict", requestId: "req_b" });
+    expect(changeAnswer(business(409, "STATE_CONFLICT"))).toEqual({ kind: "unlinked", requestId: "req_b" });
+  });
+
+  it("LISTING_HAS_QUOTA 取 details 的 sku_id 与 quota", () => {
+    const answer = business(409, "LISTING_HAS_QUOTA", { channel_id: SHOPEE, sku_id: SKU_A, quota: 8 });
+    expect(changeAnswer(answer)).toEqual({ kind: "hasQuota", skuId: SKU_A, quota: 8, requestId: "req_b" });
+    expect(changeAnswer(business(409, "LISTING_HAS_QUOTA", { quota: "8" }))).toEqual({
+      kind: "hasQuota",
+      skuId: null,
+      quota: null,
+      requestId: "req_b",
+    });
+  });
+
+  it("LISTING_SKU_TAKEN、入口已停用与 SKU 不能用同挂上", () => {
+    expect(changeAnswer(business(409, "LISTING_SKU_TAKEN", { listing_id: LISTING_2 }))).toEqual({
+      kind: "skuTaken",
+      listingId: LISTING_2,
+      requestId: "req_b",
+    });
+    const inactive = business(422, "INVALID_REQUEST", { channel_id: SHOPEE, kind: "platform", status: "inactive" });
+    expect(changeAnswer(inactive)).toEqual({ kind: "channelInactive", channelId: SHOPEE, requestId: "req_b" });
+    expect(changeAnswer(business(409, "SKU_INACTIVE"))).toEqual({ kind: "skuIssue", issue: "reread" });
+  });
+
+  it("其余的码用 errorText；结果未知不在这里写", () => {
+    expect(changeAnswer(business(404, "LISTING_NOT_FOUND"))).toEqual({
+      kind: "notice",
+      title: errorText("LISTING_NOT_FOUND"),
+      detail: null,
+      requestId: "req_b",
+    });
+    expect(changeAnswer({ kind: "unknown", status: null, reason: "network", requestId: null })).toEqual({ kind: "none" });
+  });
+});
+
+describe("VERSION_CONFLICT 重读之后的四种情形", () => {
+  const before = listing({ version: 3 });
+
+  it("改挂：还生效、SKU 变了，写现在挂的与原来的", () => {
+    const current = listing({ version: 4, sku_id: SKU_C });
+    expect(rereadOutcome("relink", before, current, SKU_B)).toEqual({
+      kind: "skuChanged",
+      listing: current,
+      previousSkuId: SKU_A,
+    });
+  });
+
+  it("改挂：还生效、SKU 没变，不写 SKU", () => {
+    const current = listing({ version: 4 });
+    expect(rereadOutcome("relink", before, current, SKU_B)).toEqual({ kind: "unchanged", listing: current });
+  });
+
+  it("改挂：读到的 SKU 正好是要改到的那个", () => {
+    const current = listing({ version: 4, sku_id: SKU_B });
+    expect(rereadOutcome("relink", before, current, SKU_B)).toEqual({ kind: "alreadyTarget", listing: current });
+  });
+
+  it("改挂：已解除（哪怕挂的正是要改到的）", () => {
+    expect(rereadOutcome("relink", before, listing({ version: 4, status: "inactive" }), SKU_B)).toEqual({
+      kind: "unlinked",
+    });
+    expect(rereadOutcome("relink", before, listing({ version: 5, sku_id: SKU_B, status: "inactive" }), SKU_B)).toEqual({
+      kind: "unlinked",
+    });
+  });
+
+  it("解除：SKU 变了、没变、已解除；没有要改到的 SKU", () => {
+    const changed = listing({ version: 4, sku_id: SKU_B });
+    expect(rereadOutcome("unlink", before, changed, null)).toEqual({
+      kind: "skuChanged",
+      listing: changed,
+      previousSkuId: SKU_A,
+    });
+    const same = listing({ version: 4 });
+    expect(rereadOutcome("unlink", before, same, null)).toEqual({ kind: "unchanged", listing: same });
+    expect(rereadOutcome("unlink", before, listing({ version: 4, status: "inactive" }), null)).toEqual({
+      kind: "unlinked",
+    });
+  });
+
+  it("提示：SKU 变了说标在下面，没变不写；重读失败不许提交", () => {
+    expect(conflictText(true)).toEqual({
+      title: { zh: "别人刚改过这条平台商品", en: "Someone else just changed this listing" },
+      detail: {
+        zh: "已重新读取，变了的标在下面。核对后再提交一次。",
+        en: "It has been reloaded and the changes are marked below. Check them, then save again.",
+      },
+    });
+    expect(conflictText(false).detail).toEqual({
+      zh: "已重新读取。核对后再提交一次。",
+      en: "It has been reloaded. Check it, then save again.",
+    });
+    // 标题由页面写，不用 errorText.ts 里讲配额的那句。
+    expect(conflictText(false).title).not.toEqual(errorText("VERSION_CONFLICT"));
+    const failed = conflictRereadFailedText({
+      zh: "服务暂时不可用，没有读到这条平台商品",
+      en: "Service unavailable. This listing was not loaded.",
+    });
+    expect(failed.detail).toEqual({
+      zh: "服务暂时不可用，没有读到这条平台商品。重新读到之前不能提交。",
+      en: "Service unavailable. This listing was not loaded. You cannot submit until it is reloaded.",
+    });
+  });
+
+  it("别人刚改到同一个 SKU：换掉表单，给返回", () => {
+    const filter = { channelId: SHOPEE, skuId: null, status: "active" as const };
+    expect(alreadyTargetNotice("DEMO-TEE-BLK-XL", filter)).toEqual({
+      title: { zh: "别人刚把它改挂到 DEMO-TEE-BLK-XL", en: "Someone else just relinked it to DEMO-TEE-BLK-XL" },
+      detail: { zh: "和你要改的一样，不用再改挂。", en: "That is the SKU you chose. You do not need to relink it." },
+      link: { label: BACK_TO_LISTINGS, href: `/admin/listings?channel_id=${SHOPEE}&status=active` },
+    });
+  });
+});
+
+describe("改挂与解除被拒的说明与链接", () => {
+  it("LISTING_HAS_QUOTA：写 details 的 quota，链到配额页", () => {
+    expect(hasQuotaNotice("unlink", "DEMO-TEE-BLK-L", SHOPEE_NAME, 8, SKU_A)).toEqual({
+      title: {
+        zh: "没有解除：DEMO-TEE-BLK-L 在 Shopee 还有 8 件配额",
+        en: "Not unlinked: DEMO-TEE-BLK-L still has a quota of 8 on Shopee",
+      },
+      detail: { zh: "先把配额改为 0，再回来解除。", en: "Set the quota to 0, then come back and unlink." },
+      link: { label: CHANGE_QUOTA, href: stockSkuHref(SKU_A) },
+    });
+    expect(CHANGE_QUOTA).toEqual({ zh: "去改配额", en: "Change quota" });
+  });
+
+  it("LISTING_HAS_QUOTA：改挂时标题写没有改挂；没给 quota 时不写件数", () => {
+    const relink = hasQuotaNotice("relink", "DEMO-TEE-BLK-L", SHOPEE_NAME, 3, SKU_A);
+    expect(relink.title).toEqual({
+      zh: "没有改挂：DEMO-TEE-BLK-L 在 Shopee 还有 3 件配额",
+      en: "Not relinked: DEMO-TEE-BLK-L still has a quota of 3 on Shopee",
+    });
+    expect(relink.detail).toEqual({ zh: "先把配额改为 0，再回来改挂。", en: "Set the quota to 0, then come back and relink." });
+    expect(hasQuotaNotice("unlink", SKU_A, SHOPEE_NAME, null, SKU_A).title).toEqual({
+      zh: `没有解除：${SKU_A} 在 Shopee 还有配额`,
+      en: `Not unlinked: ${SKU_A} still has quota on Shopee`,
+    });
+  });
+
+  it("LISTING_SKU_TAKEN：用挂上写好的，标题写没有改挂，链到那一条", () => {
+    const text = skuTakenText("relink", "DEMO-TEE-BLK-M", SHOPEE_NAME, listing({ listing_id: LISTING_2 }), LISTING_2);
+    expect(text).toEqual({
+      title: {
+        zh: "没有改挂：DEMO-TEE-BLK-M 在 Shopee 上已挂着别的规格",
+        en: "Not relinked: DEMO-TEE-BLK-M already has another variation on Shopee",
+      },
+      detail: {
+        zh: "商品 ID 20481516，规格 ID 7712。先解除那一条，或换一个 SKU。",
+        en: "Item ID 20481516, variation ID 7712. Unlink that one first, or choose another SKU.",
+      },
+    });
+    expect(skuTakenHref(SHOPEE, SKU_B)).toBe(`/admin/listings?channel_id=${SHOPEE}&sku_id=${SKU_B}&status=active`);
+  });
+
+  it("STATE_CONFLICT 或重读到已解除：改挂给重新挂上的链接", () => {
+    const filter = { channelId: SHOPEE, skuId: SKU_A, status: "active" as const };
+    expect(unlinkedNotice("relink", "justNow", filter, LISTING_1)).toEqual({
+      title: { zh: "这条平台商品刚被别人解除", en: "Someone else just unlinked this listing" },
+      detail: { zh: "没有改挂。还要用的话，重新挂上。", en: "It was not relinked. If you still need it, link it again." },
+      link: {
+        label: LINK_AGAIN,
+        href: `/admin/listings?channel_id=${SHOPEE}&sku_id=${SKU_A}&status=active&form=link&listing_id=${LISTING_1}`,
+      },
+    });
+    expect(LINK_AGAIN).toEqual({ zh: "重新挂上", en: "Link again" });
+  });
+
+  it("STATE_CONFLICT 或重读到已解除：解除时写不用再解除，给返回", () => {
+    expect(unlinkedNotice("unlink", "justNow", NO_FILTER, LISTING_1)).toEqual({
+      title: { zh: "这条平台商品刚被别人解除", en: "Someone else just unlinked this listing" },
+      detail: { zh: "不用再解除。", en: "You do not need to unlink it." },
+      link: { label: BACK_TO_LISTINGS, href: "/admin/listings" },
+    });
+  });
+
+  it("打开时就已是解除的：写这条已经解除，改挂同样给重新挂上", () => {
+    const relink = unlinkedNotice("relink", "opened", NO_FILTER, LISTING_1);
+    expect(relink.title).toEqual({ zh: "这条平台商品已经解除", en: "This listing is already unlinked" });
+    expect(relink.detail).toEqual({ zh: "还要用的话，重新挂上。", en: "If you still need it, link it again." });
+    expect(relink.link).toEqual({ label: LINK_AGAIN, href: `/admin/listings?form=link&listing_id=${LISTING_1}` });
+    const unlink = unlinkedNotice("unlink", "opened", NO_FILTER, LISTING_1);
+    expect(unlink.title).toEqual(relink.title);
+    expect(unlink.detail).toEqual({ zh: "不用再解除。", en: "You do not need to unlink it." });
+    expect(unlink.link.label).toBe(BACK_TO_LISTINGS);
+  });
+
+  it("改挂时入口已停用：用挂上的写法，标题写没有改挂", () => {
+    expect(channelInactiveText(SHOPEE_NAME, "relink").title).toEqual({
+      zh: "没有改挂：Shopee 入口已停用",
+      en: "Not relinked: the Shopee channel is inactive",
+    });
+  });
+});
+
+describe("打开改挂与解除", () => {
+  it("读入口、这一条与它现在挂的 SKU 的编码", async () => {
+    const urls: string[] = [];
+    const fetch = fakeFetch(
+      [ok(poolsData()), ok(listingData({ version: 3 })), ok({ skus: [skuData(SKU_A, "DEMO-TEE-BLK-L")] })],
+      urls,
+    );
+    const result = await loadChangeForm("relink", LISTING_1, { fetch });
+    expect(urls).toEqual([POOLS_PATH, listingPath(LISTING_1), skusByIdsPath([SKU_A])]);
+    expect(result.kind === "ok" && result.listing.version).toBe(3);
+    expect(result.kind === "ok" && skuShown(result.codes, SKU_A)).toBe("DEMO-TEE-BLK-L");
+  });
+
+  it("打开时就已是解除的：不显示表单", () => {
+    const codes: SkusResult = { kind: "ok", skus: new Map() };
+    expect(changeLoadFrom("relink", listing({ status: "inactive" }), CHANNELS, codes)).toEqual({ kind: "alreadyUnlinked" });
+    expect(changeLoadFrom("unlink", listing({ status: "inactive" }), CHANNELS, codes)).toEqual({ kind: "alreadyUnlinked" });
+  });
+
+  it("改挂时入口已停用：不显示表单；停用的入口仍可以解除", () => {
+    const codes: SkusResult = { kind: "ok", skus: new Map() };
+    const onOld = listing({ channel_id: OLD_SHOP });
+    expect(changeLoadFrom("relink", onOld, CHANNELS, codes)).toEqual({ kind: "channelInactive", platform: SHOPEE_NAME });
+    expect(changeLoadFrom("unlink", onOld, CHANNELS, codes)).toEqual({
+      kind: "ok",
+      listing: onOld,
+      channels: CHANNELS,
+      codes,
+    });
+  });
+
+  it("不存在或读失败：不显示表单", async () => {
+    const notFound = {
+      status: 404,
+      body: { error: { code: "LISTING_NOT_FOUND", message: "m", retryable: false, details: null }, request_id: "r" },
+    };
+    expect(await loadChangeForm("unlink", LISTING_1, { fetch: fakeFetch([ok(poolsData()), notFound], []) })).toEqual({
+      kind: "notFound",
+    });
+    expect(await loadChangeForm("unlink", LISTING_1, { fetch: fakeFetch([unavailable()], []) })).toEqual({
+      kind: "failed",
+      text: { zh: "服务暂时不可用，没有读到这条平台商品", en: "Service unavailable. This listing was not loaded." },
+      requestId: "req_503",
+    });
+  });
+
+  it("旁边的说明：平台名按这一条的入口写", () => {
+    const relink = changeAsideText("relink", SHOPEE_NAME);
+    expect(relink.title).toEqual({ zh: "改挂之前要知道", en: "Before you relink" });
+    expect(relink.points[0]).toEqual({
+      zh: "原来的 SKU 在 Shopee 的配额要先改为 0，不然改挂不了。",
+      en: "Set the Shopee quota of the current SKU to 0 first. Otherwise you cannot relink.",
+    });
+    const unlink = changeAsideText("unlink", { zh: "TikTok Shop", en: "TikTok Shop" });
+    expect(unlink.title).toEqual({ zh: "解除之前要知道", en: "Before you unlink" });
+    expect(unlink.points[0]).toEqual({
+      zh: "这个 SKU 在 TikTok Shop 的配额要先改为 0，不然解除不了。",
+      en: "Set the TikTok Shop quota of this SKU to 0 first. Otherwise you cannot unlink.",
+    });
+  });
+});
+
+describe("改挂与解除的成功提示", () => {
+  const relinkBody: RelinkBody = { listing_id: LISTING_1, expected_version: 3, sku_id: SKU_B, reason: "r" };
+  const unlinkBody: UnlinkBody = { listing_id: LISTING_1, expected_version: 3, reason: "r" };
+  const base = listing({ platform_model_id: "7713", version: 3 });
+
+  it("改挂：写改挂了哪一条、现在挂在哪，给去分配额", () => {
+    const changed = changedFrom("relink", null, base, relinkBody, CHANNELS, "DEMO-TEE-BLK-XL", false);
+    expect(changed.skuId).toBe(SKU_B);
+    expect(changedText(changed)).toEqual({
+      title: { zh: "已改挂：Shopee 20481516，规格 7713", en: "Relinked: Shopee 20481516, variation 7713" },
+      detail: {
+        zh: "现在挂在 DEMO-TEE-BLK-XL 上。新的 SKU 要另外分配额。",
+        en: "Now linked to DEMO-TEE-BLK-XL. The new SKU needs its own quota.",
+      },
+    });
+    expect(changedLink(changed)).toEqual({ label: SET_QUOTA, href: stockSkuHref(SKU_B) });
+    expect(SET_QUOTA).toEqual({ zh: "去分配额", en: "Set quota" });
+  });
+
+  it("解除：只写解除了哪一条，不给链接", () => {
+    const changed = changedFrom("unlink", null, base, unlinkBody, CHANNELS, "DEMO-TEE-BLK-L", false);
+    expect(changedText(changed)).toEqual({
+      title: { zh: "已解除：Shopee 20481516，规格 7713", en: "Unlinked: Shopee 20481516, variation 7713" },
+      detail: null,
+    });
+    expect(changedLink(changed)).toBeNull();
+  });
+
+  it("带重放标记的另写这次提交之前已成功", () => {
+    const relink = changedText(changedFrom("relink", null, base, relinkBody, CHANNELS, "X", true));
+    expect(relink.detail?.zh).toBe(`现在挂在 X 上。新的 SKU 要另外分配额。${REPLAYED_TEXT.zh}`);
+    expect(relink.detail?.en).toBe(`Now linked to X. The new SKU needs its own quota. ${REPLAYED_TEXT.en}`);
+    const unlink = changedText(changedFrom("unlink", null, base, unlinkBody, CHANNELS, "X", true));
+    expect(unlink.detail).toEqual(REPLAYED_TEXT);
+  });
+
+  it("回答里读得出平台商品就用它", () => {
+    const answered = listing({ channel_id: TIKTOK, platform_model_id: "-", sku_id: SKU_C });
+    const changed = changedFrom("relink", answered, base, relinkBody, CHANNELS, "DEMO-TEE-BLK-XL", false);
+    expect(changed.skuId).toBe(SKU_C);
+    expect(changedText(changed).title).toEqual({
+      zh: "已改挂：TikTok Shop 20481516，无规格",
+      en: "Relinked: TikTok Shop 20481516, no variation",
     });
   });
 });

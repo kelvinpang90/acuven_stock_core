@@ -1,9 +1,10 @@
 // 平台商品（docs/ADMIN_FRONTEND.md 第 2.2、4.4、4.6、4.7、5.1 节；契约 §2.9）：按平台、状态与 SKU 编码筛（放在查询串的
 // channel_id、status、sku_id，换了回第一页），用 Pager 翻页。列表接口只给 sku_id：每页去重后按 ids 读一次编码，读失败时先写
-// SKU ID、给只重读编码的重试。已解除的有“重新挂上”；入口已停用的标出来、不给。查询串带 form=link 时换成挂上的表单
-// （ListingFormPage），成功后回到原来筛选的列表、写在列表上面。判断、解析与迟到的回答都在 api/listings.ts 的纯函数里，
+// SKU ID、给只重读编码的重试。生效的有“改挂”与“解除”，入口已停用的只留解除；已解除的有“重新挂上”（入口已停用的不给）。
+// 查询串带 form=link 时换成挂上的表单（ListingFormPage），form=relink、form=unlink 时换成改挂、解除的表单
+// （ListingChangeForm）；成功后回到原来筛选的列表、写在列表上面。判断、解析与迟到的回答都在 api/listings.ts 的纯函数里，
 // 这里只接线。桌面是表格，手机每条一张卡片（不左右滑），由 styles.css 的媒体查询切换。外观照 docs/design/admin-listings/ 的
-// Listings、ListingsPhone、ListingsStates；改挂、解除的按钮与成功提示由 CORE-TASK-174 加，操作一列对它们留空。
+// Listings、ListingsPhone、ListingsStates。
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
@@ -13,6 +14,9 @@ import {
   INITIAL_LISTINGS,
   NO_FILTER,
   SKU_NOT_FOUND_TEXT,
+  changeHref,
+  changedLink,
+  changedText,
   channelName,
   channelOptionText,
   codesArrived,
@@ -32,6 +36,7 @@ import {
   skuInputView,
   startCodesLoad,
   startListingsLoad,
+  type Changed,
   type ListFilter,
   type Linked,
   type Listing,
@@ -47,6 +52,7 @@ import { useLang, type Text } from "../../lib/lang";
 import { currentAfter, goNext, goPrev, type Pager as PagerState } from "../../lib/paging";
 import { MYT_LABEL } from "../../lib/time";
 import { LinkNotice, navigateOnPlainClick } from "../catalog/SkuPage";
+import { ListingChangeForm } from "./ListingChangeForm";
 import { ListingFormPage } from "./ListingFormPage";
 
 export const LISTINGS_TITLE: Text = { zh: "平台商品", en: "Platform listings" };
@@ -73,6 +79,8 @@ const LOADING: Text = { zh: "正在读取…", en: "Loading…" };
 const RETRY: Text = { zh: "重试", en: "Retry" };
 const SET_QUOTA: Text = { zh: "去分配额", en: "Set quota" };
 const LINK_AGAIN: Text = { zh: "重新挂上", en: "Link again" };
+const RELINK: Text = { zh: "改挂", en: "Relink" };
+const UNLINK: Text = { zh: "解除", en: "Unlink" };
 const CAPTION: Text = { zh: "平台商品", en: "Platform listings" };
 const COL_ITEM: Text = { zh: "平台商品 ID", en: "Platform item ID" };
 const COL_MODEL: Text = { zh: "规格 ID", en: "Variation ID" };
@@ -114,19 +122,33 @@ function PlatformText({ listing, channels }: Pick<RowProps, "listing" | "channel
   );
 }
 
-/** 操作一列：已解除且入口启用的有“重新挂上”；改挂与解除由 CORE-TASK-174 加。 */
+/** 操作一列：生效的有改挂与解除（入口已停用的只留解除）；已解除且入口启用的有“重新挂上”。 */
 function RowButtons({ listing, channels, filter, onNavigate }: Omit<RowProps, "state">) {
   const { t } = useLang();
-  if (!rowActions(listing, channels).linkAgain) return null;
+  const actions = rowActions(listing, channels);
+  if (!actions.relink && !actions.unlink && !actions.linkAgain) return null;
+  const id = listing.listingId;
   return (
     <div className="listing-actions">
-      <button
-        type="button"
-        className="btn"
-        onClick={() => onNavigate(listingsHref(filter, { listingId: listing.listingId }))}
-      >
-        {t(LINK_AGAIN)}
-      </button>
+      {actions.relink && (
+        <button type="button" className="btn listing-row-btn" onClick={() => onNavigate(changeHref(filter, "relink", id))}>
+          {t(RELINK)}
+        </button>
+      )}
+      {actions.unlink && (
+        <button type="button" className="btn listing-row-btn" onClick={() => onNavigate(changeHref(filter, "unlink", id))}>
+          {t(UNLINK)}
+        </button>
+      )}
+      {actions.linkAgain && (
+        <button
+          type="button"
+          className="btn listing-row-btn"
+          onClick={() => onNavigate(listingsHref(filter, { kind: "link", listingId: id }))}
+        >
+          {t(LINK_AGAIN)}
+        </button>
+      )}
     </div>
   );
 }
@@ -302,7 +324,7 @@ function ListingList({ filter, onChannels, onNavigate }: ListProps) {
     );
   } else if (listings.length === 0) {
     const clearHref = listingsHref(NO_FILTER);
-    const linkHref = listingsHref(filter, { listingId: null });
+    const linkHref = listingsHref(filter, { kind: "link", listingId: null });
     message = (
       <div className="table-message">
         {t(emptyListText(filter))}
@@ -527,8 +549,30 @@ function LinkedNotice({ linked, onNavigate }: NavigateProps & { readonly linked:
   );
 }
 
+/** 改挂与解除成功：写改挂或解除了哪一条；改挂的给“去分配额”。 */
+function ChangedNotice({ changed, onNavigate }: NavigateProps & { readonly changed: Changed }) {
+  const { t } = useLang();
+  const text = changedText(changed);
+  const detail = text.detail === null ? undefined : t(text.detail);
+  const link = changedLink(changed);
+  if (link === null) return <Notice kind="success" title={t(text.title)} detail={detail} />;
+  return (
+    <LinkNotice
+      kind="success"
+      title={t(text.title)}
+      detail={detail}
+      linkLabel={t(link.label)}
+      href={link.href}
+      onNavigate={onNavigate}
+    />
+  );
+}
+
+/** 列表上面的成功提示：挂上，或改挂与解除。 */
+type Done = { readonly kind: "linked"; readonly linked: Linked } | { readonly kind: "changed"; readonly changed: Changed };
+
 export interface ListingsPageProps {
-  /** 地址栏的查询串：筛选，与挂上表单的 form、listing_id。 */
+  /** 地址栏的查询串：筛选，与表单的 form、listing_id。 */
   readonly search: string;
   readonly onNavigate: (to: string) => void;
 }
@@ -537,28 +581,43 @@ export function ListingsPage({ search, onNavigate }: ListingsPageProps) {
   const { t } = useLang();
   const query = readQuery(search);
   const filter = query.filter;
-  const [linked, setLinked] = useState<Linked | null>(null);
+  const [done, setDone] = useState<Done | null>(null);
   const [channels, setChannels] = useState<readonly PlatformChannel[]>([]);
 
   // 离开这一屏（换筛选、开表单、去别处）时成功提示不再留着。
   function go(to: string) {
-    setLinked(null);
+    setDone(null);
     onNavigate(to);
   }
 
-  if (query.form !== null) {
-    const listingId = query.form.listingId;
+  // 成功后回到原来筛选的列表并重读（表单换回列表，列表重新打开）。
+  function finish(next: Done) {
+    onNavigate(listingsHref(filter));
+    setDone(next);
+  }
+
+  const form = query.form;
+  if (form?.kind === "link") {
+    const listingId = form.listingId;
     return (
       <ListingFormPage
         key={listingId ?? ""}
         filter={filter}
         listingId={listingId}
         onNavigate={go}
-        onLinked={(result) => {
-          // 回到原来筛选的列表并重读（表单换回列表，列表重新打开）。
-          onNavigate(listingsHref(filter));
-          setLinked(result);
-        }}
+        onLinked={(linked) => finish({ kind: "linked", linked })}
+      />
+    );
+  }
+  if (form !== null) {
+    return (
+      <ListingChangeForm
+        key={`${form.kind}-${form.listingId}`}
+        action={form.kind}
+        filter={filter}
+        listingId={form.listingId}
+        onNavigate={go}
+        onChanged={(changed) => finish({ kind: "changed", changed })}
       />
     );
   }
@@ -567,12 +626,17 @@ export function ListingsPage({ search, onNavigate }: ListingsPageProps) {
     <>
       <div className="page-head listing-head">
         <h1 className="page-title">{t(LISTINGS_TITLE)}</h1>
-        <button type="button" className="btn btn-primary" onClick={() => go(listingsHref(filter, { listingId: null }))}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => go(listingsHref(filter, { kind: "link", listingId: null }))}
+        >
           {t(LINK_LISTING)}
         </button>
       </div>
       <p className="listing-intro">{t(INTRO)}</p>
-      {linked !== null && <LinkedNotice linked={linked} onNavigate={go} />}
+      {done?.kind === "linked" && <LinkedNotice linked={done.linked} onNavigate={go} />}
+      {done?.kind === "changed" && <ChangedNotice changed={done.changed} onNavigate={go} />}
       <Filters filter={filter} channels={channels} onNavigate={go} />
       {/* 换了筛选换一个 key：回到第一页，重新读。 */}
       <ListingList key={listingsHref(filter)} filter={filter} onChannels={setChannels} onNavigate={go} />
