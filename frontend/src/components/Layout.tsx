@@ -54,8 +54,8 @@ export const NAV: readonly NavGroup[] = [
   {
     label: { zh: "库存", en: "Stock" },
     items: [
-      // 先指到选文件页，选文件页与一次导入的页都标这一项；上线切换页做好后（CORE-TASK-175）改指到那一页。
-      { page: "stockImportNew", label: { zh: "期初与上线切换", en: "Opening and go-live" } },
+      // 上线切换页；导入期初的选文件页与一次导入的页也标这一项。
+      { page: "goLive", label: { zh: "期初与上线切换", en: "Opening and go-live" } },
     ],
   },
 ];

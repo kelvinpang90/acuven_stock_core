@@ -1907,6 +1907,79 @@ a:focus-visible {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+/* --- 期初与上线切换（外观照 docs/design/admin-go-live/ 的 GoLive、GoLivePhone、GoLiveConfirm、GoLiveConfirmPhone、
+   GoLiveDone、GoLiveDonePhone、GoLiveStates）；池的三格沿用 catalog-meta，按钮一行沿用 import-actions --- */
+
+/* 标题下面一句说明。 */
+.go-live-intro {
+  margin: 0;
+  font-size: 14px;
+}
+
+/* 按顺序的几步：左边圆里是序号，步与步之间一条线。 */
+.go-live-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.go-live-step {
+  display: flex;
+  gap: 14px;
+  padding: 16px 0;
+  border-top: 1px solid #d9deea;
+}
+
+.go-live-step:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.go-live-step-number {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  align-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 13px;
+  background: #e6eeff;
+  color: #0843cc;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.go-live-step-body {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+}
+
+.go-live-step-title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 26px;
+}
+
+.go-live-step-actions {
+  margin-top: 10px;
+}
+
+/* 第 4 步：没有切换、结果未知的提示，按钮与放弃的说明上下排。 */
+.go-live-step-extra {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 10px;
+}
+
+/* 确认框里的两句各占一段。 */
+.go-live-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 /* --- 平台商品（外观照 docs/design/admin-listings/ 的 Listings、ListingsPhone、ListingsStates、ListingLink、
    ListingLinkPhone、ListingRelink、ListingRelinkPhone、ListingUnlink、ListingUnlinkPhone 与 ListingFormStates） --- */
 

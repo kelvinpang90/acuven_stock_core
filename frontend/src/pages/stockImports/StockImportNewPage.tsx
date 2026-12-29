@@ -3,7 +3,7 @@
 // 文件内容只放内存，选完把文件框清空，后选的盖过先选的。点预览后按文件里的先后逐个查编码换成 sku_id，查完才发预览；
 // 中途断了停下给重试，接着查没查到的。查的过程中不能换文件；换了文件全部作废，迟到的回答丢掉。
 // 读法、检查、查编码与正文的拼法都在 api/stockImports.ts，这里只接线。预览成功后打开导入页（StockImportPage）；
-// 结果未知时可用同一提交重试，或重新选文件（换新提交键，预览不改库存）。
+// 结果未知时可用同一提交重试，或重新选文件（换新提交键，预览不改库存）。标题上面是返回期初与上线切换（GoLivePage）。
 // 外观照 docs/design/admin-go-live/ 的 StockImportNew、StockImportNewPhone、StockImportNewStates；样式在 styles.css。
 
 import { useEffect, useId, useRef, useState, type ChangeEvent, type ReactNode } from "react";
@@ -17,6 +17,7 @@ import {
   NO_POOL,
   STOCK_PREVIEW_SUBMISSION,
   fetchCurrentPool,
+  goLiveHref,
   lookupCountText,
   missingItemText,
   missingTitle,
@@ -42,10 +43,12 @@ import { Notice } from "../../components/display";
 import { submitButtonView } from "../../components/form";
 import { useLang, type Text } from "../../lib/lang";
 import { abandon, canAbandon, edit, isLocked, open, type SubmissionState } from "../../lib/submission";
-import { deliver } from "../catalog/SkuPage";
+import { deliver, navigateOnPlainClick } from "../catalog/SkuPage";
 import { PoolLiveNotice } from "./PoolLiveNotice";
 
 export const STOCK_IMPORT_TITLE: Text = { zh: "导入期初", en: "Import opening stock" };
+/** 回上线切换页（GoLivePage）：选文件页在标题上面，导入页在导入结果的按钮里。 */
+export const BACK_TO_GO_LIVE: Text = { zh: "返回期初与上线切换", en: "Back to opening and go-live" };
 
 const INTRO: Text = {
   zh: "用 CSV 文件把每个 SKU 的实物件数记成期初。先预览，看过每一行再确认，预览时不会改库存。",
@@ -413,9 +416,17 @@ export function StockImportNewPage({ onNavigate }: StockImportNewPageProps) {
       break;
   }
 
+  const backHref = goLiveHref();
+  const goLiveLink = (
+    <a className="back-link" href={backHref} onClick={navigateOnPlainClick(backHref, onNavigate)}>
+      {t(BACK_TO_GO_LIVE)}
+    </a>
+  );
+
   if (body !== null || outcome.kind === "poolLive") {
     return (
       <>
+        {goLiveLink}
         <h1 className="page-title">{t(STOCK_IMPORT_TITLE)}</h1>
         <div className="import-intro">
           <div>{t(INTRO)}</div>
@@ -436,6 +447,7 @@ export function StockImportNewPage({ onNavigate }: StockImportNewPageProps) {
 
   return (
     <>
+      {goLiveLink}
       <h1 className="page-title">{t(STOCK_IMPORT_TITLE)}</h1>
       <div className="import-intro">
         <div>{t(INTRO)}</div>

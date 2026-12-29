@@ -3,6 +3,7 @@
 // 每一行的问题；按文件里的先后逐个用 GET skus?sku_code= 把编码换成 sku_id（中断后接着查没查到的）；拼预览的正文；
 // 预览、查看与确认（CORE-TASK-103 沿用 /v1 的路径，前缀 /api/v1/admin）；导入表示的解析、能不能确认、逐行结果的
 // 说明与筛选、确认之后按有 entry_id 的行计数；服务端只给 sku_id，编码与名称另按 GET skus?ids= 读一次。
+// 上线切换页（CORE-TASK-175）：POST pools/{pool_id}/go-live（没有请求体）、回答的归类与页面显示哪一种样子。
 // 都是导出的纯函数（stockImports.test.ts），页面只接线。文字返回中英两份（Text），不返回选好语言的字符串。
 // 读文件与 CSV 的问题沿用 api/catalogImports.ts 的读法与写法。
 
@@ -193,6 +194,166 @@ const POOL_ALREADY_LIVE = "POOL_ALREADY_LIVE";
 
 function isPoolLive(answer: Answer): boolean {
   return answer.kind === "business" && answer.error.code === POOL_ALREADY_LIVE;
+}
+
+// ======================================================================================
+// 上线切换（CORE-TASK-175）：池切 live、页面显示哪一种样子
+// ======================================================================================
+
+export function goLivePath(poolId: string): string {
+  return `${poolPath(poolId)}/go-live`;
+}
+
+export function goLiveHref(): string {
+  return pathFor("goLive");
+}
+
+export function stockOverviewHref(): string {
+  return pathFor("stock");
+}
+
+/** 标题下面状态一格：初始化黄色、已上线绿色；认不得的写原文。 */
+export function poolStatusLabel(pool: Pool): { readonly text: Text; readonly tone: "warning" | "success" | "info" } {
+  if (isLive(pool)) return { text: { zh: "已上线", en: "Live" }, tone: "success" };
+  if (pool.status === "initializing") return { text: { zh: "初始化", en: "Setup" }, tone: "warning" };
+  return { text: { zh: pool.status, en: pool.status }, tone: "info" };
+}
+
+/**
+ * 切换结果未知时可以放弃：放弃后换新提交键并重读池，按读到的显示（第 4.3 节）。池已 live 时服务端原样返回，
+ * 换新键再交也不会切两次。
+ */
+export const GO_LIVE_SUBMISSION: SubmissionConfig = { refKind: null, sameKeyOnly: false };
+
+/** 切换没有请求体。 */
+export async function postGoLive(poolId: string, idempotencyKey: string, options: CallOptions = {}): Promise<Answer> {
+  return request(goLivePath(poolId), { ...withCsrf(options), idempotencyKey });
+}
+
+/** 确定没有生效：原因加“没有切换”。 */
+export function notWentLiveText(base: Text): Text {
+  const en = base.en.replace(/[.。]+$/, "");
+  return { zh: `${base.zh}，没有切换`, en: `${en}. The stock pool did not go live.` };
+}
+
+/** 结果未知：第 4 步里的提示，下面是用同一提交重试与放弃这次提交。 */
+export const GO_LIVE_UNKNOWN: { readonly title: Text; readonly detail: Text } = {
+  title: { zh: "不知道有没有切换", en: "We do not know if the stock pool went live" },
+  detail: {
+    zh: "用同一提交重试是安全的：已经切换就显示当时的结果，没有切换就执行一次。",
+    en: "Retrying the same submission is safe. If it went live, you see that result. If not, it runs once.",
+  },
+};
+
+export const GO_LIVE_DISCARD_HINT: Text = {
+  zh: "放弃后会重新读取库存池的状态。",
+  en: "Discarding reloads the status of the stock pool.",
+};
+
+/** 刚切换：绿色提示。 */
+export const WENT_LIVE_NOTICE: { readonly title: Text; readonly detail: Text } = {
+  title: { zh: "库存池已上线", en: "The stock pool is live" },
+  detail: {
+    zh: "从现在起可以收货、盘点和处理平台订单。",
+    en: "You can now record receipts, do stock counts and process platform orders.",
+  },
+};
+
+/** 带重放标记的回答：之前已切换。 */
+export const ALREADY_WENT_LIVE: Text = { zh: "库存池之前已切换上线", en: "The stock pool had already gone live" };
+
+export interface GoLiveFailure {
+  readonly text: Text;
+  readonly requestId: string | null;
+}
+
+export type GoLiveStep =
+  /** 进行中或结果未知：看提交键的阶段。 */
+  | { readonly kind: "pending" }
+  /** 用回答里的池显示；`replayed` 是同键重试得到的重放。池早已被别人切换时回答一样是 200，照刚切换的显示。 */
+  | { readonly kind: "live"; readonly pool: Pool; readonly replayed: boolean }
+  /** 成功而读不出池：重读，按读到的显示。 */
+  | { readonly kind: "reread" }
+  /** 确定没有生效：第 4 步里写原因与请求编号，切换上线照样能再点。 */
+  | ({ readonly kind: "notApplied" } & GoLiveFailure);
+
+export function goLiveStep(answer: Answer): GoLiveStep {
+  switch (answer.kind) {
+    case "success": {
+      const pool = readPool(answer.data);
+      return pool === null ? { kind: "reread" } : { kind: "live", pool, replayed: answer.replayed };
+    }
+    case "business":
+    case "notApplied":
+    case "session":
+      return { kind: "notApplied", text: notWentLiveText(baseFailure(answer)), requestId: answer.requestId };
+    case "inProgress":
+    case "unknown":
+      return { kind: "pending" };
+  }
+}
+
+export type PoolLoad = { readonly kind: "loading" } | PoolResult;
+
+/** 已上线时上面那一条：刚切换写绿色提示，重放写之前已切换，打开时就已上线的不写。 */
+export type GoLiveNotice = "none" | "switched" | "replayed";
+
+export interface GoLivePageState {
+  /** 第几次读池：只收最近一次的回答。 */
+  readonly seq: number;
+  readonly load: PoolLoad;
+  readonly notice: GoLiveNotice;
+  readonly failure: GoLiveFailure | null;
+}
+
+export const INITIAL_GO_LIVE_PAGE: GoLivePageState = { seq: 1, load: { kind: "loading" }, notice: "none", failure: null };
+
+export type GoLivePageAction =
+  | { readonly type: "read"; readonly seq: number }
+  | { readonly type: "arrived"; readonly seq: number; readonly result: PoolResult }
+  | { readonly type: "sent" }
+  | { readonly type: "answered"; readonly step: GoLiveStep };
+
+export function goLivePageReducer(state: GoLivePageState, action: GoLivePageAction): GoLivePageState {
+  switch (action.type) {
+    case "read":
+      // 读取中与读失败都不留旧内容；重读到已上线的照打开时就已上线的显示（分不出是不是这次切换的）。
+      return { seq: action.seq, load: { kind: "loading" }, notice: "none", failure: null };
+    case "arrived":
+      return action.seq === state.seq ? { ...state, load: action.result } : state;
+    case "sent":
+      return { ...state, failure: null };
+    case "answered":
+      switch (action.step.kind) {
+        case "live":
+          return {
+            ...state,
+            load: { kind: "ok", pool: action.step.pool },
+            notice: action.step.replayed ? "replayed" : "switched",
+            failure: null,
+          };
+        case "notApplied":
+          return { ...state, failure: { text: action.step.text, requestId: action.step.requestId } };
+        case "reread":
+        case "pending":
+          return state;
+      }
+  }
+}
+
+export type GoLiveView =
+  | { readonly kind: "loading" }
+  | { readonly kind: "noPool" }
+  | ReadFailure
+  /** 初始化：上线之前的四步。 */
+  | { readonly kind: "before"; readonly pool: Pool }
+  /** 已上线：接下来的三步，没有导入期初与切换上线。 */
+  | { readonly kind: "after"; readonly pool: Pool; readonly notice: GoLiveNotice };
+
+export function goLiveView(state: GoLivePageState): GoLiveView {
+  const { load } = state;
+  if (load.kind !== "ok") return load;
+  return isLive(load.pool) ? { kind: "after", pool: load.pool, notice: state.notice } : { kind: "before", pool: load.pool };
 }
 
 // ======================================================================================
