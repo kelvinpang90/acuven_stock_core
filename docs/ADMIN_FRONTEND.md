@@ -1,6 +1,6 @@
 # 后台前端设计
 
-> 版本：**0.8 · 日期：2026-12-27 · 状态：0.1 经 Kelvin 2026-11-24 批准（PR #195）；0.2 的改动（第 2.2 节“待生效”的判法，随契约 0.24）Kelvin 同日批准（PR #197）；0.3 的改动（第 9 节 G4、G8 与已有查找同一路径、按参数分模式）Kelvin 2026-11-30 定（PR #297）；0.4 的改动（第 2.5～2.7 节与第 11 节的 F22～F24：平台订单的改正事件、从平台拉规格列表逐行确认、平台运营日志标签页；及第 4.4 节 `platform_time` 的提交格式）Kelvin 2026-12-07 批准（PR #307）；0.5 的改动（缺口 G6 并入 CORE-TASK-116，第 2.2 节连接一行）Kelvin 2026-12-08 在当日计划里定做；0.6 的改动（第 3.1、3.3、8、11 节的登录验证码，随 [ADMIN_AUTH.md](ADMIN_AUTH.md) 0.4）Kelvin 2026-12-27 批准（PR #394）；0.7 的改动（第 4.7 节的中英双语界面及它牵动的各节）Kelvin 2026-12-27 批准（PR #398）；0.8 的改动（第 2.1、2.2 节更正页的网址多带 SKU 与记录时间）Kelvin 2026-12-27 随视觉稿定稿批准，第 4.4 节流水“最近几天”的起点按浏览器时钟算是登记时照视觉稿补的写法（PR #411）**。批准之后才登记前端任务（工作包 P3i 起，[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 第 14.2 节）；设计有改动时，改动部分的批准作废、须重新批准。
+> 版本：**0.9 · 日期：2026-12-30 · 状态：0.1 经 Kelvin 2026-11-24 批准（PR #195）；0.2 的改动（第 2.2 节“待生效”的判法，随契约 0.24）Kelvin 同日批准（PR #197）；0.3 的改动（第 9 节 G4、G8 与已有查找同一路径、按参数分模式）Kelvin 2026-11-30 定（PR #297）；0.4 的改动（第 2.5～2.7 节与第 11 节的 F22～F24：平台订单的改正事件、从平台拉规格列表逐行确认、平台运营日志标签页；及第 4.4 节 `platform_time` 的提交格式）Kelvin 2026-12-07 批准（PR #307）；0.5 的改动（缺口 G6 并入 CORE-TASK-116，第 2.2 节连接一行）Kelvin 2026-12-08 在当日计划里定做；0.6 的改动（第 3.1、3.3、8、11 节的登录验证码，随 [ADMIN_AUTH.md](ADMIN_AUTH.md) 0.4）Kelvin 2026-12-27 批准（PR #394）；0.7 的改动（第 4.7 节的中英双语界面及它牵动的各节）Kelvin 2026-12-27 批准（PR #398）；0.8 的改动（第 2.1、2.2 节更正页的网址多带 SKU 与记录时间）Kelvin 2026-12-27 随视觉稿定稿批准，第 4.4 节流水“最近几天”的起点按浏览器时钟算是登记时照视觉稿补的写法（PR #411）；0.9 的改动（第 2.1、2.4 节从订单详情登记下一步）Kelvin 2026-12-30 随视觉稿定稿批准，第 2.2、2.4、4.3 节另有几处是登记时补的，见第 13 节**。批准之后才登记前端任务（工作包 P3i 起，[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 第 14.2 节）；设计有改动时，改动部分的批准作废、须重新批准。
 > 依据：[CONTRACT_V1.md](CONTRACT_V1.md) 0.23 的 §3.1、§3.2、§6.2、§6.8、§7.1（后台表单防重复）、§8.1、§8.3、§8.6 第 2 条（后台接口、检查顺序、两种响应形状、页面表）、§10 第 3 条（角色表）；[ADMIN_AUTH.md](ADMIN_AUTH.md) 0.3 第 5 节；[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 0.2 第 4～8 节；[PRODUCTION_RUNBOOK.md](PRODUCTION_RUNBOOK.md) 第 1.5b、1.7 节；`.platform/tasks.yaml` 里 CORE-TASK-095～127 写定的后台接口；0.4 的三处另依据契约 0.26 的 §5.10“改正事件”与 CORE-TASK-112、160～163 写定的接口与约定。
 > 本文只定前端怎么做、调哪些接口、后端还缺什么；**不改契约；除第 9 节 G4、G8 与 G6（0.5）写明的几处外不改已登记任务**。第 9 节列出的后端缺口要另行登记（要改契约的先改契约）。
 > 2026-11-24 Kelvin 已定的四项取舍：不用 UI 组件库；前端任务一次全部登记；CI 新开 `frontend` job；V1 先不启用浏览器验收（第 10 节）。
@@ -90,7 +90,7 @@ frontend/
 | | `receipts/new`、`adjustments/new`、`corrections/new?sku_id=&entry_id=&recorded_at=` | 收货、不可售与报损、更正 |
 | | `counts/new`、`counts/<count_id>` | 盘点 |
 | 平台订单 | `platform-orders`、`platform-orders/<platform_order_row_id>`、`platform-orders/<platform_order_row_id>/corrections/new?event_row_id=` | 平台订单列表、待处理、详情、改正事件（第 2.5 节） |
-| | `platform-orders/register` | 人工登记 |
+| | `platform-orders/register`、`platform-orders/register?platform_order_row_id=` | 人工登记；从订单详情登记下一步（0.9，第 2.4 节） |
 | | `manual-checks` | 人工核对 |
 | 平台 | `connections` | 连接 |
 | | `alerts` | 告警与“继续销售或手动停售” |
@@ -117,10 +117,10 @@ frontend/
 | 收货 | — | `POST /api/v1/admin/receipts`（`stock_operator`、`stock_admin`） | 行：SKU、件数；`receipt_ref` 与各行 `line_ref` 由页面生成（第 4.5 节）；`reason_code` 可选、`note` 可选、`occurred_at` 可选。成功后显示写后的四个量 |
 | 不可售与报损 | — | `POST /api/v1/admin/unavailable-adjustments`（标不可售、恢复可售：`stock_operator`、`stock_admin`；报损：`stock_admin`） | 动作三选一，`reason_code` 必填；`QUANTITY_EXCEEDS_UNAVAILABLE`、`INSUFFICIENT_STOCK` 的 `details` 逐行显示 |
 | 更正 | `GET /api/v1/admin/ledger`（从流水页的某一条进入） | `POST /api/v1/admin/corrections`（`stock_admin`） | 只从流水页“更正这条”进入，带着原流水；`ENTRY_NOT_CORRECTABLE` 的 `reason` 为 `already_corrected` 时提示“这条已被更正过”，链到这个 SKU 的流水（没有按单据读更正的接口）。（0.8）也没有按 `entry_id` 读单条流水的接口：网址另带这条的 `sku_id` 与 `recorded_at`（服务端给的原文），打开时用 `sku_id` 与 `from=recorded_at` 读一次流水、从里面找这条，刷新后也找得到；三项缺一或找不到时写没有找到要更正的流水 |
-| 盘点 | `GET /api/v1/admin/counts/{count_id}`、`GET /api/v1/admin/counts?pool_id=&count_ref=` | 开单、提交实数、确认、取消（开单、提交、取消：`stock_operator`、`stock_admin`；确认：`stock_admin`） | 开单后 `count_id` 放进路径。提交实数前页面提醒“先停止在平台上交运这些 SKU；人工模式下先把交运登记完”（[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 第 6.3 节）；409 `INBOX_NOT_DRAINED` 时列出 `details.sku_ids`，等收件箱处理完再用**新的提交**重交。分批提交实数是两次提交、两个键（契约 §7.1）。找回没完成的盘点单依赖缺口 G8 |
-| 平台订单与待处理 | `GET /api/v1/admin/platform-orders?channel_id=&stage=&attention=&after=&limit=`、`GET /api/v1/admin/platform-orders/{platform_order_row_id}` | 待处理重试、映射补上后继续处理、关闭平台已取消的待处理单（`stock_operator`、`stock_admin`）；清除已确认单的待处理标记、记已知差异见缺口 G5；改正事件见第 2.5 节 | 列表预设两个视图：“待处理”（`stage=held`）与“有标记”（`attention=any`）。详情：订单头、各行（接口不给已知差异的说明文字）、事件按时间列出（来源、动作、结果、结果码）。三个按钮在 `held` 时显示；能不能做由服务端判，被拒按第 5 节显示。已确认之后被拒的事件上的“改正”与“已改正”标记见第 2.5 节 |
+| 盘点 | `GET /api/v1/admin/counts/{count_id}`、`GET /api/v1/admin/counts?pool_id=&status=&after=&limit=` | 开单、提交实数、确认、取消（开单、提交、取消：`stock_operator`、`stock_admin`；确认：`stock_admin`） | 开单后 `count_id` 放进路径。提交实数前页面提醒“先停止在平台上交运这些 SKU；人工模式下先把交运登记完”（[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 第 6.3 节）；409 `INBOX_NOT_DRAINED` 时列出 `details.sku_ids`，等收件箱处理完再用**新的提交**重交。分批提交实数是两次提交、两个键（契约 §7.1）。（0.9）开单与盘点单列表在同一页，默认只看未确认的（缺口 G8，CORE-TASK-157）；确认要选原因（定期盘点、发现数不对、其他），确认与取消都先弹确认框 |
+| 平台订单与待处理 | `GET /api/v1/admin/platform-orders?channel_id=&stage=&attention=&after=&limit=`、`GET /api/v1/admin/platform-orders/{platform_order_row_id}` | 待处理重试、映射补上后继续处理、关闭平台已取消的待处理单（`stock_operator`、`stock_admin`）；清除已确认单的待处理标记、记已知差异见缺口 G5；改正事件见第 2.5 节 | 列表预设两个视图：“待处理”（`stage=held`）与“有标记”（`attention=any`）。详情：订单头、各行（接口不给已知差异的说明文字）、事件按时间列出（来源、动作、结果、结果码）。三个按钮在 `held` 时显示；能不能做由服务端判，被拒按第 5 节显示。（0.9）标记按中文名显示并附原码；标记的筛选只有不限、有标记与各种标记，接口没有“没有标记”。右上角的“登记下一步”见第 2.4 节。已确认之后被拒的事件上的“改正”与“已改正”标记见第 2.5 节 |
 | 人工登记 | `GET /api/v1/admin/pools`（取 `platform` 入口）；`GET /api/v1/admin/listings?channel_id=` | `POST /api/v1/admin/platform-orders/events`（`stock_operator`、`stock_admin`） | 第 2.4 节 |
-| 人工核对 | `GET /api/v1/admin/manual-checks?channel_id=&after=&limit=`（带 `overdue`） | `POST /api/v1/admin/manual-checks`（`stock_operator`、`stock_admin`） | 每个人工模式的入口一栏：是否逾期（只用服务端给的 `overdue`，不在浏览器算）、最近的核对。表单：起止时间（起点默认上一次的 `checked_until`）、是否发现差异、说明。`checked_until` 晚于数据库当前时间会被 422：表单的“填到现在”按钮填浏览器时间减 1 分钟，被拒时提示“结束时间不能晚于服务器当前时间” |
+| 人工核对 | `GET /api/v1/admin/pools`（取 `platform` 入口与 `connection_mode`）；`GET /api/v1/admin/manual-checks?channel_id=&after=&limit=`（带 `overdue`） | `POST /api/v1/admin/manual-checks`（`stock_operator`、`stock_admin`） | 每个平台入口一栏；（0.9）自动模式与已停用的只显示以前的核对，没有表单与逾期。人工模式的：是否逾期（只用服务端给的 `overdue`，不在浏览器算）、最近的核对。表单：起止时间（起点默认上一次的 `checked_until`）、是否发现差异、说明。`checked_until` 晚于数据库当前时间会被 422：表单的“填到现在”按钮填浏览器时间减 1 分钟，被拒时提示“结束时间不能晚于服务器当前时间” |
 | 连接 | `GET /api/v1/admin/connections` | 授权、断开、切换模式（`stock_admin`）；设上与解除自动写平台暂停见缺口 G5 | 每个入口：平台、店铺 ID、模式、状态、能力、令牌是否存在与到期时间、最近刷新与同步时间、收件箱积压与最早未处理事件的时间。“授权”：`POST …/authorize` 成功后立即用 `location.assign(redirect_path)` 整页跳到返回的路径（同源，再 303 到平台）。这个跳转接口出错时（state 过期、用过、不是本会话发起的、主密钥或适配器缺）也 303 跳回 `/admin/connections?oauth=expired|failed`（缺口 G6，0.5 并入 CORE-TASK-116），不会把 JSON 显示出来。页面带 `?oauth=authorized|failed|expired` 打开时显示对应提示，然后用 `history.replaceState` 去掉这个参数。切到自动前列出运行手册第 1.7 节的前两步让管理员逐项勾选，再提交；`MANUAL_CHECK_OVERDUE` 与 `STATE_CONFLICT`（`manual_events_after_check`）各给一句下一步；成功后显示 `takeover_at`，并提示“马上手动发起一次对账”（链到对账页） |
 | 告警 | `GET /api/v1/admin/alerts?acked=&after=&limit=` | 确认告警、记“继续销售或手动停售”（`stock_operator`、`stock_admin`） | 默认未确认；每条显示种类、对象（入口、SKU、平台订单可点进去）、首次发出、通知次数、是否已转超时待办。已确认的 409 `STATE_CONFLICT`（`already_acked`）当作成功刷新 |
 | 对账 | `GET /api/v1/admin/reconciliations?after=&limit=` | 手动发起（`stock_admin`） | 列出每次对账的触发方式、发起人、起止时间、差异数；未结束的显示“进行中”。409 `reconcile_pending` 提示“已有一次手动对账在进行，15 分钟内不能重复发起” |
@@ -145,6 +145,24 @@ frontend/
 - 409 `POSSIBLE_DUPLICATE`：显示 `details` 里可能重复的单据，管理员核对后勾选“已核对，不是重复”再交（`confirm_possible_duplicate` 为真，这是新的一次提交、新键）。
 - 平台订单号与各种 ID 只在请求体里，不进页面路径与查询串（登记成功后跳到详情页，路径里用的是 `platform_order_row_id`）。
 - 表单上方常驻一句提示：只填平台给的编号与件数，不填顾客姓名、电话、地址（契约 §10 第 6 条）。
+- （0.9）“平台没有给 ID”只在这个平台是人工模式时能勾（`GET pools` 的 `connection_mode`），别的模式服务端会拒绝。
+- （0.9）没登记完就点导航时先弹“离开这一页”；关闭与刷新用浏览器自己的提示；浏览器的后退拦不住，草稿丢掉。
+
+**登记下一步**（0.9，Kelvin 2026-12-30）：从订单详情登记这张单后面的动作，平台、订单号与各行自动带出来，不用重填。
+
+- 网址是 `platform-orders/register?platform_order_row_id=`，只带这一个行 ID；订单号照旧不进网址。打开时重读订单，刷新后还在。
+- 能登记什么照订单详情判，只决定显示，能不能做仍由服务端判（契约 §5.10 第 4 步）：
+
+  | 阶段 | 能登记的 |
+  | --- | --- |
+  | 未付款 `unpaid` | 待发货、取消 |
+  | 待处理 `held` | 取消；`ready_at` 为空的另有待发货。按钮是白底，主按钮留给重试或继续处理 |
+  | 已确认 `committed` | 取消、交运、退货验收；有待处理标记的也一样 |
+  | 已取消 `cancelled` | 没有按钮 |
+
+  这张单的事件里有自动来的（`source` 为 `webhook` 或 `pull`）时，只有已确认的能登记退货验收，别的都没有按钮（服务端的 `auto_events_exist` 不管退货验收）。入口已停用的没有按钮。
+- 件数不预填；没涉及的行空着、不提交，至少填一行。取消按阶段就知道扣没扣过库存，不再问。
+- 复核、提交、被拒与结果未知同上面的人工登记。原来的登记页保留全部五种动作，登记新订单只能从那里。
 
 ### 2.5 改正事件（0.4）
 
@@ -295,7 +313,7 @@ frontend/
 
 - 表单**锁定**（字段只读），按钮变成“用同一提交重试”（同键同内容，安全：已生效就原样重放，未生效就执行）。
 - 另给一个“放弃这次提交”：先提示去对应的列表或流水核对结果，再解锁、换新提交键，但**保留表单里页面生成的业务引用**（第 4.5 节的 `receipt_ref`、`adjustment_ref`、`count_ref`）。这样上次若其实已生效，换键重交同一内容得 200 与原结果，改了内容得 409 `BUSINESS_REF_CONFLICT`，都不会重复入账（契约 §6.2 第 7 条）。不允许改了内容再用旧键提交。
-- **盘点的提交实数与确认、期初确认、目录导入确认**结果未知时**只允许同键重试**，没有“放弃”（提交实数换键会重新取快照）；可以先读那个对象看状态再决定。
+- **盘点的提交实数与确认、期初确认、目录导入确认**结果未知时**只允许同键重试**，没有“放弃”（提交实数换键会重新取快照）；可以先读那个对象看状态再决定。（0.9）盘点的取消同样只允许同键重试。
 - 平台订单的人工操作（含改正）结果未知时同样只允许同键重试，或去平台订单详情看事件是否已写入（人工登记的去重靠提交键，契约 §5.10）。
 
 ### 4.4 时间与时区
@@ -593,3 +611,4 @@ Kelvin 2026-11-24 定**一次全部登记**。下表按依赖排好；“依赖�
 - **0.6**（2026-12-27，Kelvin 同日批准）：登录验证码，随 [ADMIN_AUTH.md](ADMIN_AUTH.md) 0.4。第 3.1 节的回答表多四种情形，另加“验证码一栏”；第 3.3 节的重新登录同样适用；第 8 节多一项测试；第 11 节 F06 多依赖登录六。第 2.2、4.1 节各补上取验证码的接口。批准后改 `CORE-TASK-133` 的登记（目的、验收标准、依赖，允许路径加 `errorText.ts` 与它的测试）；`CORE-TASK-131` 不用改：`request.ts` 照“平的 JSON”认取验证码的 200，新的码由 133 补进 `errorText.ts`。
 - **0.7**（2026-12-27，Kelvin 同日批准）：界面由只做简体中文改为中英都做、可以切换（Kelvin 同日定）。新增第 4.7 节；第 0、1.2、2.1、2.7、4.1、4.4、5.3、6.2、8 节随之改；第 11 节加 F25，F06 依赖它；第 12 节第 3 项作废，加第 12～15 项。[PLATFORM_CHANNELS.md](PLATFORM_CHANNELS.md) 的 V-06 同步改。不改契约与后端接口：服务端的 `message` 照旧只有给开发看的英文：两种语言的界面都不拿它当说明文字，只有第 5.2 节的 422 照旧附上它的原文。第 1 轮独立审查后改：账面、待处理标记、报损等用词；页面打开时就设 `<html lang>` 与标题；两条 ESLint 规则怎么并进现有配置，F25 改由会话实现；登记时并进已有的验收标准；视觉稿先确认再改 F06 的登记。
 - **0.8**（2026-12-27，网址一处 Kelvin 同日随 [收货、不可售与报损、流水与更正的视觉稿](design/admin-stock-ops/README.md) 定稿批准）：更正页的网址由只带 `entry_id` 改为另带 `sku_id` 与 `recorded_at`（第 2.1、2.2 节）：后台没有按 `entry_id` 读单条流水的接口，只有 `entry_id` 时刷新后找不到原流水。查询串里仍只有 ID 与日期（第 2.1 节的规则）。第 4.4 节随视觉稿里的“最近 7 天、最近 30 天”补上：起点按浏览器时钟算（这句做法是登记时写的，图上看不到）。不加接口、不改契约。F12 拆成 `CORE-TASK-139`（收货、不可售与报损）与 `CORE-TASK-176`（流水与更正）。
+- **0.9**（2026-12-30）：随[盘点、平台订单、人工登记、人工核对的视觉稿](design/admin-counts-orders/README.md)定稿。Kelvin 同日批准的：从订单详情“登记下一步”（第 2.1、2.4 节），盘点首页带列表、原因三选一、确认与取消先弹框，自动模式的平台只看旧的核对记录。登记时补的（图上看不到，或与图不同）：平台订单的标记筛选没有“没有标记”（接口不支持）；是不是自动模式从 `GET pools` 读；盘点的取消结果未知时也只许同键重试；已停用的入口不能登记与核对；浏览器后退拦不住。不加接口、不改契约。F13 拆成 `CORE-TASK-140`（开单、列表、提交点数）与 `177`（确认与取消），F14 拆成 `141`（列表与详情）与 `178`（待处理的三个操作），F15 拆成 `142`（新订单、待发货、复核）、`179`（取消、交运、退货验收）与 `180`（登记下一步），F16 仍是 `143`。
