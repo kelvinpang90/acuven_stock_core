@@ -79,6 +79,8 @@ export interface PoolChannel {
   readonly channelId: string;
   readonly kind: string;
   readonly platform: string | null;
+  /** 入口自己的 `active` / `inactive`（平台商品页判停用的入口，CORE-TASK-137）。 */
+  readonly status: string;
   readonly connectionMode: string | null;
 }
 
@@ -89,11 +91,11 @@ export interface PoolInfo {
 
 function readPoolChannel(value: unknown): PoolChannel | null {
   if (!isRecord(value)) return null;
-  const { channel_id, kind, platform } = value;
+  const { channel_id, kind, platform, status } = value;
   const mode = value.connection_mode ?? null;
-  if (!isText(channel_id) || !isText(kind)) return null;
+  if (!isText(channel_id) || !isText(kind) || !isText(status)) return null;
   if (!isTextOrNull(platform) || !isTextOrNull(mode)) return null;
-  return { channelId: channel_id, kind, platform, connectionMode: mode };
+  return { channelId: channel_id, kind, platform, status, connectionMode: mode };
 }
 
 /** `GET /api/v1/admin/pools` 的 `data`：`{"items": [...]}`，按 `pool_id` 升序；形状不对为 null。 */
@@ -326,7 +328,8 @@ export function readOverview(data: unknown, pool: PoolInfo): Overview | null {
 const SESSION_EXPIRED: Text = { zh: "登录已失效，请重新登录", en: "Session expired. Sign in again" };
 const RATE_LIMITED: Text = { zh: "请求太频繁，请稍后重试", en: "Too many requests. Try again shortly" };
 
-function baseFailure(answer: Answer): Text {
+/** 读没有得到能用的回答时的原因（不带“没有读到…”）；平台商品页拼自己的标题也用。 */
+export function baseFailure(answer: Answer): Text {
   switch (answer.kind) {
     case "unknown":
       return answer.reason === "network" || answer.reason === "timeout" ? NETWORK_ERROR_TEXT : SERVICE_UNAVAILABLE;

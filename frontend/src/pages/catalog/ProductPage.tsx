@@ -3,8 +3,8 @@
 // 停用与重新启用（没有请求体、没有原因、不弹确认框，后果写在旁边）。三处各有自己的提交键，一个在路上或结果未知时另外两个不能提交；
 // 写成功后都重读，改名称里没保存的内容与原因留着、版本换成读到的。VERSION_CONFLICT 与 SKU 页同一套并排；加 SKU 结果未知时
 // 先自动重读一次 SKU 列表。正文、并排、冲突标记与提示都在 api/catalog.ts 的纯函数里，这里只接线。外观照 docs/design/admin-catalog/
-// 的 Product、ProductPhone、EditStates（商品页的几块与加一个 SKU）；样式在 styles.css。还挂着平台商品时到平台商品页的链接由
-// CORE-TASK-137 接上。
+// 的 Product、ProductPhone、EditStates（商品页的几块与加一个 SKU）；样式在 styles.css。还挂着平台商品时链到平台商品页
+// （CORE-TASK-137，按 details 的 sku_id 过滤、只看生效的）。
 
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
 
@@ -21,6 +21,7 @@ import {
   fetchProduct,
   formErrors,
   isProductActive,
+  listingSkuId,
   nameErrors,
   needsNameCheck,
   patchProduct,
@@ -43,6 +44,7 @@ import {
   type SkuForm,
   type StatusAction,
 } from "../../api/catalog";
+import { activeListingsHref } from "../../api/listings";
 import { REPLAYED_TEXT, skuStatusText } from "../../api/stock";
 import { Notice, TimeText } from "../../components/display";
 import { FormField, SubmitButton, UNKNOWN_NOTICE } from "../../components/form";
@@ -58,7 +60,7 @@ import {
 } from "../../lib/submission";
 import { MYT_LABEL } from "../../lib/time";
 import { SkuFields } from "./SkuFields";
-import { deliver, navigateOnPlainClick } from "./SkuPage";
+import { LISTINGS_LINK, LinkNotice, deliver, navigateOnPlainClick } from "./SkuPage";
 
 export const PRODUCT_PAGE_TITLE: Text = { zh: "商品", en: "Product" };
 
@@ -523,8 +525,9 @@ export function ProductPage({ productId, onNavigate }: ProductPageProps) {
   const action: StatusAction = isProductActive(product) ? "deactivate" : "reactivate";
   const statusText = STATUS_TEXT[action];
   const statusOutcome = state.statusOutcome;
-  // 编码按当时读到的这个商品的 SKU 找；到平台商品页的链接由 CORE-TASK-137 接上。
+  // 编码按当时读到的这个商品的 SKU 找；到平台商品页按 details 的 sku_id 过滤、只看生效的。
   const listings = statusOutcome.kind === "listings" ? productListingsNotice(statusOutcome.error, product.skus) : null;
+  const listingsSkuId = statusOutcome.kind === "listings" ? listingSkuId(statusOutcome.error) : null;
   const addOutcome = state.addOutcome;
 
   return (
@@ -697,14 +700,27 @@ export function ProductPage({ productId, onNavigate }: ProductPageProps) {
             detail={statusOutcome.replayed ? t(REPLAYED_TEXT) : undefined}
           />
         )}
-        {statusSubmission.phase !== "unknown" && statusOutcome.kind === "listings" && listings !== null && (
-          <Notice
-            kind="error"
-            title={t(listings.title)}
-            detail={t(listings.detail)}
-            requestId={statusOutcome.requestId}
-          />
-        )}
+        {statusSubmission.phase !== "unknown" &&
+          statusOutcome.kind === "listings" &&
+          listings !== null &&
+          (listingsSkuId === null ? (
+            <Notice
+              kind="error"
+              title={t(listings.title)}
+              detail={t(listings.detail)}
+              requestId={statusOutcome.requestId}
+            />
+          ) : (
+            <LinkNotice
+              kind="error"
+              title={t(listings.title)}
+              detail={t(listings.detail)}
+              requestId={statusOutcome.requestId}
+              linkLabel={t(LISTINGS_LINK)}
+              href={activeListingsHref(listingsSkuId)}
+              onNavigate={onNavigate}
+            />
+          ))}
         {statusSubmission.phase !== "unknown" && statusOutcome.kind === "rejected" && (
           <Notice
             kind="error"

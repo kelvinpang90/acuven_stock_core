@@ -26,6 +26,7 @@ import { CatalogImportPage } from "./pages/catalog/CatalogImportPage";
 import { CATALOG_TITLE, CatalogSearchPage } from "./pages/catalog/CatalogSearchPage";
 import { PRODUCT_PAGE_TITLE, ProductPage } from "./pages/catalog/ProductPage";
 import { SKU_PAGE_TITLE, SkuPage } from "./pages/catalog/SkuPage";
+import { LISTINGS_TITLE, ListingsPage } from "./pages/listings/ListingsPage";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
 import { SKU_ALLOCATION_TITLE, SkuAllocationPage } from "./pages/stock/SkuAllocationPage";
 import { STOCK_OVERVIEW_TITLE, StockOverviewPage } from "./pages/stock/StockOverviewPage";
@@ -107,6 +108,11 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
       // 换了导入就换一份页面状态（读到的内容、确认的提交键与筛选）。
       return <CatalogImportPage key={importId} importId={importId} onNavigate={navigate} />;
     },
+  },
+  listings: {
+    title: LISTINGS_TITLE,
+    ownHeading: true,
+    render: ({ search, navigate }) => <ListingsPage search={search} onNavigate={navigate} />,
   },
 };
 
