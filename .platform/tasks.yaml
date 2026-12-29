@@ -5890,10 +5890,10 @@ tasks:
       外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-counts-orders/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 PlatformOrders、PlatformOrdersPhone，PlatformOrder、PlatformOrderPhone 与 PlatformOrderHeld、PlatformOrderHeldPhone 里除按钮与这张单要处理以外的部分，PlatformOrderStates 里视图、标记、平台自动更新的单与读取的几格。
       一，新页面 pages/platformOrders/PlatformOrdersPage.tsx（/admin/platform-orders）：全部、待处理、有标记三个标签，下面是平台、阶段、标记三个筛选。待处理就是只选了阶段 held，有标记就是只选了标记 any，其余组合算全部；点标签时保留平台、换掉另两个筛选。标记的下拉是不限、有标记（any）与 11 种标记，没有没有标记这一项（接口不支持，视觉稿上的不照做）。
       二，筛选放查询串的 channel_id、stage、attention，格式不对的当作没有；换筛选回到第一页，用 Pager 翻页，迟到的回答丢掉。平台下拉列本池全部 platform 入口，含已停用的。每条写平台订单号（链到详情）、平台、阶段、标记、待发货时间、更新时间；手机上每条一张卡片，不左右滑。平台入口在 GET pools 里找不到时写 channel_id。
-      三，新页面 pages/platformOrders/PlatformOrderPage.tsx（/admin/platform-orders/{platform_order_row_id}）：标题是平台订单号与阶段，下面三块：订单（平台、建立、待发货、更新时间，库存账里的订单号）、买了什么、经过。不是待处理而有标记的，在上面写标记的名称与照卖家后台核对经过里标着没生效的那几条，不去猜是哪一条；标记是 defect 时改写请把订单号发给开发。待处理的不写这一句，只写还没扣库存与原因，处理的按钮由 CORE-TASK-178 加。
+      三，新页面 pages/platformOrders/PlatformOrderPage.tsx（/admin/platform-orders/{platform_order_row_id}）：标题是平台订单号与阶段，下面三块：订单（平台、建立、待发货、更新时间，库存账里的订单号）、买了什么、经过。不是待处理而有标记的，在上面写标记的名称与请照卖家后台核对下面的经过，不指是哪一条；标记是 defect 时改写请把订单号发给开发。待处理的不写这一句，只写还没扣库存与原因，处理的按钮由 CORE-TASK-178 加。
       四，买了什么：平台行 ID、平台商品 ID 与规格 ID（减号写无规格）、SKU（编码链到 /admin/stock/{sku_id}，没挂上的写没挂上 SKU，编码没读到先写 ID）、件数、已取消、占用配额、加回配额，有已知差异的标出（接口不给说明文字）。
-      五，经过照接口给的顺序，最早的在最上面：收到时间、动作（新订单、待发货、取消、交运、退货申请、退货验收六种，退货申请的英文是 Return requested）、来源（webhook 平台通知、pull 补拉、manual 人工登记）、结果（applied 已处理、ignored 不用处理、held 待处理、attention 没生效、还没处理的等待处理）、内容。内容从 payload 写：新订单写几行共几件，待发货且已处理的写已扣库存，交运、退货验收写单据 ID（没有就写平台没有给 ID）与件数；取消有退款 ID 就写、没有不写，不带行的写整张单，各行有 quantity 的写这次取消几件，只有 cancelled_total 的写累计已取消几件；退货验收写能卖几件、不能卖几件；退货申请（return_requested，只会自动来）只写动作；payload 认不得时也只写动作。动作、来源、结果不认得的原样显示。
-      六，11 种标记的中英名称照 PlatformOrderStates，列表、详情与经过用同一套，写在 api/platformOrders.ts 并导出；附上原码，core_rejected 按订单阶段分（经过里按那一条的结果分）：待处理（held）时结果码是 INSUFFICIENT_STOCK 的写库存不够，别的写没扣成库存；别的阶段（attention）库存早已扣过，写库存账没有接受（英文 Not accepted by the stock ledger）；筛选里这一项写库存账拒绝（英文 Rejected by the stock ledger）。不认得的原样显示。
+      五，经过照接口给的顺序，最早的在最上面：收到时间、动作（新订单、待发货、取消、交运、退货申请、退货验收六种，退货申请的英文是 Return requested）、来源（webhook 平台通知、pull 补拉、manual 人工登记）、结果（applied 已处理、ignored 不用处理、held 待处理、attention 没生效、还没处理的等待处理）、内容。内容从 payload 写：新订单写几行共几件，待发货且已处理的写已扣库存，交运、退货验收写单据 ID（没有就写平台没有给 ID）与件数；取消有退款 ID 就写、没有不写，不带行的写整张单，各行有 quantity 的写这次取消几件，只有 cancelled_total 的写累计已取消几件；退货验收写能卖几件、不能卖几件；退货申请（return_requested，只会自动来）只写动作；payload 认不得时也只写动作。有 result_code 的在结果旁写出来：是 11 种标记之一的写标记名称，INSUFFICIENT_STOCK 写库存不够，别的写原码；事件不带标记，不从结果码反推 core_rejected。后台的操作也记成事件：manual 的待发货前面已有结果为 held 的待发货时，动作写重试；manual 的新订单前面已有新订单、自己又不是 ignored 时，动作写继续处理，内容写平台商品已挂上、接着处理；关闭与登记整单取消分不出来，都写取消。动作、来源、结果不认得的原样显示。
+      六，11 种标记的中英名称照 PlatformOrderStates，列表、详情与经过用同一套，写在 api/platformOrders.ts 并导出；附上原码，core_rejected 按订单阶段分：已确认的库存早已扣过，写库存账没有接受（英文 Not accepted by the stock ledger）；别的阶段（待处理，或待处理之后关闭、取消的）标记码是 INSUFFICIENT_STOCK 的写库存不够，其余写没扣成库存；筛选里这一项写库存账拒绝（英文 Rejected by the stock ledger）。不认得的原样显示。
       七，空的、读取中、读失败与没有这张订单照视觉稿；一张订单都没有时只写文字，去人工登记的链接与右上角的人工登记由 CORE-TASK-142 加，登记下一步由 CORE-TASK-180 加。平台订单号只在正文与页面上显示，不进路径与查询串。
       八，接上盘点留下的去平台订单：pages/counts/CountPage.tsx 的 INBOX_NOT_DRAINED，pages/counts/CountConfirm.tsx 的 COUNT_BELOW_COMMITMENTS，都到不带筛选的列表。src/App.tsx 的路由表加两页，src/components/Layout.tsx 的导航加平台订单（详情也让它为当前项）；styles.css 补样式，组件里不写 style 属性。
       明确不做：重试、继续处理、关闭（CORE-TASK-178）；清除标记与记已知差异（CORE-TASK-147）；改正事件（CORE-TASK-164）；按订单号搜索（接口没有）。
@@ -5909,8 +5909,8 @@ tasks:
     acceptance_criteria:
       - api/platformOrders.ts 的测试：列表与详情的解析（行与事件），形状不对时算读失败
       - 筛选与查询串互转只放入口 ID、阶段与标记值，不合格的当作没有；哪个标签为当前的判断，都有测试
-      - 11 种标记、四个阶段、六种动作、三种来源与各种结果的中英名称逐个核对，core_rejected 在待处理与已确认时各自的说法，不认得的原样显示，有测试
-      - 经过里每种动作的内容各有测试，含整单取消、只有累计的取消、没有单据 ID、退货申请与 payload 认不得
+      - 11 种标记、四个阶段、六种动作、三种来源与各种结果的中英名称逐个核对，core_rejected 在待处理、已确认与已取消时各自的说法，不认得的原样显示，有测试
+      - 经过里每种动作的内容各有测试，含整单取消、只有累计的取消、没有单据 ID、退货申请、重试、继续处理与 payload 认不得
       - 平台订单号不出现在任何路径与查询串里，有测试
       - 盘点的两处都有去平台订单的链接，地址正确
       - 筛选框都有关联的 label，没有 style 属性，不开新窗口
