@@ -799,7 +799,7 @@ export function takenMarks(error: ApiError): TakenMarks | null {
 type TakenValues = Pick<SkuForm, "skuCode" | "barcode">;
 
 /** 改了哪个字段，那个字段的占用标记就清掉。 */
-export function clearTaken(marks: TakenMarks, before: TakenValues, after: TakenValues): TakenMarks {
+export function clearTaken<T extends TakenValues>(marks: TakenMarks, before: T, after: T): TakenMarks {
   const next: TakenMarks = { ...marks };
   if (before.skuCode !== after.skuCode) delete next.skuCode;
   if (before.barcode !== after.barcode) delete next.barcode;
