@@ -1,7 +1,7 @@
 // 表单的通用组件（docs/ADMIN_FRONTEND.md 第 1.3、4.2、4.3、5.2 节）。判断写成导出的纯函数（form.test.ts），组件只接线。
 // 外观照 docs/design/admin-login-shell/ 的 Components、ComponentsPhone；样式在 styles.css。
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 
 import { NETWORK_ERROR_TEXT, errorText } from "../lib/errorText";
 import { useLang, type Text } from "../lib/lang";
@@ -362,6 +362,8 @@ export interface SkuPickerProps {
   /** 页面判出的错误（例如这个 SKU 已停用、不能收货）。 */
   readonly error?: string | null | undefined;
   readonly readOnly?: boolean | undefined;
+  /** 打开时 `value` 里已有编码（例如重新挂上照原来那一条填好）：照常查一次。不给时不查，行为同前。 */
+  readonly lookupOnMount?: boolean | undefined;
 }
 
 interface Lookup {
@@ -369,10 +371,31 @@ interface Lookup {
   readonly result: SkuLookupResult | "pending";
 }
 
+/** 打开时要查的编码；不查为 null。 */
+export function mountLookupCode(lookupOnMount: boolean | undefined, value: string): string | null {
+  if (lookupOnMount !== true) return null;
+  const input = skuCodeInput(value);
+  return input.kind === "ready" ? input.code : null;
+}
+
 /** 输入 SKU 编码，离开输入框或按回车时换成 `sku_id`（库存命令只收 `sku_id`，契约 §6.2 第 3 条）。 */
-export function SkuPicker({ id, value, onChange, onPick, onSession, label, hint, error, readOnly }: SkuPickerProps) {
+export function SkuPicker({
+  id,
+  value,
+  onChange,
+  onPick,
+  onSession,
+  label,
+  hint,
+  error,
+  readOnly,
+  lookupOnMount,
+}: SkuPickerProps) {
   const { t } = useLang();
-  const [lookup, setLookup] = useState<Lookup | null>(null);
+  const [mountCode] = useState(() => mountLookupCode(lookupOnMount, value));
+  const [lookup, setLookup] = useState<Lookup | null>(() =>
+    mountCode === null ? null : { code: mountCode, result: "pending" },
+  );
   // 回答到的时候输入框里的原文；页面改了 `value` 也跟着变。
   const latest = useRef(value);
   const picked = useRef(false);
@@ -380,6 +403,29 @@ export function SkuPicker({ id, value, onChange, onPick, onSession, label, hint,
   useEffect(() => {
     latest.current = value;
   }, [value]);
+
+  const settleMount = useEffectEvent((code: string, answer: Answer) => {
+    settle(code, answer);
+  });
+
+  useEffect(() => {
+    if (mountCode === null) return;
+    void request(skuLookupPath(mountCode)).then((answer) => {
+      settleMount(mountCode, answer);
+    });
+  }, [mountCode]);
+
+  /** 一次查找的回答：输入框里还是这个编码才用。 */
+  function settle(code: string, answer: Answer) {
+    if (!isCurrentLookup(code, latest.current)) return;
+    const result = readSkuLookup(answer);
+    setLookup({ code, result });
+    if (result.kind === "found") {
+      picked.current = true;
+      onPick(result.sku);
+    }
+    if (result.kind === "session") onSession?.(result.detail);
+  }
 
   const input = skuCodeInput(value);
   // 只显示与输入框里的编码对得上的那次查找。
@@ -392,15 +438,7 @@ export function SkuPicker({ id, value, onChange, onPick, onSession, label, hint,
     const done = lookup !== null && lookup.code === current.code && lookup.result !== "pending";
     if (done && !force) return;
     setLookup({ code: current.code, result: "pending" });
-    const answer = await request(skuLookupPath(current.code));
-    if (!isCurrentLookup(current.code, latest.current)) return;
-    const result = readSkuLookup(answer);
-    setLookup({ code: current.code, result });
-    if (result.kind === "found") {
-      picked.current = true;
-      onPick(result.sku);
-    }
-    if (result.kind === "session") onSession?.(result.detail);
+    settle(current.code, await request(skuLookupPath(current.code)));
   }
 
   function change(next: string) {

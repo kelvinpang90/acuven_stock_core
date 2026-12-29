@@ -48,6 +48,7 @@ export const NAV: readonly NavGroup[] = [
       { page: "catalog", label: { zh: "商品与 SKU", en: "Products and SKUs" } },
       // 选文件页与一次导入的页都标这一项。
       { page: "catalogImportNew", label: { zh: "目录导入", en: "Catalog import" } },
+      { page: "listings", label: { zh: "平台商品", en: "Platform listings" } },
     ],
   },
 ];

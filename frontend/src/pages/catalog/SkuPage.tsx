@@ -3,8 +3,8 @@
 // 改 SKU 的表单与停用各有自己的提交键，一个在路上或结果未知时另一个不能点。VERSION_CONFLICT 与停用、重新启用之后的重读
 // 保留改过的字段、标出变了的；SKU_MERGED 之后按已合并的显示。正文、并排、占用标记与提示都在 api/catalog.ts 的纯函数里，
 // 这里只接线。外观照 docs/design/admin-catalog/ 的 Sku、SkuPhone、EditStates（SKU 页的几块）；样式在 styles.css。
-// 标题旁与所属商品已停用的提示里有“看所属商品”（CORE-TASK-173）；还挂着平台商品时到平台商品页的链接由 CORE-TASK-137 接上。
-// `deliver` 与 `navigateOnPlainClick` 商品页与新建商品也用。
+// 标题旁与所属商品已停用的提示里有“看所属商品”（CORE-TASK-173）；还挂着平台商品时链到平台商品页（CORE-TASK-137，
+// 按这个 SKU 过滤、只看生效的）。`deliver`、`navigateOnPlainClick` 与 `LinkNotice` 商品页、新建商品与平台商品页也用。
 
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 
@@ -40,9 +40,10 @@ import {
   type SkuUpdateBody,
   type StatusAction,
 } from "../../api/catalog";
+import { activeListingsLink } from "../../api/listings";
 import { recoverFromCsrfFailed, requestRelogin, sessionRejection } from "../../api/session";
 import { REPLAYED_TEXT, isPlainClick, skuStatusText } from "../../api/stock";
-import { Notice, TimeText } from "../../components/display";
+import { Notice, TimeText, requestIdText } from "../../components/display";
 import { FormField, SubmitButton, UNKNOWN_NOTICE } from "../../components/form";
 import { useLang, type Text } from "../../lib/lang";
 import type { Answer } from "../../lib/request";
@@ -92,6 +93,7 @@ const MERGED_DETAIL: Text = {
   en: "You can only clear its barcode. Nothing else can be changed, and it cannot be reactivated.",
 };
 const MERGED_LINK: Text = { zh: "看合并后的 SKU", en: "View merged SKU" };
+export const LISTINGS_LINK: Text = { zh: "去平台商品页", en: "Go to platform listings" };
 const CLEAR_BARCODE: Text = { zh: "清空条码", en: "Clear barcode" };
 const NO_BARCODE: Text = { zh: "没有条码，没有可以改的。", en: "There is no barcode, so there is nothing to change." };
 
@@ -129,6 +131,35 @@ export function navigateOnPlainClick(href: string, onNavigate: (to: string) => v
     event.preventDefault();
     onNavigate(href);
   };
+}
+
+export interface LinkNoticeProps {
+  readonly kind: "success" | "info" | "warning" | "error";
+  readonly title: string;
+  readonly detail?: string | undefined;
+  readonly requestId?: string | null | undefined;
+  /** 右边的站内链接（例如“去平台商品页”）。 */
+  readonly linkLabel: string;
+  readonly href: string;
+  readonly onNavigate: (to: string) => void;
+}
+
+/** 提示条右边是一个去处理的链接；平台商品页（CORE-TASK-137）也用。 */
+export function LinkNotice({ kind, title, detail, requestId, linkLabel, href, onNavigate }: LinkNoticeProps) {
+  const { t } = useLang();
+  const urgent = kind === "warning" || kind === "error";
+  return (
+    <div className={`notice notice-${kind}`} role={urgent ? "alert" : "status"}>
+      <div className="notice-body">
+        <div className="notice-title">{title}</div>
+        {detail !== undefined && <div>{detail}</div>}
+        {requestId != null && <div className="notice-request">{t(requestIdText(requestId))}</div>}
+      </div>
+      <a className="banner-link" href={href} onClick={navigateOnPlainClick(href, onNavigate)}>
+        {linkLabel}
+      </a>
+    </div>
+  );
 }
 
 /** 发出一次提交（或同键重发），处理到得出这次的结果为止；别的标签页换了账号时为 null（页面已重载）。 */
@@ -400,6 +431,8 @@ export function SkuPage({ skuId, onNavigate }: SkuPageProps) {
   const statusOutcome = state.statusOutcome;
   const stockHref = stockSkuHref(sku.skuId);
   const productHref = catalogProductHref(sku.productId);
+  // 停用遇 SKU_HAS_ACTIVE_LISTINGS：到平台商品页，按这个 SKU 过滤、只看生效的。
+  const listingsHref = statusOutcome.kind === "rejected" ? activeListingsLink(statusSubmission.last, sku.skuId) : null;
 
   return (
     <>
@@ -548,14 +581,26 @@ export function SkuPage({ skuId, onNavigate }: SkuPageProps) {
               detail={statusOutcome.replayed ? t(REPLAYED_TEXT) : undefined}
             />
           )}
-          {statusSubmission.phase !== "unknown" && statusOutcome.kind === "rejected" && (
-            <Notice
-              kind="error"
-              title={t(statusOutcome.rejection.title)}
-              detail={statusOutcome.rejection.detail === null ? undefined : t(statusOutcome.rejection.detail)}
-              requestId={statusOutcome.rejection.requestId}
-            />
-          )}
+          {statusSubmission.phase !== "unknown" &&
+            statusOutcome.kind === "rejected" &&
+            (listingsHref === null ? (
+              <Notice
+                kind="error"
+                title={t(statusOutcome.rejection.title)}
+                detail={statusOutcome.rejection.detail === null ? undefined : t(statusOutcome.rejection.detail)}
+                requestId={statusOutcome.rejection.requestId}
+              />
+            ) : (
+              <LinkNotice
+                kind="error"
+                title={t(statusOutcome.rejection.title)}
+                detail={statusOutcome.rejection.detail === null ? undefined : t(statusOutcome.rejection.detail)}
+                requestId={statusOutcome.rejection.requestId}
+                linkLabel={t(LISTINGS_LINK)}
+                href={listingsHref}
+                onNavigate={onNavigate}
+              />
+            ))}
           <div className="sku-section-head">
             <h2>{t(statusText.title)}</h2>
           </div>

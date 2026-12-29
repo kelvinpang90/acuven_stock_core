@@ -276,6 +276,22 @@ describe("readPools", () => {
   it("没有池得空列表", () => {
     expect(readPools({ items: [] })).toEqual([]);
   });
+
+  it("入口带种类与自己的状态；缺状态的形状不对", () => {
+    const data = poolsData();
+    const first = data.items[0]?.channels[0];
+    if (first === undefined) throw new Error("样例没有入口");
+    first.status = "inactive";
+    const channels = readPools(data)?.[0]?.channels;
+    expect(channels?.map((c) => [c.kind, c.status])).toEqual([
+      ["platform", "inactive"],
+      ["backoffice", "active"],
+      ["platform", "active"],
+    ]);
+    const broken = poolsData() as unknown as { items: { channels: Record<string, unknown>[] }[] };
+    delete broken.items[0]?.channels[0]?.status;
+    expect(readPools(broken)).toBeNull();
+  });
 });
 
 describe("readOverview", () => {

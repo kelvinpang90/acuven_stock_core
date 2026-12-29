@@ -1859,6 +1859,141 @@ a:focus-visible {
   margin-top: 4px;
 }
 
+/* --- 平台商品（外观照 docs/design/admin-listings/ 的 Listings、ListingsPhone、ListingsStates、ListingLink、
+   ListingLinkPhone 与 ListingFormStates 里挂上的几块） --- */
+
+/* 标题下面一句说明，贴着标题。 */
+.listing-intro {
+  margin: -8px 0 0;
+  font-size: 14px;
+}
+
+/* 筛选：平台、状态两个下拉，SKU 编码一格加查找。 */
+.listing-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 16px;
+}
+
+.listing-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.listing-filter > label {
+  color: #0a1433;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.listing-filter select,
+.listing-filter input {
+  box-sizing: border-box;
+  height: 40px;
+  border: 1px solid #7d879f;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #0a1433;
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.listing-filter select {
+  padding: 0 8px;
+}
+
+.listing-filter-channel select {
+  width: 160px;
+}
+
+.listing-filter-status select {
+  width: 140px;
+}
+
+.listing-filter-row {
+  display: flex;
+  gap: 8px;
+}
+
+.listing-filter-row input {
+  width: 240px;
+  min-width: 0;
+  padding: 0 12px;
+}
+
+.listing-filter-row input[aria-invalid="true"] {
+  border: 2px solid #b3261e;
+}
+
+.listing-filter-row .btn {
+  flex: none;
+  min-height: 40px;
+}
+
+/* 平台名下面的“入口已停用”。 */
+.listing-platform {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+/* 编码没读到时先写的 SKU ID。 */
+.listing-sku-id {
+  font-variant-numeric: tabular-nums;
+}
+
+.listing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.listing-cards .listing-actions {
+  margin-top: 10px;
+}
+
+/* 挂上的表单：白底卡片，左边字段，右边“挂上之后”。 */
+.listing-form-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  align-items: start;
+  gap: 28px;
+  padding: 24px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.listing-form-main {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.listing-form-aside {
+  padding: 14px 16px;
+  border-radius: 6px;
+  background: #f3f5f9;
+  font-size: 14px;
+}
+
+.listing-form-aside-title {
+  margin-bottom: 6px;
+  font-weight: 700;
+}
+
+.listing-form-aside ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+}
+
 /* 手机（视觉稿宽 390）：按钮与输入框加高、字号 16，免得点不准与 iOS 放大。 */
 @media (max-width: 640px) {
   .btn {
@@ -2301,5 +2436,55 @@ a:focus-visible {
     margin: -8px 0;
     font-weight: 600;
     text-decoration: underline;
+  }
+
+  /* 平台商品：“挂上平台商品”占满一行；平台、状态两个下拉一行，SKU 编码一行；列表换成卡片，不左右滑；
+     表单一列，“挂上之后”在字段上面；挂上与取消各占一行。 */
+  .listing-head .btn {
+    width: 100%;
+  }
+
+  .listing-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .listing-filter-sku {
+    grid-column: 1 / -1;
+  }
+
+  .listing-filter select,
+  .listing-filter input {
+    height: 48px;
+    font-size: 16px;
+  }
+
+  .listing-filter-channel select,
+  .listing-filter-status select {
+    width: 100%;
+  }
+
+  .listing-filter-row input {
+    flex: 1 1 0;
+    width: auto;
+  }
+
+  .listing-filter-row .btn {
+    min-height: 48px;
+  }
+
+  .listing-frame .listing-table-scroll {
+    display: none;
+  }
+
+  .listing-form-card {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    padding: 16px;
+  }
+
+  .listing-form-aside {
+    grid-row: 1;
   }
 }
