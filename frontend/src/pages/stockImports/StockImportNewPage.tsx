@@ -373,7 +373,6 @@ export function StockImportNewPage({ onNavigate }: StockImportNewPageProps) {
         void lookUpAndSend(ready.rows, startLookups(ready.rows), gate.poolId, submission);
         return;
       case "notFound":
-      case "running":
         return;
     }
   }
