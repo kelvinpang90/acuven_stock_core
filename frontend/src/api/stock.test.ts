@@ -39,7 +39,26 @@ const TIKTOK = "chn_01JFZ8M3Q7K2V9T4X6B0C5D1E2";
 const BACKOFFICE = "chn_01JFZ8M3Q7K2V9T4X6B0C5D1E0";
 const AS_OF = "2026-12-28T01:15:02.123456Z";
 
-function poolsData(modes: { shopee?: string | null; tiktok?: string | null } = {}) {
+interface RawPoolChannel {
+  channel_id: string;
+  kind: string;
+  platform: string | null;
+  platform_shop_id: string | null;
+  status: string;
+  connection_mode: string | null;
+  connection_status: string | null;
+}
+
+interface RawPoolsData {
+  items: {
+    pool_id: string;
+    status: string;
+    went_live_at: string;
+    channels: RawPoolChannel[];
+  }[];
+}
+
+function poolsData(modes: { shopee?: string | null; tiktok?: string | null } = {}): RawPoolsData {
   return {
     items: [
       {
