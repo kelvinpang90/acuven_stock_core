@@ -1859,6 +1859,54 @@ a:focus-visible {
   margin-top: 4px;
 }
 
+/* --- 导入期初（外观照 docs/design/admin-go-live/ 的 StockImportNew、StockImportNewStates、StockImportPreview、
+   StockImportStates、StockImportDone 与各自的 Phone）；其余沿用目录导入的样式 --- */
+
+/* 文件框下面的错误：有问题的行与找不到的编码逐条列出。 */
+.notice-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.notice-list-after {
+  margin-top: 4px;
+}
+
+/* 正在查第几个编码。 */
+.stock-lookup {
+  font-size: 14px;
+}
+
+/* 逐行结果：SKU 一栏编码下面写名称，结果一栏和件数隔开一些。 */
+.sku-table .stock-sku {
+  min-width: 200px;
+}
+
+.sku-table .stock-result {
+  padding-left: 20px;
+}
+
+.stock-sku-name {
+  color: #4c5672;
+  font-size: 13px;
+}
+
+/* 手机卡片上“第 2 行”与件数一行。 */
+.stock-card-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stock-card-qty {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 汇总四格一行，多了折行。 */
+.stock-figures {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 /* --- 平台商品（外观照 docs/design/admin-listings/ 的 Listings、ListingsPhone、ListingsStates、ListingLink、
    ListingLinkPhone、ListingRelink、ListingRelinkPhone、ListingUnlink、ListingUnlinkPhone 与 ListingFormStates） --- */
 
@@ -2506,7 +2554,8 @@ a:focus-visible {
     display: block;
   }
 
-  .import-figures-six {
+  .import-figures-six,
+  .stock-figures {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
