@@ -621,15 +621,6 @@ a:focus-visible {
   line-height: 1.3;
 }
 
-.placeholder-card {
-  padding: 40px 32px;
-  border: 1px solid #d9deea;
-  border-radius: 8px;
-  background: #ffffff;
-  color: #4c5672;
-  font-size: 14px;
-}
-
 /* 横幅区：提示条加去处理的链接（照 ShellFull）。 */
 .banner-area {
   display: flex;
@@ -684,6 +675,295 @@ a:focus-visible {
   display: flex;
   justify-content: flex-end;
   gap: 12px;
+}
+
+/* --- 库存总览（外观照 docs/design/admin-stock/ 的 StockOverview、StockOverviewPhone、StockOverviewStates） --- */
+
+/* 标题那一行：右边是读取时间与“重新读取”。 */
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px 24px;
+}
+
+.page-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  color: #4c5672;
+  font-size: 14px;
+}
+
+.page-head-meta .btn {
+  flex: none;
+}
+
+.stock-as-of {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 页内筛选 */
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.filter-row > label {
+  color: #0a1433;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.filter-row > input {
+  box-sizing: border-box;
+  width: 260px;
+  max-width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid #7d879f;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #0a1433;
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.filter-hint {
+  color: #4c5672;
+  font-size: 13px;
+}
+
+/* 标记：待生效黄色，待核对与超额红色。 */
+.badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px solid;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  word-break: keep-all;
+}
+
+.badge-warning {
+  border-color: #ddb457;
+  background: #fff3d1;
+  color: #5f4100;
+}
+
+.badge-error {
+  border-color: #e3a69f;
+  background: #fdecea;
+  color: #8f1d13;
+}
+
+/* 表头两行：库存量一组，每个平台入口一组。列头可以折行，英文界面在 1280 宽时未分配一栏也在表格里。 */
+.stock-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: #ffffff;
+}
+
+.stock-table thead th {
+  padding: 8px;
+  border-bottom: 1px solid #d9deea;
+  background: #f8f9fc;
+  color: #4c5672;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  vertical-align: bottom;
+}
+
+.stock-table tbody th,
+.stock-table tbody td {
+  padding: 10px 8px;
+  border-bottom: 1px solid #d9deea;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
+}
+
+.stock-table .num {
+  text-align: right;
+}
+
+.stock-table .group-start {
+  border-left: 1px solid #d9deea;
+}
+
+.stock-table .qty {
+  white-space: nowrap;
+}
+
+.stock-table .strong,
+.stock-card-grid .strong {
+  font-weight: 700;
+}
+
+.stock-mode {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.stock-code {
+  white-space: nowrap;
+}
+
+.stock-inactive {
+  display: block;
+  color: #4c5672;
+  font-size: 12px;
+}
+
+/* 数字下面靠右叠放的标记。 */
+.stock-badges {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+/* 表下面写标记的意思。 */
+.stock-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.stock-legend-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.stock-legend-item > .badge {
+  flex: none;
+}
+
+/* 手机的卡片；桌面不显示。 */
+.stock-cards {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stock-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px 14px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.stock-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0 12px;
+}
+
+.stock-card-sku {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  min-height: 44px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.stock-card-sku .stock-inactive {
+  display: inline;
+  font-weight: 400;
+}
+
+.stock-card-unallocated,
+.stock-card-channel {
+  font-size: 14px;
+}
+
+.stock-card-unallocated b,
+.stock-card-channel b {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stock-card-unallocated .qty {
+  white-space: nowrap;
+}
+
+.stock-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+}
+
+.stock-card-grid > div {
+  min-width: 0;
+}
+
+.stock-card-grid dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.stock-card-grid dd {
+  margin: 0;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stock-card-channel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px 0 0;
+  border-top: 1px solid #d9deea;
+}
+
+.stock-card-platform {
+  flex: 1 1 auto;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.stock-card-pending {
+  color: #4c5672;
+}
+
+.stock-card-badges {
+  flex: 1 0 100%;
+  text-align: right;
+}
+
+.stock-card-badges .stock-badges {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 0;
 }
 
 /* 手机（视觉稿宽 390）：按钮与输入框加高、字号 16，免得点不准与 iOS 放大。 */
@@ -791,8 +1071,40 @@ a:focus-visible {
     font-size: 22px;
   }
 
-  .placeholder-card {
-    padding: 28px 20px;
+  /* 库存总览：标题与读取时间上下排；表格换成卡片，不左右滑；提示与翻页直接放在底色上。 */
+  .page-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .filter-row > input {
+    width: 100%;
+    height: 48px;
+    font-size: 16px;
+  }
+
+  .stock-frame {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .stock-frame .stock-table-scroll {
+    display: none;
+  }
+
+  .stock-frame .stock-cards {
+    display: flex;
+  }
+
+  .stock-frame .table-message {
+    border: 1px solid #d9deea;
+    border-radius: 8px;
+    background: #ffffff;
   }
 
   /* 菜单展开时盖住页面。 */

@@ -36,7 +36,7 @@ export interface NavGroup {
   readonly items: readonly NavItem[];
 }
 
-/** 只列已有的页面；分组照第 2.1 节，后面的页面任务往这里加。 */
+/** 只列已有的页面；分组照第 2.1 节，后面的页面任务往这里加。总览一项是库存总览页（`/admin/stock`）。 */
 export const NAV: readonly NavGroup[] = [
   {
     label: { zh: "总览", en: "Overview" },
@@ -113,6 +113,8 @@ export interface LayoutProps {
   /** 当前页面，导航里标出来。 */
   readonly current: PageName;
   readonly title: string;
+  /** 页面自己写标题那一行（标题旁边还有读取时间与按钮，例如库存总览）：外壳不再写 `<h1>`。 */
+  readonly ownHeading?: boolean | undefined;
   /** 站内跳转（`pushState`）。 */
   readonly onNavigate: (to: string) => void;
   readonly onSignOut: () => void;
@@ -128,6 +130,7 @@ export function Layout({
   session,
   current,
   title,
+  ownHeading,
   onNavigate,
   onSignOut,
   signingOut,
@@ -240,7 +243,7 @@ export function Layout({
             />
           )}
           {banners !== undefined && banners !== null && <div className="banner-area">{banners}</div>}
-          <h1 className="page-title">{title}</h1>
+          {ownHeading !== true && <h1 className="page-title">{title}</h1>}
           {children}
         </main>
       </div>

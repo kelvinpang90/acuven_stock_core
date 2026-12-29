@@ -22,25 +22,21 @@ import { Notice } from "./components/display";
 import { LangProvider, useLang, type Text } from "./lib/lang";
 import { HOME_PATH, createAppHistory, loginHref, resolve, type PageName } from "./lib/router";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
+import { STOCK_OVERVIEW_TITLE, StockOverviewPage } from "./pages/stock/StockOverviewPage";
 
 const CHECKING: Text = { zh: "正在确认登录状态…", en: "Checking your sign-in…" };
 const RETRY: Text = { zh: "重试", en: "Retry" };
-const NOT_BUILT: Text = { zh: "这一页还在建设中。", en: "This page is not built yet." };
-
-/** 总览的占位，等总览页的任务换掉。 */
-function Placeholder() {
-  const { t } = useLang();
-  return <div className="placeholder-card">{t(NOT_BUILT)}</div>;
-}
 
 interface PageDef {
   readonly title: Text;
+  /** 页面自己写标题那一行（见 Layout 的 `ownHeading`）。 */
+  readonly ownHeading?: boolean;
   readonly render: () => ReactNode;
 }
 
 /** 已经做好的页面。路由表（lib/router.ts）里别的页面做好之前回总览。 */
 const BUILT: Partial<Record<PageName, PageDef>> = {
-  stock: { title: { zh: "库存总览", en: "Stock overview" }, render: () => <Placeholder /> },
+  stock: { title: STOCK_OVERVIEW_TITLE, ownHeading: true, render: () => <StockOverviewPage /> },
 };
 
 type CheckState =
@@ -185,6 +181,7 @@ function Root() {
             session={view.session}
             current={view.page}
             title={t(view.def.title)}
+            ownHeading={view.def.ownHeading}
             onNavigate={navigate}
             onSignOut={() => void signOut()}
             signingOut={signingOut}
