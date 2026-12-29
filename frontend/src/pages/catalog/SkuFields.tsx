@@ -1,6 +1,6 @@
 // SKU 的四个字段：编码、名称、条码、参考价（币种与金额两格）。SKU 页（CORE-TASK-135）与新建商品、加一个 SKU（CORE-TASK-173）共用。
 // 格式检查与换算在 api/catalog.ts；这里只画输入框、提示、错误与冲突重读后的标记。外观照 docs/design/admin-catalog/ 的
-// Sku、SkuPhone、EditStates；样式在 styles.css。
+// Sku、SkuPhone、EditStates、ProductNew、ProductNewPhone；样式在 styles.css。
 
 import { useId } from "react";
 
@@ -43,6 +43,8 @@ export interface SkuFieldsProps<T extends SkuFieldValues> {
   readonly marks?: Partial<Record<FieldKey, Text>> | undefined;
   /** 字段下面的说明（SKU 页给，新建时不给）。 */
   readonly hints?: boolean | undefined;
+  /** 四格排成一行（新建商品里的每个 SKU）；不给时两列。手机上都是一列。 */
+  readonly wide?: boolean | undefined;
   readonly readOnly: boolean;
   readonly onChange: (values: T) => void;
 }
@@ -57,7 +59,15 @@ function Mark({ text }: { readonly text: Text | undefined }) {
   );
 }
 
-export function SkuFields<T extends SkuFieldValues>({ values, errors, marks, hints, readOnly, onChange }: SkuFieldsProps<T>) {
+export function SkuFields<T extends SkuFieldValues>({
+  values,
+  errors,
+  marks,
+  hints,
+  wide,
+  readOnly,
+  onChange,
+}: SkuFieldsProps<T>) {
   const { t } = useLang();
   const baseId = useId();
   const hint = (key: FieldKey) => (hints === true ? t(HINTS[key]) : null);
@@ -92,7 +102,7 @@ export function SkuFields<T extends SkuFieldValues>({ values, errors, marks, hin
   }
 
   return (
-    <div className="sku-fields">
+    <div className={wide === true ? "sku-fields sku-fields-wide" : "sku-fields"}>
       {text("skuCode", SKU_CODE_LABEL)}
       {text("name", NAME_LABEL)}
       {text("barcode", BARCODE_LABEL)}

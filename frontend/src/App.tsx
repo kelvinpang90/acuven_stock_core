@@ -22,6 +22,7 @@ import { Notice } from "./components/display";
 import { LangProvider, useLang, type Text } from "./lib/lang";
 import { HOME_PATH, createAppHistory, loginHref, resolve, type PageName } from "./lib/router";
 import { CATALOG_TITLE, CatalogSearchPage } from "./pages/catalog/CatalogSearchPage";
+import { PRODUCT_PAGE_TITLE, ProductPage } from "./pages/catalog/ProductPage";
 import { SKU_PAGE_TITLE, SkuPage } from "./pages/catalog/SkuPage";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
 import { SKU_ALLOCATION_TITLE, SkuAllocationPage } from "./pages/stock/SkuAllocationPage";
@@ -69,6 +70,16 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
     title: CATALOG_TITLE,
     ownHeading: true,
     render: ({ search, navigate }) => <CatalogSearchPage search={search} onNavigate={navigate} />,
+  },
+  catalogProduct: {
+    title: PRODUCT_PAGE_TITLE,
+    ownHeading: true,
+    nav: "catalog",
+    render: ({ params, navigate }) => {
+      const productId = params.product_id ?? "";
+      // 换了商品就换一份页面状态（三个表单与三个提交键）。
+      return <ProductPage key={productId} productId={productId} onNavigate={navigate} />;
+    },
   },
   catalogSku: {
     title: SKU_PAGE_TITLE,

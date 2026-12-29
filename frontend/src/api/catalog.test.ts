@@ -12,19 +12,59 @@ import {
   CONFLICT_TITLE,
   CURRENCY_FORMAT,
   INITIAL_LIST,
+  INITIAL_PRODUCT_PAGE,
   INITIAL_SKU_PAGE,
   LOOKUP_EMPTY,
+  MAX_SKUS,
   NAME_CONTROL,
   NAME_REQUIRED,
   NAME_TOO_LONG,
   NOT_SET,
+  PRODUCTS_PATH,
+  PRODUCT_CONFLICT_TITLE,
+  PRODUCT_NOT_FOUND,
   REASON_CONTROL,
   REASON_TOO_LONG,
   SKUS_PATH,
   activeListingsNotice,
+  addOutcome,
+  buildAddSkuBody,
   buildClearBarcodeBody,
+  buildCreateBody,
+  buildRenameBody,
   buildUpdateBody,
+  canAddSku,
+  canRemoveSku,
   catalogHref,
+  catalogProductHref,
+  createConflictNotice,
+  createConflicts,
+  createdProductId,
+  duplicateBarcodeText,
+  duplicateCodeText,
+  duplicateMarks,
+  emptyAddSkuForm,
+  emptySkuFields,
+  endedUnknown,
+  fetchProduct,
+  formFromProduct,
+  initialNewProduct,
+  listingSkuMissing,
+  mergeProductAfterReread,
+  needsNameCheck,
+  newProductErrors,
+  newProductForm,
+  newProductReducer,
+  patchProduct,
+  postProduct,
+  postProductSku,
+  postProductStatus,
+  productListingsNotice,
+  productPageReducer,
+  productRereadAfter,
+  readProduct,
+  renameBlocked,
+  shownRowErrors,
   checkBarcode,
   checkName,
   checkPrice,
@@ -67,6 +107,10 @@ import {
   wasText,
   justChangedText,
   type ListResult,
+  type NewProductForm,
+  type NewSkuRow,
+  type Product,
+  type ProductPageState,
   type Sku,
   type SkuForm,
   type SkuPageState,
@@ -411,7 +455,10 @@ describe("列表的状态与文字", () => {
   it("SKU 启用而商品停用另写；没有 SKU 的几句", () => {
     expect(listStatusText(sku({ product_status: "inactive" }))).toEqual({ zh: "启用，商品已停用", en: "Active, product inactive" });
     expect(listStatusText(sku({ status: "inactive", product_status: "inactive" })).zh).toBe("停用");
-    expect(emptyListText("all").zh).toBe("目录里还没有 SKU");
+    expect(emptyListText("all")).toEqual({
+      zh: "目录里还没有 SKU：先导入目录，或新建商品",
+      en: "The catalog has no SKUs yet. Import a catalog or create a product.",
+    });
     expect(emptyListText("inactive").en).toBe("No inactive SKUs");
   });
 });
@@ -613,5 +660,488 @@ describe("SKU_HAS_ACTIVE_LISTINGS", () => {
     expect(outcome).toMatchObject({ kind: "rejected", rejection: { title: { zh: "没有停用：还挂着 3 个平台商品" } } });
     expect(rereadAfter(business("SKU_HAS_ACTIVE_LISTINGS"), "status")).toBeNull();
     expect(statusOutcome(SUCCESS, "reactivate")).toEqual({ kind: "done", action: "reactivate", replayed: false });
+  });
+});
+
+// ===================== 商品（CORE-TASK-173） =====================
+
+const PRODUCT_ID = "prd_01JFA0V3C8N2R6T9W4Y7B1D5KM";
+const OTHER_SKU_ID = "sku_01JFA0V3D2P5S8V1X4Z7C0E3GP";
+
+function rawProduct(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    product_id: PRODUCT_ID,
+    name: "Demo T-shirt",
+    status: "active",
+    version: 2,
+    created_at: "2026-12-20T03:32:05.000000Z",
+    updated_at: "2026-12-26T02:05:27.000000Z",
+    skus: [rawSku({ product_id: PRODUCT_ID })],
+    ...overrides,
+  };
+}
+
+function product(overrides: Record<string, unknown> = {}): Product {
+  const parsed = readProduct(rawProduct(overrides));
+  if (parsed === null) throw new Error("没解析出来");
+  return parsed;
+}
+
+function row(key: number, fields: Partial<NewSkuRow> = {}): NewSkuRow {
+  return { key, ...emptySkuFields(), ...fields };
+}
+
+function newForm(skus: NewSkuRow[], extra: Partial<NewProductForm> = {}): NewProductForm {
+  return { ...newProductForm(), name: "Demo bucket hat", skus, nextKey: skus.length + 1, ...extra };
+}
+
+const UNKNOWN: Answer = { kind: "unknown", status: null, reason: "network", requestId: null };
+
+describe("readProduct 与站内路径", () => {
+  it("解析商品与它的 SKU；任一 SKU 形状不对为 null", () => {
+    const parsed = product();
+    expect(parsed).toMatchObject({ productId: PRODUCT_ID, name: "Demo T-shirt", status: "active", version: 2 });
+    expect(parsed.skus.map((item) => item.skuCode)).toEqual(["DEMO-TEE-BLK-M"]);
+    expect(readProduct(rawProduct({ skus: [rawSku(), { sku_id: "x" }] }))).toBeNull();
+    expect(readProduct(rawProduct({ skus: null }))).toBeNull();
+    expect(readProduct(rawProduct({ version: "2" }))).toBeNull();
+  });
+
+  it("商品页的路径", () => {
+    expect(catalogProductHref(PRODUCT_ID)).toBe(`/admin/catalog/products/${PRODUCT_ID}`);
+    expect(catalogProductHref("a/b")).toBe("/admin/catalog/products/a%2Fb");
+  });
+
+  it("读商品：404 是不存在，形状不对算读失败", async () => {
+    const calls: Call[] = [];
+    const missing = { status: 404, body: { error: { code: "PRODUCT_NOT_FOUND", message: "x", retryable: false } } };
+    const fetch = fakeFetch([ok(rawProduct()), missing, ok({ product_id: PRODUCT_ID })], calls);
+    expect(await fetchProduct(PRODUCT_ID, { fetch })).toMatchObject({ kind: "ok", product: { productId: PRODUCT_ID } });
+    expect(await fetchProduct(PRODUCT_ID, { fetch })).toEqual({ kind: "notFound" });
+    const bad = await fetchProduct(PRODUCT_ID, { fetch });
+    expect(bad).toMatchObject({ kind: "failed", text: { zh: "服务暂时不可用，没有读到这个商品" } });
+    expect(calls[0]?.url).toBe(`${PRODUCTS_PATH}/${PRODUCT_ID}`);
+  });
+});
+
+describe("新建商品的正文", () => {
+  it("空的条码、参考价与原因不带；各字段去首尾空白", () => {
+    const form = newForm(
+      [
+        row(1, { skuCode: " DEMO-HAT-RED ", name: "Demo bucket hat, red", barcode: "9550000000079", amount: "35" }),
+        row(2, { skuCode: "DEMO-HAT-BLU", name: "Demo bucket hat, blue", barcode: "  ", amount: "" }),
+      ],
+      { name: " Demo bucket hat ", reason: "   " },
+    );
+    expect(buildCreateBody(form)).toEqual({
+      kind: "ready",
+      body: {
+        name: "Demo bucket hat",
+        skus: [
+          {
+            sku_code: "DEMO-HAT-RED",
+            name: "Demo bucket hat, red",
+            barcode: "9550000000079",
+            reference_price: { amount_minor: 3500, currency: "MYR" },
+          },
+          { sku_code: "DEMO-HAT-BLU", name: "Demo bucket hat, blue" },
+        ],
+      },
+    });
+  });
+
+  it("原因填了才带", () => {
+    const form = newForm([row(1, { skuCode: "DEMO-HAT-RED", name: "Red" })], { reason: " 新款 " });
+    expect(buildCreateBody(form)).toEqual({
+      kind: "ready",
+      body: { name: "Demo bucket hat", skus: [{ sku_code: "DEMO-HAT-RED", name: "Red" }], reason: "新款" },
+    });
+  });
+
+  it("格式不对不提交，错误按 SKU 写在字段下", () => {
+    const result = buildCreateBody(newForm([row(1, { skuCode: "帽子", name: "", amount: "1.234" })], { name: "" }));
+    if (result.kind !== "invalid") throw new Error("应当不合格");
+    expect(result.errors.name).toEqual(NAME_REQUIRED);
+    expect(result.errors.skus[0]?.skuCode).toEqual(CODE_FORMAT);
+    expect(result.errors.skus[0]?.name).toEqual(NAME_REQUIRED);
+    expect(result.errors.skus[0]?.amount).toEqual(tooManyDecimalsText(2));
+  });
+
+  it("一到一百个 SKU：只剩一个时不能移除，满一百不能再加", () => {
+    let state = initialNewProduct();
+    expect(state.form.skus).toHaveLength(1);
+    expect(canRemoveSku(state.form)).toBe(false);
+    expect(newProductReducer(state, { type: "removeSku", index: 0 })).toBe(state);
+    for (let i = 1; i < MAX_SKUS; i += 1) state = newProductReducer(state, { type: "addSku" });
+    expect(state.form.skus).toHaveLength(MAX_SKUS);
+    expect(canAddSku(state.form)).toBe(false);
+    expect(newProductReducer(state, { type: "addSku" })).toBe(state);
+    expect(new Set(state.form.skus.map((item) => item.key)).size).toBe(MAX_SKUS);
+    const removed = newProductReducer(state, { type: "removeSku", index: 3 });
+    expect(removed.form.skus).toHaveLength(MAX_SKUS - 1);
+    expect(removed.form.skus.map((item) => item.key)).not.toContain(4);
+  });
+});
+
+describe("表单里编码与条码互相重复", () => {
+  it("按 ASCII 不分大小写，标在后一个上；空条码不算重复", () => {
+    const rows = [
+      row(1, { skuCode: "DEMO-HAT", name: "a", barcode: "ABC1" }),
+      row(2, { skuCode: " demo-hat ", name: "b", barcode: "" }),
+      row(3, { skuCode: "DEMO-CAP", name: "c", barcode: "abc1" }),
+      row(4, { skuCode: "DEMO-X", name: "d", barcode: "  " }),
+    ];
+    expect(duplicateMarks(rows)).toEqual([{}, { skuCode: duplicateCodeText(1) }, { barcode: duplicateBarcodeText(1) }, {}]);
+    const errors = newProductErrors(newForm(rows));
+    expect(errors.skus[0]).toEqual(shownRowErrors(null, {}));
+    expect(errors.skus[1]?.skuCode).toEqual(duplicateCodeText(1));
+    expect(errors.skus[2]?.barcode?.en).toBe(
+      "SKU 1 already has this barcode (upper and lower case count as the same). Enter a different one.",
+    );
+    expect(buildCreateBody(newForm(rows)).kind).toBe("invalid");
+  });
+
+  it("三个一样的都标在后面，写和第一个重复；格式不对的只报格式", () => {
+    const same = [row(1, { skuCode: "A" }), row(2, { skuCode: "a" }), row(3, { skuCode: "A" })];
+    expect(duplicateMarks(same).map((marks) => marks.skuCode)).toEqual([undefined, duplicateCodeText(1), duplicateCodeText(1)]);
+    const bad = [row(1, { skuCode: "帽子" }), row(2, { skuCode: "帽子" })];
+    expect(duplicateMarks(bad)).toEqual([{}, {}]);
+    expect(newProductErrors(newForm(bad)).skus[1]?.skuCode).toEqual(CODE_FORMAT);
+  });
+});
+
+describe("新建时与现有目录冲突（409）", () => {
+  const conflicts = [
+    { index: 0, field: "barcode", value: "9550000000017", code: "BARCODE_TAKEN" },
+    { index: 1, field: "sku_code", value: "DEMO-TEE-BLK-M", code: "SKU_CODE_TAKEN" },
+    { index: 1, field: "barcode", value: "9550000000024", code: "BARCODE_TAKEN" },
+  ];
+
+  it("按 index 与 field 标到对应的 SKU，几处一次全标", () => {
+    const result = createConflicts(apiError("SKU_CODE_TAKEN", { conflicts }), 2);
+    expect(result?.count).toBe(3);
+    expect(result?.marks[0]?.barcode?.zh).toBe("这个条码已被别的 SKU 使用，请换一个");
+    expect(result?.marks[0]?.skuCode).toBeUndefined();
+    expect(Object.keys(result?.marks[1] ?? {}).sort()).toEqual(["barcode", "skuCode"]);
+    expect(createConflicts(apiError("VERSION_CONFLICT"), 2)).toBeNull();
+  });
+
+  it("越界、不带 index 的不标；冲突提示写几处、写一个都没有建", () => {
+    const odd = [
+      { index: 5, field: "sku_code", code: "SKU_CODE_TAKEN" },
+      { field: "barcode", code: "BARCODE_TAKEN" },
+      { index: 0, field: "sku_code", code: "SKU_CODE_RETIRED" },
+    ];
+    const result = createConflicts(apiError("SKU_CODE_TAKEN", { conflicts: odd }), 1);
+    expect(result?.count).toBe(1);
+    expect(result?.marks[0]?.skuCode?.zh).toContain("以前用过");
+    expect(createConflictNotice(2).title).toEqual({
+      zh: "没有新建：有 2 处和现有的 SKU 冲突",
+      en: "Not created: 2 fields clash with existing SKUs",
+    });
+    expect(createConflictNotice(1).title.en).toBe("Not created: 1 field clashes with an existing SKU");
+    expect(createConflictNotice(2).detail.zh).toBe("改好标出的几处再提交。商品和 SKU 一个都没有建。");
+  });
+
+  it("改了哪个字段清哪个；加或移除 SKU 之后旧的标记全部清掉", () => {
+    let state = newProductReducer(initialNewProduct(), { type: "addSku" });
+    state = newProductReducer(state, { type: "answer", answer: business("SKU_CODE_TAKEN", { conflicts }) });
+    expect(state.outcome).toEqual({ kind: "conflict", count: 3 });
+    expect(shownRowErrors(null, state.taken[1] ?? {}).skuCode?.en).toBe("Another SKU uses this code. Enter a different one.");
+    const [first, second] = state.form.skus;
+    if (first === undefined || second === undefined) throw new Error("少了 SKU");
+    state = newProductReducer(state, { type: "edit", form: { ...state.form, skus: [first, { ...second, skuCode: "DEMO-NEW" }] } });
+    expect(Object.keys(state.taken[1] ?? {})).toEqual(["barcode"]);
+    expect(Object.keys(state.taken[0] ?? {})).toEqual(["barcode"]);
+    expect(state.outcome.kind).toBe("conflict");
+    expect(newProductReducer(state, { type: "addSku" })).toMatchObject({ taken: [], outcome: { kind: "none" } });
+    expect(newProductReducer(state, { type: "removeSku", index: 0 })).toMatchObject({ taken: [], outcome: { kind: "none" } });
+  });
+
+  it("格式错误优先于占用标记；占用码没带 details 时按顶层码写一句", () => {
+    const format = { skuCode: CODE_FORMAT, name: null, barcode: null, currency: null, amount: null };
+    expect(shownRowErrors(format, { skuCode: BARCODE_FORMAT, barcode: BARCODE_FORMAT })).toMatchObject({
+      skuCode: CODE_FORMAT,
+      barcode: BARCODE_FORMAT,
+    });
+    const state = newProductReducer(initialNewProduct(), { type: "answer", answer: business("BARCODE_TAKEN") });
+    expect(state.outcome).toMatchObject({ kind: "rejected", rejection: { detail: { zh: "改好标出的几处再提交。商品和 SKU 一个都没有建。" } } });
+  });
+
+  it("成功读出新商品的 ID；读不出时写已新建", () => {
+    expect(createdProductId({ ...SUCCESS, data: rawProduct() })).toBe(PRODUCT_ID);
+    expect(createdProductId({ ...SUCCESS, data: {} })).toBeNull();
+    expect(newProductReducer(initialNewProduct(), { type: "answer", answer: SUCCESS }).outcome).toEqual({
+      kind: "createdUnread",
+      requestId: "req_ok",
+    });
+    expect(newProductReducer(initialNewProduct(), { type: "answer", answer: { ...SUCCESS, data: rawProduct() } }).outcome).toEqual({
+      kind: "none",
+    });
+  });
+});
+
+describe("商品的请求", () => {
+  it("新建与加 SKU 是带正文的 POST，改名称是 PATCH，停用与重新启用是没有正文的 POST", async () => {
+    const calls: Call[] = [];
+    const fetch = fakeFetch([ok(rawProduct()), ok(rawSku()), ok(rawProduct()), ok(rawProduct()), ok(rawProduct())], calls);
+    await postProduct({ name: "P", skus: [{ sku_code: "A", name: "a" }] }, "adm:K1", { fetch });
+    await postProductSku(PRODUCT_ID, { sku_code: "B", name: "b" }, "adm:K2", { fetch });
+    await patchProduct(PRODUCT_ID, { expected_version: 2, name: "Q" }, "adm:K3", { fetch });
+    await postProductStatus(PRODUCT_ID, "deactivate", "adm:K4", { fetch });
+    await postProductStatus(PRODUCT_ID, "reactivate", "adm:K5", { fetch });
+    expect(calls.map((call) => [call.url, call.init?.method])).toEqual([
+      [PRODUCTS_PATH, "POST"],
+      [`${PRODUCTS_PATH}/${PRODUCT_ID}/skus`, "POST"],
+      [`${PRODUCTS_PATH}/${PRODUCT_ID}`, "PATCH"],
+      [`${PRODUCTS_PATH}/${PRODUCT_ID}/deactivate`, "POST"],
+      [`${PRODUCTS_PATH}/${PRODUCT_ID}/reactivate`, "POST"],
+    ]);
+    expect(calls[0]?.init?.body).toBe(JSON.stringify({ name: "P", skus: [{ sku_code: "A", name: "a" }] }));
+    expect(calls[2]?.init?.body).toBe(JSON.stringify({ expected_version: 2, name: "Q" }));
+    expect(calls[3]?.init?.body).toBeUndefined();
+    expect(calls[4]?.init?.body).toBeUndefined();
+    expect((calls[1]?.init?.headers as Record<string, string>)["Idempotency-Key"]).toBe("adm:K2");
+  });
+});
+
+describe("加一个 SKU 的正文", () => {
+  const base: SkuForm = { ...emptyAddSkuForm(), skuCode: " DEMO-TEE-BLK-XL ", name: "Demo T-shirt, black, XL" };
+
+  it("空的条码、参考价与原因不带；币种预填 MYR", () => {
+    expect(emptyAddSkuForm().currency).toBe("MYR");
+    expect(buildAddSkuBody(base)).toEqual({
+      kind: "ready",
+      body: { sku_code: "DEMO-TEE-BLK-XL", name: "Demo T-shirt, black, XL" },
+    });
+    expect(buildAddSkuBody({ ...base, barcode: "955", amount: "39.9", reason: " 新尺码 " })).toEqual({
+      kind: "ready",
+      body: {
+        sku_code: "DEMO-TEE-BLK-XL",
+        name: "Demo T-shirt, black, XL",
+        barcode: "955",
+        reference_price: { amount_minor: 3990, currency: "MYR" },
+        reason: "新尺码",
+      },
+    });
+  });
+
+  it("格式不对不提交", () => {
+    expect(buildAddSkuBody({ ...base, skuCode: "" })).toMatchObject({ kind: "invalid", errors: { skuCode: CODE_REQUIRED } });
+    expect(buildAddSkuBody({ ...base, reason: "a\nb" })).toMatchObject({ kind: "invalid", errors: { reason: REASON_CONTROL } });
+  });
+});
+
+describe("改商品名称的正文", () => {
+  const current = product();
+
+  it("带 expected_version 与改了的名称；原因填了才带", () => {
+    expect(buildRenameBody(current, { name: " Demo tee ", reason: "" })).toEqual({
+      kind: "ready",
+      body: { expected_version: 2, name: "Demo tee" },
+    });
+    expect(buildRenameBody(current, { name: "Demo tee", reason: " 统一叫法 " })).toEqual({
+      kind: "ready",
+      body: { expected_version: 2, name: "Demo tee", reason: "统一叫法" },
+    });
+  });
+
+  it("没改时不提交（首尾空白不算改，不看原因）；只改大小写算改", () => {
+    expect(buildRenameBody(current, formFromProduct(current))).toEqual({ kind: "noChange" });
+    expect(buildRenameBody(current, { name: " Demo T-shirt ", reason: "x" })).toEqual({ kind: "noChange" });
+    expect(buildRenameBody(current, { name: "demo t-shirt", reason: "" })).toMatchObject({ body: { name: "demo t-shirt" } });
+  });
+
+  it("格式不对不提交", () => {
+    expect(buildRenameBody(current, { name: "", reason: "" })).toMatchObject({ kind: "invalid", errors: { name: NAME_REQUIRED } });
+    expect(buildRenameBody(current, { name: "x", reason: "a\u0000" })).toMatchObject({
+      kind: "invalid",
+      errors: { reason: REASON_CONTROL },
+    });
+  });
+});
+
+function loadedProduct(current: Product = product()): ProductPageState {
+  return productPageReducer(INITIAL_PRODUCT_PAGE, { type: "arrived", seq: 1, result: { kind: "ok", product: current } });
+}
+
+describe("productPageReducer", () => {
+  const before = product();
+
+  it("改名称遇 VERSION_CONFLICT：与 SKU 页同一套并排，标题写别人刚改过这个商品", () => {
+    let state = productPageReducer(loadedProduct(before), { type: "edit", form: { name: "Demo tee", reason: "改名" } });
+    state = productPageReducer(state, { type: "editAnswer", answer: business("VERSION_CONFLICT", { current_version: 3 }) });
+    expect(productRereadAfter(business("VERSION_CONFLICT"), "edit", before)).toBe("conflict");
+    state = productPageReducer(state, { type: "read", seq: 2, purpose: "conflict" });
+    expect(renameBlocked(state)).toBe(true);
+    const after = product({ name: "Demo T-shirt 2", version: 3 });
+    state = productPageReducer(state, { type: "arrived", seq: 2, result: { kind: "ok", product: after } });
+    expect(renameBlocked(state)).toBe(false);
+    expect(needsNameCheck(state)).toBe(true);
+    expect(state.form).toEqual({ name: "Demo tee", reason: "改名" });
+    expect(state.marks.name).toEqual(justChangedText({ zh: "Demo T-shirt 2", en: "Demo T-shirt 2" }));
+    expect(rereadNotice("conflict", { kind: "ready" }, PRODUCT_CONFLICT_TITLE).title).toEqual({
+      zh: "别人刚改过这个商品",
+      en: "Someone else just changed this product",
+    });
+    if (state.product === null || state.form === null) throw new Error("没读到");
+    expect(buildRenameBody(state.product, state.form)).toMatchObject({ body: { expected_version: 3, name: "Demo tee" } });
+  });
+
+  it("没动过的名称换成新的，旁边写原来是什么", () => {
+    const after = product({ name: "Demo tee", version: 3 });
+    const merged = mergeProductAfterReread(before, after, formFromProduct(before));
+    expect(merged.form.name).toBe("Demo tee");
+    expect(merged.marks.name).toEqual(wasText({ zh: "Demo T-shirt", en: "Demo T-shirt" }));
+    expect(mergeProductAfterReread(before, product({ version: 3 }), formFromProduct(before)).marks).toEqual({});
+  });
+
+  it("停用之后重读：没保存的名称与原因留着，版本换成新的", () => {
+    let state = productPageReducer(loadedProduct(before), { type: "edit", form: { name: "New name", reason: "改名" } });
+    state = productPageReducer(state, { type: "statusAnswer", answer: SUCCESS, action: "deactivate" });
+    expect(productRereadAfter(SUCCESS, "status", before)).toBe("status");
+    state = productPageReducer(state, { type: "read", seq: 2, purpose: "status" });
+    expect(renameBlocked(state)).toBe(true);
+    const deactivated = product({ status: "inactive", version: 3 });
+    state = productPageReducer(state, { type: "arrived", seq: 2, result: { kind: "ok", product: deactivated } });
+    expect(state.form).toEqual({ name: "New name", reason: "改名" });
+    expect(state.marks).toEqual({});
+    expect(state.statusOutcome).toEqual({ kind: "done", action: "deactivate", replayed: false });
+    if (state.product === null || state.form === null) throw new Error("没读到");
+    expect(buildRenameBody(state.product, state.form)).toEqual({
+      kind: "ready",
+      body: { expected_version: 3, name: "New name", reason: "改名" },
+    });
+  });
+
+  it("重新启用与加 SKU 之后的重读同样留着没保存的名称；改名称成功后换成读到的", () => {
+    let state = productPageReducer(loadedProduct(product({ status: "inactive" })), {
+      type: "edit",
+      form: { name: "Draft", reason: "" },
+    });
+    state = productPageReducer(state, { type: "read", seq: 2, purpose: "status" });
+    state = productPageReducer(state, { type: "arrived", seq: 2, result: { kind: "ok", product: product({ version: 3 }) } });
+    expect(state.form?.name).toBe("Draft");
+    state = productPageReducer(state, { type: "read", seq: 3, purpose: "added" });
+    state = productPageReducer(state, { type: "arrived", seq: 3, result: { kind: "ok", product: product({ version: 3 }) } });
+    expect(state.form?.name).toBe("Draft");
+    state = productPageReducer(state, { type: "editAnswer", answer: SUCCESS });
+    expect(productRereadAfter(SUCCESS, "edit", null)).toBe("saved");
+    state = productPageReducer(state, { type: "read", seq: 4, purpose: "saved" });
+    state = productPageReducer(state, { type: "arrived", seq: 4, result: { kind: "ok", product: product({ name: "Draft", version: 4 }) } });
+    expect(state.form).toEqual({ name: "Draft", reason: "" });
+    expect(state.edit).toEqual({ kind: "saved", replayed: false });
+  });
+
+  it("没有改动的提示改了内容就消失；迟到的读丢掉", () => {
+    let state = productPageReducer(loadedProduct(before), { type: "noChange" });
+    expect(state.edit.kind).toBe("noChange");
+    state = productPageReducer(state, { type: "edit", form: { name: "x", reason: "" } });
+    expect(state.edit.kind).toBe("none");
+    state = productPageReducer(state, { type: "read", seq: 3, purpose: "reload" });
+    expect(productPageReducer(state, { type: "arrived", seq: 2, result: { kind: "notFound" } })).toBe(state);
+  });
+
+  it("改名称被拒为不存在时写这个商品不存在", () => {
+    const state = productPageReducer(loadedProduct(before), {
+      type: "editAnswer",
+      answer: business("PRODUCT_NOT_FOUND", null, 404),
+    });
+    expect(state.edit).toMatchObject({ kind: "rejected", rejection: { title: PRODUCT_NOT_FOUND } });
+  });
+});
+
+describe("商品页加一个 SKU", () => {
+  const filled: SkuForm = { ...emptyAddSkuForm(), skuCode: "DEMO-TEE-BLK-XL", name: "XL", barcode: "955" };
+
+  it("冲突不带 index，直接按 field 标；改了那个字段就清掉", () => {
+    let state = productPageReducer(loadedProduct(), { type: "openAdd" });
+    state = productPageReducer(state, { type: "addEdit", form: filled });
+    const conflicts = [
+      { field: "sku_code", value: "DEMO-TEE-BLK-XL", code: "SKU_CODE_RETIRED" },
+      { field: "barcode", value: "955", code: "BARCODE_TAKEN" },
+    ];
+    const answer = business("SKU_CODE_RETIRED", { conflicts });
+    state = productPageReducer(state, { type: "addAnswer", answer });
+    expect(addOutcome(answer)).toEqual({ kind: "none" });
+    expect(state.adding).toBe(true);
+    expect(state.addTaken.skuCode?.zh).toBe("这个编码别的 SKU 以前用过，不能再用，请换一个");
+    expect(state.addTaken.barcode?.zh).toBe("这个条码已被别的 SKU 使用，请换一个");
+    state = productPageReducer(state, { type: "addEdit", form: { ...state.addForm, barcode: "956" } });
+    expect(Object.keys(state.addTaken)).toEqual(["skuCode"]);
+  });
+
+  it("加上了：收起、表单清空、要重读", () => {
+    let state = productPageReducer(loadedProduct(), { type: "openAdd" });
+    state = productPageReducer(state, { type: "addEdit", form: filled });
+    state = productPageReducer(state, { type: "addAnswer", answer: SUCCESS });
+    expect(state.adding).toBe(false);
+    expect(state.addForm).toEqual(emptyAddSkuForm());
+    expect(state.addOutcome).toEqual({ kind: "added", replayed: false });
+    expect(productRereadAfter(SUCCESS, "add", null)).toBe("added");
+  });
+
+  it("结果未知：自动重读一次 SKU 列表，读失败写明不是最新的；表单内容不动", () => {
+    expect(endedUnknown(UNKNOWN)).toBe(true);
+    expect(endedUnknown(business("SKU_CODE_TAKEN"))).toBe(false);
+    let state = productPageReducer(loadedProduct(), { type: "openAdd" });
+    state = productPageReducer(state, { type: "addEdit", form: filled });
+    state = productPageReducer(state, { type: "addAnswer", answer: UNKNOWN });
+    state = productPageReducer(state, { type: "read", seq: 2, purpose: "checkAdd" });
+    expect(state.listCheck).toEqual({ kind: "reading" });
+    const failure = { kind: "failed", text: { zh: "x", en: "x" }, requestId: "req_2" } as const;
+    const failedState = productPageReducer(state, { type: "arrived", seq: 2, result: failure });
+    expect(failedState.listCheck).toEqual({ kind: "stale", failure });
+    expect(failedState.status.kind).toBe("ok");
+    expect(failedState.addForm).toEqual(filled);
+    expect(failedState.adding).toBe(true);
+    const fresh = product({ skus: [rawSku(), rawSku({ sku_id: OTHER_SKU_ID, sku_code: "DEMO-TEE-BLK-XL" })] });
+    const freshState = productPageReducer(state, { type: "arrived", seq: 2, result: { kind: "ok", product: fresh } });
+    expect(freshState.listCheck).toEqual({ kind: "fresh" });
+    expect(freshState.product?.skus).toHaveLength(2);
+    expect(freshState.addForm).toEqual(filled);
+  });
+});
+
+describe("停用商品被拒：某个 SKU 还挂着平台商品", () => {
+  const current = product();
+
+  it("写出是哪个 SKU 的编码与还挂着几个", () => {
+    const error = apiError("SKU_HAS_ACTIVE_LISTINGS", { sku_id: SKU_ID, listing_ids: ["lst_1", "lst_2"] });
+    expect(productListingsNotice(error, current.skus)).toEqual({
+      title: {
+        zh: "没有停用：DEMO-TEE-BLK-M 还挂着 2 个平台商品",
+        en: "Not deactivated: DEMO-TEE-BLK-M still has 2 platform listings",
+      },
+      detail: {
+        zh: "平台还在卖它。先解除，再停用商品。",
+        en: "The platforms are still selling it. Unlink them, then deactivate the product.",
+      },
+    });
+    const one = apiError("SKU_HAS_ACTIVE_LISTINGS", { sku_id: SKU_ID, listing_ids: ["lst_1"] });
+    expect(productListingsNotice(one, current.skus).title.en).toBe("Not deactivated: DEMO-TEE-BLK-M still has 1 platform listing");
+    expect(listingSkuMissing(error, current)).toBe(false);
+    expect(productRereadAfter(business("SKU_HAS_ACTIVE_LISTINGS", error.details), "status", current)).toBeNull();
+  });
+
+  it("找不到编码时重读一次，仍没有就显示 ID", () => {
+    const error = apiError("SKU_HAS_ACTIVE_LISTINGS", { sku_id: OTHER_SKU_ID, listing_ids: ["lst_1", "lst_2", "lst_3"] });
+    expect(listingSkuMissing(error, current)).toBe(true);
+    expect(productRereadAfter(business("SKU_HAS_ACTIVE_LISTINGS", error.details), "status", current)).toBe("listings");
+    expect(productListingsNotice(error, current.skus).title.zh).toBe(`没有停用：${OTHER_SKU_ID} 还挂着 3 个平台商品`);
+    const reread = product({ skus: [rawSku(), rawSku({ sku_id: OTHER_SKU_ID, sku_code: "DEMO-TEE-WHT-M" })] });
+    expect(productListingsNotice(error, reread.skus).title.zh).toBe("没有停用：DEMO-TEE-WHT-M 还挂着 3 个平台商品");
+  });
+
+  it("结果留着原始错误，按当时读到的 SKU 找编码；没带 sku_id 时退回只写个数", () => {
+    let state = productPageReducer(loadedProduct(current), { type: "statusSent" });
+    const answer = business("SKU_HAS_ACTIVE_LISTINGS", { sku_id: SKU_ID, listing_ids: ["a"] });
+    state = productPageReducer(state, { type: "statusAnswer", answer, action: "deactivate" });
+    expect(state.statusOutcome).toMatchObject({ kind: "listings", requestId: "req_1" });
+    const bare = apiError("SKU_HAS_ACTIVE_LISTINGS", { listing_ids: ["a", "b"] });
+    expect(productListingsNotice(bare, current.skus).title.zh).toBe("没有停用：还挂着 2 个平台商品");
+    expect(productListingsNotice(apiError("SKU_HAS_ACTIVE_LISTINGS", { sku_id: SKU_ID }), current.skus).title.en).toBe(
+      "Not deactivated: DEMO-TEE-BLK-M still has platform listings",
+    );
   });
 });

@@ -1543,6 +1543,141 @@ a:focus-visible {
   font-size: 14px;
 }
 
+/* --- 新建商品与商品页（外观照 docs/design/admin-catalog/ 的 ProductNew、ProductNewPhone、Product、ProductPhone、
+   CatalogStates 的最后一块、EditStates 里商品页的几块与加一个 SKU） --- */
+
+/* 表单下面说明条码、参考价与编码归属的那句。 */
+.catalog-hint {
+  margin: 0;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+/* 提交与取消并排。 */
+.catalog-actions-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* 列表手机卡片里的“看商品”。 */
+.catalog-card-link {
+  margin: 6px 0 -8px;
+}
+
+.catalog-text-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: -8px 0;
+  color: #0843cc;
+  font-weight: 600;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.catalog-text-link:hover {
+  color: #0a1433;
+}
+
+/* 新建商品里的每个 SKU 一框：标题与“移除”一行，四个字段一行。 */
+.new-sku {
+  min-width: 0;
+  margin: 0;
+  padding: 14px 16px 16px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+}
+
+.new-sku-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 32px;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.sku-fields-wide {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.5fr) minmax(0, 1fr) 176px;
+  gap: 12px;
+}
+
+/* 文字样子的按钮（移除）。 */
+.btn-link {
+  min-height: 38px;
+  margin: -6px 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #0843cc;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.btn-link:hover {
+  color: #0a1433;
+}
+
+.btn-link:disabled {
+  color: #4c5672;
+  cursor: not-allowed;
+}
+
+.new-sku-add {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+/* 商品页：它的 SKU。桌面是表格，手机换成一条一条。 */
+.product-sku-items {
+  display: none;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.product-sku-items > li {
+  padding: 6px 0 12px;
+  border-top: 1px solid #d9deea;
+  font-size: 14px;
+}
+
+.product-sku-extra {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  color: #4c5672;
+}
+
+/* 加一个 SKU：在列表下面展开。 */
+.product-add {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #d9deea;
+}
+
+.product-add h3 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.3;
+}
+
+.product-rename {
+  max-width: 560px;
+}
+
 /* 手机（视觉稿宽 390）：按钮与输入框加高、字号 16，免得点不准与 iOS 放大。 */
 @media (max-width: 640px) {
   .btn {
@@ -1910,5 +2045,38 @@ a:focus-visible {
   .catalog-actions .btn {
     align-items: stretch;
     width: 100%;
+  }
+
+  /* 新建商品与商品页：字段一列，按钮占满一行、上下排；它的 SKU 排成一条一条，不左右滑。 */
+  .catalog-actions-row {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .sku-fields-wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .new-sku-add,
+  .new-sku-add .btn {
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .btn-link {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .product-sku-table {
+    display: none;
+  }
+
+  .product-sku-items {
+    display: flex;
+  }
+
+  .product-rename {
+    max-width: none;
   }
 }

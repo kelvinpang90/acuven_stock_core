@@ -3,7 +3,8 @@
 // 改 SKU 的表单与停用各有自己的提交键，一个在路上或结果未知时另一个不能点。VERSION_CONFLICT 与停用、重新启用之后的重读
 // 保留改过的字段、标出变了的；SKU_MERGED 之后按已合并的显示。正文、并排、占用标记与提示都在 api/catalog.ts 的纯函数里，
 // 这里只接线。外观照 docs/design/admin-catalog/ 的 Sku、SkuPhone、EditStates（SKU 页的几块）；样式在 styles.css。
-// “看所属商品”链接由 CORE-TASK-173 加，还挂着平台商品时到平台商品页的链接由 CORE-TASK-137 接上。
+// 标题旁与所属商品已停用的提示里有“看所属商品”（CORE-TASK-173）；还挂着平台商品时到平台商品页的链接由 CORE-TASK-137 接上。
+// `deliver` 与 `navigateOnPlainClick` 商品页与新建商品也用。
 
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 
@@ -15,6 +16,7 @@ import {
   buildClearBarcodeBody,
   buildUpdateBody,
   catalogHref,
+  catalogProductHref,
   catalogSkuHref,
   fetchSku,
   formErrors,
@@ -62,6 +64,7 @@ export const SKU_PAGE_TITLE: Text = { zh: "SKU", en: "SKU" };
 
 const BACK: Text = { zh: "返回商品与 SKU", en: "Back to products and SKUs" };
 const STOCK_LINK: Text = { zh: "看库存与配额", en: "View stock and quota" };
+const PRODUCT_LINK: Text = { zh: "看所属商品", en: "View product" };
 const LOADING: Text = { zh: "正在读取…", en: "Loading…" };
 const RETRY: Text = { zh: "重试", en: "Retry" };
 const NOT_FOUND: Text = { zh: "这个 SKU 不存在", en: "This SKU does not exist" };
@@ -120,7 +123,7 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-function navigateOnPlainClick(href: string, onNavigate: (to: string) => void) {
+export function navigateOnPlainClick(href: string, onNavigate: (to: string) => void) {
   return (event: MouseEvent<HTMLAnchorElement>) => {
     if (!isPlainClick(event)) return;
     event.preventDefault();
@@ -129,7 +132,7 @@ function navigateOnPlainClick(href: string, onNavigate: (to: string) => void) {
 }
 
 /** 发出一次提交（或同键重发），处理到得出这次的结果为止；别的标签页换了账号时为 null（页面已重载）。 */
-async function deliver(
+export async function deliver(
   from: SubmissionState,
   setSubmission: (state: SubmissionState) => void,
   call: (key: string) => Promise<Answer>,
@@ -396,13 +399,21 @@ export function SkuPage({ skuId, onNavigate }: SkuPageProps) {
   const statusText = STATUS_TEXT[action];
   const statusOutcome = state.statusOutcome;
   const stockHref = stockSkuHref(sku.skuId);
+  const productHref = catalogProductHref(sku.productId);
 
   return (
     <>
       {back}
       {productInactive(sku) && (
-        // 到所属商品页的链接由 CORE-TASK-173 接上。
-        <Notice kind="info" title={t(PRODUCT_INACTIVE_NOTICE.title)} detail={t(PRODUCT_INACTIVE_NOTICE.detail)} />
+        <div className="notice notice-info" role="status">
+          <div className="notice-body">
+            <div className="notice-title">{t(PRODUCT_INACTIVE_NOTICE.title)}</div>
+            <div>{t(PRODUCT_INACTIVE_NOTICE.detail)}</div>
+          </div>
+          <a className="banner-link" href={productHref} onClick={navigateOnPlainClick(productHref, onNavigate)}>
+            {t(PRODUCT_LINK)}
+          </a>
+        </div>
       )}
       {mergedId !== null && (
         <div className="notice notice-info" role="status">
@@ -428,6 +439,9 @@ export function SkuPage({ skuId, onNavigate }: SkuPageProps) {
           <span className="sku-status">{t(skuStatusText(sku.status))}</span>
         </div>
         <div className="catalog-links">
+          <a href={productHref} onClick={navigateOnPlainClick(productHref, onNavigate)}>
+            {t(PRODUCT_LINK)}
+          </a>
           <a href={stockHref} onClick={navigateOnPlainClick(stockHref, onNavigate)}>
             {t(STOCK_LINK)}
           </a>
