@@ -1,15 +1,17 @@
 // 商品与 SKU（docs/ADMIN_FRONTEND.md 第 2.2、4.6、4.7、5.1 节；契约 §2.6）：上面按完整的 SKU 编码或条码查找，查到就打开那个 SKU；
 // 下面列出全部 SKU，可按状态筛（放在查询串里）、可翻页。查找的内容只放内存，不进查询串。检查、解析与迟到的回答
 // 都在 api/catalog.ts 的纯函数里，这里只接线。桌面是表格，手机是每个 SKU 一张卡片，由 styles.css 的媒体查询切换。
-// 外观照 docs/design/admin-catalog/ 的 Catalog、CatalogPhone、CatalogStates；样式在 styles.css。
-// “新建商品”按钮与“看商品”一栏由 CORE-TASK-173 加，还没有 SKU 时的“去目录导入”由 CORE-TASK-136 接。
+// 外观照 docs/design/admin-catalog/ 的 Catalog、CatalogPhone、CatalogStates、ProductNew、ProductNewPhone；样式在 styles.css。
+// 点“新建商品”在列表上方展开 ProductNewForm，同时收起查找一栏与这个按钮，取消再收起表单；新建结果未知时查找一栏重新显示
+// （在表单上方），好先按编码查一下。每行有“看商品”。还没有 SKU 时的“去目录导入”由 CORE-TASK-136 接。
 
-import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import {
   INITIAL_LIST,
   NOT_SET,
   catalogHref,
+  catalogProductHref,
   catalogSkuHref,
   emptyListText,
   fetchSkuPage,
@@ -27,13 +29,17 @@ import {
   type Sku,
   type StatusFilter,
 } from "../../api/catalog";
-import { isPlainClick } from "../../api/stock";
 import { Notice, requestIdText } from "../../components/display";
 import { Pager } from "../../components/table";
 import { useLang, type Text } from "../../lib/lang";
 import { currentAfter, goNext, goPrev, type Pager as PagerState } from "../../lib/paging";
+import { ProductNewForm } from "./ProductNewForm";
+import { navigateOnPlainClick } from "./SkuPage";
 
 export const CATALOG_TITLE: Text = { zh: "商品与 SKU", en: "Products and SKUs" };
+const NEW_PRODUCT: Text = { zh: "新建商品", en: "New product" };
+const PRODUCT: Text = { zh: "商品", en: "Product" };
+const VIEW_PRODUCT: Text = { zh: "看商品", en: "View product" };
 
 const FIND_LABEL: Text = { zh: "查一个 SKU", en: "Find a SKU" };
 const SEARCH_BY: Text = { zh: "按什么查", en: "Search by" };
@@ -86,19 +92,22 @@ interface NavigateProps {
   readonly onNavigate: (to: string) => void;
 }
 
-function navigateOnPlainClick(href: string, onNavigate: (to: string) => void) {
-  return (event: MouseEvent<HTMLAnchorElement>) => {
-    if (!isPlainClick(event)) return;
-    event.preventDefault();
-    onNavigate(href);
-  };
-}
-
 function SkuLink({ sku, className, onNavigate }: NavigateProps & { readonly sku: Sku; readonly className: string }) {
   const href = catalogSkuHref(sku.skuId);
   return (
     <a className={className} href={href} onClick={navigateOnPlainClick(href, onNavigate)}>
       {sku.skuCode}
+    </a>
+  );
+}
+
+/** 到所属商品的页（CORE-TASK-173）。 */
+function ProductLink({ sku, className, onNavigate }: NavigateProps & { readonly sku: Sku; readonly className: string }) {
+  const { t } = useLang();
+  const href = catalogProductHref(sku.productId);
+  return (
+    <a className={className} href={href} onClick={navigateOnPlainClick(href, onNavigate)}>
+      {t(VIEW_PRODUCT)}
     </a>
   );
 }
@@ -223,6 +232,7 @@ function SkuTable({ items, onNavigate }: NavigateProps & { readonly items: reado
               {t(PRICE)}
             </th>
             <th scope="col">{t(STATUS)}</th>
+            <th scope="col">{t(PRODUCT)}</th>
           </tr>
         </thead>
         {items.length > 0 && (
@@ -240,6 +250,9 @@ function SkuTable({ items, onNavigate }: NavigateProps & { readonly items: reado
                   <OrNotSet value={referenceText(sku)} />
                 </td>
                 <td>{t(listStatusText(sku))}</td>
+                <td>
+                  <ProductLink sku={sku} className="catalog-code" onNavigate={onNavigate} />
+                </td>
               </tr>
             ))}
           </tbody>
@@ -263,6 +276,9 @@ function SkuCards({ items, onNavigate }: NavigateProps & { readonly items: reado
           <span>{sku.name}</span>
           <span className="catalog-muted">{t(labelled(BARCODE, barcodeText(sku) ?? NOT_SET))}</span>
           <span className="catalog-muted">{t(labelled(PRICE, referenceText(sku) ?? NOT_SET))}</span>
+          <div className="catalog-card-link">
+            <ProductLink sku={sku} className="catalog-text-link" onNavigate={onNavigate} />
+          </div>
         </li>
       ))}
     </ul>
@@ -342,12 +358,33 @@ export function CatalogSearchPage({ search, onNavigate }: CatalogSearchPageProps
   const { t } = useLang();
   const statusId = useId();
   const filter = readStatusFilter(search);
+  // 新建商品的表单展开着；结果未知时把查找一栏重新显示出来。
+  const [creating, setCreating] = useState(false);
+  const [lookupNeeded, setLookupNeeded] = useState(false);
+
+  function closeForm() {
+    setCreating(false);
+    setLookupNeeded(false);
+  }
+
   return (
     <>
       <div className="page-head">
         <h1 className="page-title">{t(CATALOG_TITLE)}</h1>
+        {!creating && (
+          <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+            {t(NEW_PRODUCT)}
+          </button>
+        )}
       </div>
-      <SkuSearch onNavigate={onNavigate} />
+      {(!creating || lookupNeeded) && <SkuSearch onNavigate={onNavigate} />}
+      {creating && (
+        <ProductNewForm
+          onCancel={closeForm}
+          onCreated={(productId) => onNavigate(catalogProductHref(productId))}
+          onLookupNeeded={setLookupNeeded}
+        />
+      )}
       <div className="catalog-list-head">
         <h2>{t(ALL_SKUS)}</h2>
         <div className="catalog-status">

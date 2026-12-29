@@ -1,5 +1,6 @@
 // 商品与 SKU（docs/ADMIN_FRONTEND.md 第 2.2 节“商品与 SKU”一行，第 4、5 节；契约 §2.6 目录命令、§8.6 第 2 条不做 SKU 合并）：
-// 按编码或条码查找与 SKU 列表（CORE-TASK-156 的 GET skus 两种模式），单个 SKU 的读取、修改、停用与重新启用
+// 按编码或条码查找与 SKU 列表（CORE-TASK-156 的 GET skus 两种模式），单个 SKU 的读取、修改、停用与重新启用；
+// 新建商品（一次带 1 到 100 个 SKU）、读一个商品、加一个 SKU、改商品名称、停用与重新启用商品（CORE-TASK-173）
 // （CORE-TASK-101 沿用 /v1 的路径，前缀 /api/v1/admin）。字段的格式检查、参考价的换算、正文、冲突重读后的并排、
 // 占用码的字段标记与页面状态都是导出的纯函数（catalog.test.ts），页面只接线。
 
@@ -13,6 +14,7 @@ import { SERVICE_UNAVAILABLE, currentSession, requestRelogin, sessionRejection, 
 import { notLoadedText, skuNotLoadedText, skuStatusText, type ReadFailure } from "./stock";
 
 export const SKUS_PATH = "/api/v1/admin/skus";
+export const PRODUCTS_PATH = "/api/v1/admin/products";
 
 // 取值以 app/domain/catalog.py 为准。
 const ACTIVE = "active";
@@ -26,6 +28,15 @@ export const DEFAULT_CURRENCY = "MYR";
 
 export function skuPath(skuId: string): string {
   return `${SKUS_PATH}/${encodeURIComponent(skuId)}`;
+}
+
+export function productPath(productId: string): string {
+  return `${PRODUCTS_PATH}/${encodeURIComponent(productId)}`;
+}
+
+/** 加一个 SKU（契约 §2.6 第 3 条）。 */
+export function productSkusPath(productId: string): string {
+  return `${productPath(productId)}/skus`;
 }
 
 // --- 站内路径 ---
@@ -45,6 +56,10 @@ export function catalogHref(filter: StatusFilter = "all"): string {
 
 export function catalogSkuHref(skuId: string): string {
   return pathFor("catalogSku", { sku_id: skuId });
+}
+
+export function catalogProductHref(productId: string): string {
+  return pathFor("catalogProduct", { product_id: productId });
 }
 
 /** 库存与配额页（CORE-TASK-172）。 */
@@ -133,6 +148,37 @@ export function isActive(sku: Sku): boolean {
 
 export function productInactive(sku: Sku): boolean {
   return sku.productStatus === INACTIVE;
+}
+
+/** 商品的表示（契约 §2.6 第 7 条）：`skus` 按 `sku_id` 升序。 */
+export interface Product {
+  readonly productId: string;
+  readonly name: string;
+  readonly status: string;
+  readonly version: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly skus: readonly Sku[];
+}
+
+/** 一个商品的表示；形状不对（含其中任一 SKU）为 null。 */
+export function readProduct(value: unknown): Product | null {
+  if (!isRecord(value)) return null;
+  const { product_id, name, status, version, created_at, updated_at, skus: rawSkus } = value;
+  if (!isText(product_id) || !isText(name) || !isText(status)) return null;
+  if (typeof version !== "number" || !Number.isInteger(version)) return null;
+  if (!isText(created_at) || !isText(updated_at) || !Array.isArray(rawSkus)) return null;
+  const skus: Sku[] = [];
+  for (const raw of rawSkus) {
+    const sku = readSku(raw);
+    if (sku === null) return null;
+    skus.push(sku);
+  }
+  return { productId: product_id, name, status, version, createdAt: created_at, updatedAt: updated_at, skus };
+}
+
+export function isProductActive(product: Product): boolean {
+  return product.status === ACTIVE;
 }
 
 // --- 读失败 ---
@@ -442,7 +488,11 @@ export function listStatusText(sku: Sku): Text {
 export function emptyListText(filter: StatusFilter): Text {
   switch (filter) {
     case "all":
-      return { zh: "目录里还没有 SKU", en: "The catalog has no SKUs yet." };
+      // “去目录导入”的链接由 CORE-TASK-136 接上；新建商品用页面上方的按钮。
+      return {
+        zh: "目录里还没有 SKU：先导入目录，或新建商品",
+        en: "The catalog has no SKUs yet. Import a catalog or create a product.",
+      };
     case "active":
       return { zh: "没有启用的 SKU", en: "No active SKUs" };
     case "inactive":
@@ -644,30 +694,60 @@ function takeField(form: SkuForm, fresh: SkuForm, key: FieldKey): SkuForm {
   }
 }
 
+/** 一组字段怎么读、怎么比、怎么换：SKU 的四个字段与商品的名称（CORE-TASK-173）共用下面同一套并排。 */
+interface FieldSet<O, F, K extends string> {
+  readonly keys: readonly K[];
+  /** 读到的对象里的值。 */
+  readonly stored: (object: O, key: K) => FieldValue;
+  /** 表单里填的值（去首尾空白后）；不合格式为 undefined（算改过）。 */
+  readonly filled: (form: F, key: K) => FieldValue | undefined;
+  /** 把 `fresh` 里这个字段换进 `form`。 */
+  readonly take: (form: F, fresh: F, key: K) => F;
+  /** 读到的对象换成表单。 */
+  readonly fresh: (object: O) => F;
+}
+
 /**
  * VERSION_CONFLICT 与停用、重新启用之后的重读共用：管理员改过的字段（与 `before` 不同，含填得不合格式的）与原因保留，
  * 旁边写刚被改成什么；没动过的换成 `after` 的内容，旁边写原来是什么。之后拼正文用 `after`，
  * 所以填的正好等于新内容的字段不再提交，`expected_version` 也是新的。
  */
-export function mergeAfterReread(before: Sku, after: Sku, form: SkuForm): { form: SkuForm; marks: FieldMarks } {
-  const fresh = formFromSku(after);
-  const marks: FieldMarks = {};
+function mergeFields<O, F, K extends string>(
+  set: FieldSet<O, F, K>,
+  before: O,
+  after: O,
+  form: F,
+): { form: F; marks: Partial<Record<K, Text>> } {
+  const fresh = set.fresh(after);
+  const marks: Partial<Record<K, Text>> = {};
   let next = form;
-  for (const key of FIELD_KEYS) {
-    const old = skuValue(before, key);
-    const now = skuValue(after, key);
+  for (const key of set.keys) {
+    const old = set.stored(before, key);
+    const now = set.stored(after, key);
     const changed = !sameValue(old, now);
-    if (!sameValue(formValue(form, key), old)) {
+    if (!sameValue(set.filled(form, key), old)) {
       if (changed) marks[key] = justChangedText(valueText(now));
     } else {
-      next = takeField(next, fresh, key);
+      next = set.take(next, fresh, key);
       if (changed) marks[key] = wasText(valueText(old));
     }
   }
   return { form: next, marks };
 }
 
-export function hasMarks(marks: FieldMarks): boolean {
+const SKU_FIELDS: FieldSet<Sku, SkuForm, FieldKey> = {
+  keys: FIELD_KEYS,
+  stored: skuValue,
+  filled: formValue,
+  take: takeField,
+  fresh: formFromSku,
+};
+
+export function mergeAfterReread(before: Sku, after: Sku, form: SkuForm): { form: SkuForm; marks: FieldMarks } {
+  return mergeFields(SKU_FIELDS, before, after, form);
+}
+
+export function hasMarks(marks: Partial<Record<string, Text>>): boolean {
   return Object.keys(marks).length > 0;
 }
 
@@ -716,8 +796,10 @@ export function takenMarks(error: ApiError): TakenMarks | null {
   return marks;
 }
 
+type TakenValues = Pick<SkuForm, "skuCode" | "barcode">;
+
 /** 改了哪个字段，那个字段的占用标记就清掉。 */
-export function clearTaken(marks: TakenMarks, before: SkuForm, after: SkuForm): TakenMarks {
+export function clearTaken<T extends TakenValues>(marks: TakenMarks, before: T, after: T): TakenMarks {
   const next: TakenMarks = { ...marks };
   if (before.skuCode !== after.skuCode) delete next.skuCode;
   if (before.barcode !== after.barcode) delete next.barcode;
@@ -784,6 +866,14 @@ export function resendsSentBody(state: SubmissionState): boolean {
   return state.keySent && (state.phase === "notApplied" || state.phase === "session" || state.phase === "unknown");
 }
 
+/**
+ * 一次提交处理完（不再等着重发）得到的最后一个回答：结果未知，或 REQUEST_IN_PROGRESS 重发次数用完，
+ * 提交键就停在结果未知（lib/submission.ts）。
+ */
+export function endedUnknown(answer: Answer): boolean {
+  return answer.kind === "unknown" || answer.kind === "inProgress";
+}
+
 // --- 一次提交的结果 ---
 
 export type RereadStage =
@@ -813,12 +903,16 @@ export type StatusOutcome =
 
 const NONE = { kind: "none" } as const;
 const SKU_NOT_FOUND: Text = { zh: "这个 SKU 不存在", en: "This SKU does not exist" };
+export const PRODUCT_NOT_FOUND: Text = { zh: "这个商品不存在", en: "This product does not exist" };
 
 function rejectionOf(answer: Answer): Rejection | null {
   switch (answer.kind) {
     case "business": {
       const { error } = answer;
       if (error.code === "SKU_NOT_FOUND") return { title: SKU_NOT_FOUND, detail: null, requestId: answer.requestId };
+      if (error.code === "PRODUCT_NOT_FOUND") {
+        return { title: PRODUCT_NOT_FOUND, detail: null, requestId: answer.requestId };
+      }
       const detail = error.code === "INVALID_REQUEST" ? rawDetail(error) : null;
       return { title: errorText(error.code), detail, requestId: answer.requestId };
     }
@@ -897,9 +991,16 @@ export interface RereadNotice {
   readonly retry: boolean;
 }
 
-/** 重读时表单上方的提示；标题由页面自己写，不用 errorText 里讲配额的那句。 */
-export function rereadNotice(reason: "conflict" | "merged", stage: RereadStage): RereadNotice {
-  const title = reason === "conflict" ? CONFLICT_TITLE : MERGED_TITLE;
+/**
+ * 重读时表单上方的提示；标题由页面自己写，不用 errorText 里讲配额的那句。商品页的版本冲突给
+ * `PRODUCT_CONFLICT_TITLE`。
+ */
+export function rereadNotice(
+  reason: "conflict" | "merged",
+  stage: RereadStage,
+  conflictTitle: Text = CONFLICT_TITLE,
+): RereadNotice {
+  const title = reason === "conflict" ? conflictTitle : MERGED_TITLE;
   switch (stage.kind) {
     case "rereading":
       return { kind: "warning", title, detail: REREADING, requestId: null, retry: false };
@@ -1060,4 +1161,796 @@ export const PRODUCT_INACTIVE_NOTICE: { readonly title: Text; readonly detail: T
 export function mergedIntoText(target: Sku | null, targetId: string): Text {
   const shown = target?.skuCode ?? targetId;
   return { zh: `这个 SKU 已合并到 ${shown}`, en: `This SKU was merged into ${shown}` };
+}
+
+// ===================== 商品（CORE-TASK-173） =====================
+
+// --- 读一个商品 ---
+
+export function productNotLoadedText(base: Text): Text {
+  const en = base.en.replace(/[.。]+$/, "");
+  return { zh: `${base.zh}，没有读到这个商品`, en: `${en}. This product was not loaded.` };
+}
+
+export type ProductResult =
+  | { readonly kind: "ok"; readonly product: Product }
+  | { readonly kind: "notFound" }
+  | ReadFailure;
+
+export async function fetchProduct(productId: string, options: CallOptions = {}): Promise<ProductResult> {
+  const answer = await request(productPath(productId), options);
+  if (answer.kind === "business" && answer.status === 404) return { kind: "notFound" };
+  if (answer.kind !== "success") return failed(answer, productNotLoadedText);
+  const product = readProduct(answer.data);
+  return product === null ? failed(answer, productNotLoadedText) : { kind: "ok", product };
+}
+
+// --- 新建商品与加一个 SKU 的正文（契约 §2.6 第 2、3 条） ---
+
+/** 新建商品或加一个 SKU 时，一个 SKU 填的字段（参考价分币种与金额两格）。 */
+export type SkuFieldsForm = Pick<SkuForm, "skuCode" | "name" | "barcode" | "currency" | "amount">;
+
+/** 一个 SKU 那几格下面的错误。 */
+export type SkuRowErrors = Omit<FieldErrors, "reason">;
+
+export interface SkuCreateBody {
+  readonly sku_code: string;
+  readonly name: string;
+  readonly barcode?: string;
+  readonly reference_price?: { readonly amount_minor: number; readonly currency: string };
+}
+
+/** `POST /api/v1/admin/products` 的正文。 */
+export interface ProductCreateBody {
+  readonly name: string;
+  readonly skus: readonly SkuCreateBody[];
+  readonly reason?: string;
+}
+
+/** `POST /api/v1/admin/products/{product_id}/skus` 的正文：一个 SKU，另可带原因。 */
+export interface AddSkuBody extends SkuCreateBody {
+  readonly reason?: string;
+}
+
+export function emptySkuFields(): SkuFieldsForm {
+  return { skuCode: "", name: "", barcode: "", currency: DEFAULT_CURRENCY, amount: "" };
+}
+
+function rowErrors(row: SkuFieldsForm): SkuRowErrors {
+  const errors = formErrors({ ...row, reason: "" });
+  return {
+    skuCode: errors.skuCode,
+    name: errors.name,
+    barcode: errors.barcode,
+    currency: errors.currency,
+    amount: errors.amount,
+  };
+}
+
+function rowHasErrors(errors: SkuRowErrors): boolean {
+  return Object.values(errors).some((error) => error !== null);
+}
+
+/** 检查过格式的一个 SKU：空的条码与参考价不带。 */
+function skuCreateBody(row: SkuFieldsForm): SkuCreateBody {
+  const barcode = checkBarcode(row.barcode);
+  const price = checkPrice(row.currency, row.amount);
+  return {
+    sku_code: row.skuCode.trim(),
+    name: row.name.trim(),
+    ...(barcode.ok && barcode.value !== null ? { barcode: barcode.value } : {}),
+    ...(price.ok && price.value !== null
+      ? { reference_price: { amount_minor: price.value.amountMinor, currency: price.value.currency } }
+      : {}),
+  };
+}
+
+/** 编码与条码的重复按 ASCII 不分大小写（契约 §2.6 第 1 条）：只把 A–Z 换成小写。 */
+function asciiLower(text: string): string {
+  return text.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+}
+
+export function duplicateCodeText(first: number): Text {
+  return {
+    zh: `和 SKU ${String(first)} 的编码重复（不分大小写），请换一个`,
+    en: `SKU ${String(first)} already has this code (upper and lower case count as the same). Enter a different one.`,
+  };
+}
+
+export function duplicateBarcodeText(first: number): Text {
+  return {
+    zh: `和 SKU ${String(first)} 的条码重复（不分大小写），请换一个`,
+    en: `SKU ${String(first)} already has this barcode (upper and lower case count as the same). Enter a different one.`,
+  };
+}
+
+/**
+ * 表单里编码互相重复、非空条码互相重复：标在后一个上，写和第几个重复（从 1 数）。格式不对的不比，
+ * 空条码不算重复。下标同 `rows`。
+ */
+export function duplicateMarks(rows: readonly SkuFieldsForm[]): TakenMarks[] {
+  const codes = new Map<string, number>();
+  const barcodes = new Map<string, number>();
+  return rows.map((row, i) => {
+    const marks: TakenMarks = {};
+    const code = checkSkuCode(row.skuCode);
+    if (code.ok) {
+      const key = asciiLower(code.value);
+      const first = codes.get(key);
+      if (first === undefined) codes.set(key, i);
+      else marks.skuCode = duplicateCodeText(first + 1);
+    }
+    const barcode = checkBarcode(row.barcode);
+    if (barcode.ok && barcode.value !== null) {
+      const key = asciiLower(barcode.value);
+      const first = barcodes.get(key);
+      if (first === undefined) barcodes.set(key, i);
+      else marks.barcode = duplicateBarcodeText(first + 1);
+    }
+    return marks;
+  });
+}
+
+/** 一次最多 100 个 SKU（契约 §2.6 第 2 条）。 */
+export const MAX_SKUS = 100;
+
+export interface NewSkuRow extends SkuFieldsForm {
+  /** 只给 React 当 key：移除中间一个时别的行不串。 */
+  readonly key: number;
+}
+
+/** 新建商品的表单：商品名称、1 到 100 个 SKU、原因。 */
+export interface NewProductForm {
+  readonly name: string;
+  readonly skus: readonly NewSkuRow[];
+  readonly reason: string;
+  /** 下一个加的 SKU 用的 key。 */
+  readonly nextKey: number;
+}
+
+export function newProductForm(): NewProductForm {
+  return { name: "", skus: [{ key: 1, ...emptySkuFields() }], reason: "", nextKey: 2 };
+}
+
+export function canAddSku(form: NewProductForm): boolean {
+  return form.skus.length < MAX_SKUS;
+}
+
+/** 只剩一个时不能移除。 */
+export function canRemoveSku(form: NewProductForm): boolean {
+  return form.skus.length > 1;
+}
+
+export interface NewProductErrors {
+  readonly name: Text | null;
+  /** 每个 SKU 一份，下标同表单；重复的编码与条码也写在这里。 */
+  readonly skus: readonly SkuRowErrors[];
+  readonly reason: Text | null;
+}
+
+export function newProductErrors(form: NewProductForm): NewProductErrors {
+  const duplicates = duplicateMarks(form.skus);
+  return {
+    name: errorOf(checkName(form.name)),
+    skus: form.skus.map((row, i) => {
+      const errors = rowErrors(row);
+      const duplicate = duplicates[i] ?? {};
+      return {
+        ...errors,
+        skuCode: errors.skuCode ?? duplicate.skuCode ?? null,
+        barcode: errors.barcode ?? duplicate.barcode ?? null,
+      };
+    }),
+    reason: errorOf(checkReason(form.reason)),
+  };
+}
+
+export type CreateBodyResult =
+  | { readonly kind: "invalid"; readonly errors: NewProductErrors }
+  | { readonly kind: "ready"; readonly body: ProductCreateBody };
+
+/** 拼新建商品的正文：格式与表单里的重复都查过才拼；空的条码、参考价与原因不带。 */
+export function buildCreateBody(form: NewProductForm): CreateBodyResult {
+  const errors = newProductErrors(form);
+  const reason = checkReason(form.reason);
+  const count = form.skus.length;
+  if (errors.name !== null || !reason.ok || errors.skus.some(rowHasErrors) || count < 1 || count > MAX_SKUS) {
+    return { kind: "invalid", errors };
+  }
+  return {
+    kind: "ready",
+    body: {
+      name: form.name.trim(),
+      skus: form.skus.map((row) => skuCreateBody(row)),
+      ...(reason.value === null ? {} : { reason: reason.value }),
+    },
+  };
+}
+
+/** 加一个 SKU 的表单：四个字段与原因；币种预填 MYR。 */
+export function emptyAddSkuForm(): SkuForm {
+  return { ...emptySkuFields(), reason: "" };
+}
+
+export type AddSkuBodyResult =
+  | { readonly kind: "invalid"; readonly errors: FieldErrors }
+  | { readonly kind: "ready"; readonly body: AddSkuBody };
+
+export function buildAddSkuBody(form: SkuForm): AddSkuBodyResult {
+  const errors = formErrors(form);
+  const reason = checkReason(form.reason);
+  if (hasErrors(errors) || !reason.ok) return { kind: "invalid", errors };
+  return { kind: "ready", body: { ...skuCreateBody(form), ...(reason.value === null ? {} : { reason: reason.value }) } };
+}
+
+/** 字段下面显示的错误：点过提交而格式不对的优先，其次是 409 的占用标记。 */
+export function shownRowErrors(format: SkuRowErrors | null, taken: TakenMarks): SkuRowErrors {
+  return {
+    skuCode: format?.skuCode ?? taken.skuCode ?? null,
+    name: format?.name ?? null,
+    barcode: format?.barcode ?? taken.barcode ?? null,
+    currency: format?.currency ?? null,
+    amount: format?.amount ?? null,
+  };
+}
+
+// --- 新建时与现有目录冲突（`details.conflicts` 每项带 `index`） ---
+
+export interface CreateConflicts {
+  /** 每个 SKU 一份，下标同表单。 */
+  readonly marks: readonly TakenMarks[];
+  /** 标上了几处。 */
+  readonly count: number;
+}
+
+/** 三个占用码按 `index` 与 `field` 标到对应的 SKU，全部一次标出；别的码为 null。 */
+export function createConflicts(error: ApiError, rows: number): CreateConflicts | null {
+  if (!Object.hasOwn(TAKEN_TEXT, error.code)) return null;
+  const marks: TakenMarks[] = Array.from({ length: rows }, () => ({}));
+  let count = 0;
+  const conflicts: unknown = isRecord(error.details) ? error.details.conflicts : null;
+  if (Array.isArray(conflicts)) {
+    for (const item of conflicts) {
+      if (!isRecord(item)) continue;
+      const index = item.index;
+      const field = takenField(item.field);
+      const code = typeof item.code === "string" ? item.code : error.code;
+      const text = Object.hasOwn(TAKEN_TEXT, code) ? TAKEN_TEXT[code] : undefined;
+      if (typeof index !== "number" || !Number.isInteger(index) || field === null || text === undefined) continue;
+      const mark = marks[index];
+      if (mark === undefined) continue;
+      if (mark[field] === undefined) count += 1;
+      mark[field] = text;
+    }
+  }
+  return { marks, count };
+}
+
+const NOT_CREATED_DETAIL: Text = {
+  zh: "改好标出的几处再提交。商品和 SKU 一个都没有建。",
+  en: "Fix the marked fields and submit again. No product or SKU was created.",
+};
+
+export function createConflictNotice(count: number): { title: Text; detail: Text } {
+  return {
+    title: {
+      zh: `没有新建：有 ${String(count)} 处和现有的 SKU 冲突`,
+      en:
+        count === 1
+          ? "Not created: 1 field clashes with an existing SKU"
+          : `Not created: ${String(count)} fields clash with existing SKUs`,
+    },
+    detail: NOT_CREATED_DETAIL,
+  };
+}
+
+/** 新建成功的回答里新商品的 ID；读不出为 null。 */
+export function createdProductId(answer: Answer): string | null {
+  if (answer.kind !== "success") return null;
+  const data = answer.data;
+  const id: unknown = isRecord(data) ? data.product_id : null;
+  return isText(id) ? id : null;
+}
+
+export type CreateOutcome =
+  | { readonly kind: "none" }
+  | { readonly kind: "conflict"; readonly count: number }
+  | { readonly kind: "rejected"; readonly rejection: Rejection }
+  /** 已经新建，但回答里读不出商品 ID，打不开它的页。 */
+  | { readonly kind: "createdUnread"; readonly requestId: string | null };
+
+export const CREATED_UNREAD: { readonly title: Text; readonly detail: Text } = {
+  title: { zh: "商品已新建，但没能打开它", en: "The product was created, but it could not be opened" },
+  detail: {
+    zh: "按 SKU 编码查一下就能找到它，不要再建一次。",
+    en: "Look it up by SKU code to find it. Do not create it again.",
+  },
+};
+
+export interface NewProductState {
+  readonly form: NewProductForm;
+  /** 点过提交而格式不对：字段下面写错误，改对就消失。 */
+  readonly showErrors: boolean;
+  /** 409 的占用标记，每个 SKU 一份。 */
+  readonly taken: readonly TakenMarks[];
+  readonly outcome: CreateOutcome;
+}
+
+export function initialNewProduct(): NewProductState {
+  return { form: newProductForm(), showErrors: false, taken: [], outcome: NONE };
+}
+
+export type NewProductAction =
+  | { readonly type: "edit"; readonly form: NewProductForm }
+  | { readonly type: "addSku" }
+  | { readonly type: "removeSku"; readonly index: number }
+  | { readonly type: "invalid" }
+  | { readonly type: "sent" }
+  | { readonly type: "answer"; readonly answer: Answer };
+
+function createOutcome(answer: Answer, conflicts: CreateConflicts | null): CreateOutcome {
+  if (answer.kind === "success") {
+    return createdProductId(answer) === null ? { kind: "createdUnread", requestId: answer.requestId } : NONE;
+  }
+  if (conflicts !== null && conflicts.count > 0) return { kind: "conflict", count: conflicts.count };
+  if (answer.kind === "business" && conflicts !== null) {
+    // 占用码没带能对上的 details：按顶层码写一句。
+    return {
+      kind: "rejected",
+      rejection: { title: errorText(answer.error.code), detail: NOT_CREATED_DETAIL, requestId: answer.requestId },
+    };
+  }
+  const rejection = rejectionOf(answer);
+  return rejection === null ? NONE : { kind: "rejected", rejection };
+}
+
+/** 加或移除了 SKU：旧的占用标记全部清掉，冲突的提示也去掉。 */
+function rowsChanged(state: NewProductState, form: NewProductForm): NewProductState {
+  return { ...state, form, taken: [], outcome: state.outcome.kind === "conflict" ? NONE : state.outcome };
+}
+
+export function newProductReducer(state: NewProductState, action: NewProductAction): NewProductState {
+  switch (action.type) {
+    case "edit": {
+      // 行数不变：改了哪个 SKU 的哪个字段，就清那一处的占用标记。
+      const before = state.form.skus;
+      const after = action.form.skus;
+      const taken = state.taken.map((marks, i) => {
+        const old = before[i];
+        const now = after[i];
+        return old === undefined || now === undefined ? marks : clearTaken(marks, old, now);
+      });
+      return { ...state, form: action.form, taken };
+    }
+    case "addSku": {
+      const form = state.form;
+      if (!canAddSku(form)) return state;
+      const row: NewSkuRow = { key: form.nextKey, ...emptySkuFields() };
+      return rowsChanged(state, { ...form, skus: [...form.skus, row], nextKey: form.nextKey + 1 });
+    }
+    case "removeSku": {
+      const form = state.form;
+      if (!canRemoveSku(form)) return state;
+      return rowsChanged(state, { ...form, skus: form.skus.filter((_, i) => i !== action.index) });
+    }
+    case "invalid":
+      return { ...state, showErrors: true, outcome: NONE };
+    case "sent":
+      return { ...state, showErrors: false, outcome: NONE };
+    case "answer": {
+      const answer = action.answer;
+      const conflicts = answer.kind === "business" ? createConflicts(answer.error, state.form.skus.length) : null;
+      return { ...state, taken: conflicts?.marks ?? state.taken, outcome: createOutcome(answer, conflicts) };
+    }
+  }
+}
+
+// --- 改商品名称（契约 §2.6 第 4 条） ---
+
+export interface NameForm {
+  readonly name: string;
+  readonly reason: string;
+}
+
+export interface NameErrors {
+  readonly name: Text | null;
+  readonly reason: Text | null;
+}
+
+/** `PATCH /api/v1/admin/products/{product_id}` 的正文。 */
+export interface ProductUpdateBody {
+  readonly expected_version: number;
+  readonly name: string;
+  readonly reason?: string;
+}
+
+export type RenameResult =
+  | { readonly kind: "invalid"; readonly errors: NameErrors }
+  /** 名称没改：不发请求，写没有改动。 */
+  | { readonly kind: "noChange" }
+  | { readonly kind: "ready"; readonly body: ProductUpdateBody };
+
+/** 打开或保存成功后：名称填读到的，原因为空。 */
+export function formFromProduct(product: Product): NameForm {
+  return { name: product.name, reason: "" };
+}
+
+export function nameErrors(form: NameForm): NameErrors {
+  return { name: errorOf(checkName(form.name)), reason: errorOf(checkReason(form.reason)) };
+}
+
+/** 与页面上最近一次读到的商品比：名称去首尾空白后原样相同就是没改（只改大小写也算改），不看原因。 */
+export function buildRenameBody(product: Product, form: NameForm): RenameResult {
+  const errors = nameErrors(form);
+  if (errors.name !== null) return { kind: "invalid", errors };
+  const name = form.name.trim();
+  if (name === product.name) return { kind: "noChange" };
+  const reason = checkReason(form.reason);
+  if (!reason.ok) return { kind: "invalid", errors };
+  return {
+    kind: "ready",
+    body: { expected_version: product.version, name, ...(reason.value === null ? {} : { reason: reason.value }) },
+  };
+}
+
+export type NameMarks = Partial<Record<"name", Text>>;
+
+const PRODUCT_FIELDS: FieldSet<Product, NameForm, "name"> = {
+  keys: ["name"],
+  stored: (product) => product.name,
+  filled: (form) => form.name.trim(),
+  take: (form, fresh) => ({ ...form, name: fresh.name }),
+  fresh: formFromProduct,
+};
+
+/** 与 SKU 页同一套并排（`mergeFields`）：没保存的名称与原因留着，之后拼正文用 `after` 的版本。 */
+export function mergeProductAfterReread(
+  before: Product,
+  after: Product,
+  form: NameForm,
+): { form: NameForm; marks: NameMarks } {
+  return mergeFields(PRODUCT_FIELDS, before, after, form);
+}
+
+export const PRODUCT_CONFLICT_TITLE: Text = {
+  zh: "别人刚改过这个商品",
+  en: "Someone else just changed this product",
+};
+
+// --- 商品的写请求 ---
+
+export function productStatusPath(productId: string, action: StatusAction): string {
+  return `${productPath(productId)}/${action}`;
+}
+
+export async function postProduct(
+  body: ProductCreateBody,
+  idempotencyKey: string,
+  options: CallOptions = {},
+): Promise<Answer> {
+  return request(PRODUCTS_PATH, { ...withCsrf(options), body, idempotencyKey });
+}
+
+export async function postProductSku(
+  productId: string,
+  body: AddSkuBody,
+  idempotencyKey: string,
+  options: CallOptions = {},
+): Promise<Answer> {
+  return request(productSkusPath(productId), { ...withCsrf(options), body, idempotencyKey });
+}
+
+export async function patchProduct(
+  productId: string,
+  body: ProductUpdateBody,
+  idempotencyKey: string,
+  options: CallOptions = {},
+): Promise<Answer> {
+  return request(productPath(productId), { ...withCsrf(options), method: "PATCH", body, idempotencyKey });
+}
+
+/** 停用与重新启用商品没有请求体、没有原因。 */
+export async function postProductStatus(
+  productId: string,
+  action: StatusAction,
+  idempotencyKey: string,
+  options: CallOptions = {},
+): Promise<Answer> {
+  return request(productStatusPath(productId, action), { ...withCsrf(options), idempotencyKey });
+}
+
+// --- 停用商品时某个 SKU 还挂着平台商品 ---
+
+/** `details.sku_id`：这个商品的哪个 SKU 还挂着。 */
+export function listingSkuId(error: ApiError): string | null {
+  const id: unknown = isRecord(error.details) ? error.details.sku_id : null;
+  return isText(id) ? id : null;
+}
+
+/** 被拒的那个 SKU 不在页面上读到的这个商品的 SKU 里：要重读一次再找编码。 */
+export function listingSkuMissing(error: ApiError, product: Product | null): boolean {
+  const skuId = listingSkuId(error);
+  return skuId !== null && product !== null && !product.skus.some((sku) => sku.skuId === skuId);
+}
+
+const PRODUCT_LISTINGS_DETAIL: Text = {
+  zh: "平台还在卖它。先解除，再停用商品。",
+  en: "The platforms are still selling it. Unlink them, then deactivate the product.",
+};
+
+/**
+ * 写出是哪个 SKU、还挂着几个平台商品：编码从这个商品的 SKU 里找，找不到写 `sku_id`。
+ * 到平台商品页的链接由 CORE-TASK-137 接上。
+ */
+export function productListingsNotice(error: ApiError, skus: readonly Sku[]): { title: Text; detail: Text } {
+  const skuId = listingSkuId(error);
+  const shown = (skuId === null ? undefined : skus.find((sku) => sku.skuId === skuId)?.skuCode) ?? skuId;
+  const ids: unknown = isRecord(error.details) ? error.details.listing_ids : null;
+  const n = Array.isArray(ids) && ids.length > 0 ? ids.length : null;
+  const detail = PRODUCT_LISTINGS_DETAIL;
+  if (shown === null) return { title: activeListingsNotice(error).title, detail };
+  if (n === null) {
+    return {
+      title: { zh: `没有停用：${shown} 还挂着平台商品`, en: `Not deactivated: ${shown} still has platform listings` },
+      detail,
+    };
+  }
+  return {
+    title: {
+      zh: `没有停用：${shown} 还挂着 ${String(n)} 个平台商品`,
+      en:
+        n === 1
+          ? `Not deactivated: ${shown} still has 1 platform listing`
+          : `Not deactivated: ${shown} still has ${String(n)} platform listings`,
+    },
+    detail,
+  };
+}
+
+// --- 商品页的状态 ---
+
+/**
+ * 读这个商品的缘由：打开；重读（放弃结果未知的改名称或停用之后）；改名称成功后读回；VERSION_CONFLICT；
+ * 停用或重新启用成功后；加了 SKU 之后；停用被拒而找不到那个 SKU 的编码；加 SKU 结果未知、先看 SKU 列表。
+ * 打开与改名称成功换成读到的名称；其余保留没保存的名称与原因、标出变了的。
+ */
+export type ProductReadPurpose = "open" | "reload" | "saved" | "conflict" | "status" | "added" | "listings" | "checkAdd";
+
+export type ProductLoad = { readonly kind: "loading" } | { readonly kind: "ok" } | { readonly kind: "notFound" } | ReadFailure;
+
+export type AddOutcome =
+  | { readonly kind: "none" }
+  | { readonly kind: "added"; readonly replayed: boolean }
+  | { readonly kind: "rejected"; readonly rejection: Rejection };
+
+export type ProductStatusOutcome =
+  | { readonly kind: "none" }
+  | { readonly kind: "done"; readonly action: StatusAction; readonly replayed: boolean }
+  /** SKU_HAS_ACTIVE_LISTINGS：显示时按当时读到的 SKU 找编码（`productListingsNotice`）。 */
+  | { readonly kind: "listings"; readonly error: ApiError; readonly requestId: string | null }
+  | { readonly kind: "rejected"; readonly rejection: Rejection };
+
+/** 加 SKU 结果未知后自动重读一次 SKU 列表；读失败时列表不是最新的。 */
+export type ListCheck =
+  | { readonly kind: "none" }
+  | { readonly kind: "reading" }
+  | { readonly kind: "fresh" }
+  | { readonly kind: "stale"; readonly failure: ReadFailure };
+
+export interface ProductPageState {
+  readonly seq: number;
+  /** 在路上的那次读的缘由；没有在读为 null。 */
+  readonly reading: ProductReadPurpose | null;
+  readonly status: ProductLoad;
+  readonly product: Product | null;
+  /** 改名称。 */
+  readonly form: NameForm | null;
+  readonly marks: NameMarks;
+  readonly showErrors: boolean;
+  readonly edit: EditOutcome;
+  /** 加一个 SKU：在列表下面展开。 */
+  readonly adding: boolean;
+  readonly addForm: SkuForm;
+  readonly addTaken: TakenMarks;
+  readonly addShowErrors: boolean;
+  readonly addOutcome: AddOutcome;
+  readonly listCheck: ListCheck;
+  readonly statusOutcome: ProductStatusOutcome;
+}
+
+export const INITIAL_PRODUCT_PAGE: ProductPageState = {
+  seq: 1,
+  reading: "open",
+  status: { kind: "loading" },
+  product: null,
+  form: null,
+  marks: {},
+  showErrors: false,
+  edit: NONE,
+  adding: false,
+  addForm: emptyAddSkuForm(),
+  addTaken: {},
+  addShowErrors: false,
+  addOutcome: NONE,
+  listCheck: NONE,
+  statusOutcome: NONE,
+};
+
+export type ProductPageAction =
+  | { readonly type: "read"; readonly seq: number; readonly purpose: ProductReadPurpose }
+  | { readonly type: "arrived"; readonly seq: number; readonly result: ProductResult }
+  | { readonly type: "edit"; readonly form: NameForm }
+  | { readonly type: "invalid" }
+  | { readonly type: "noChange" }
+  | { readonly type: "sent" }
+  | { readonly type: "editAnswer"; readonly answer: Answer }
+  | { readonly type: "openAdd" }
+  | { readonly type: "closeAdd" }
+  | { readonly type: "addEdit"; readonly form: SkuForm }
+  | { readonly type: "addInvalid" }
+  | { readonly type: "addSent" }
+  | { readonly type: "addAnswer"; readonly answer: Answer }
+  | { readonly type: "addAbandoned" }
+  | { readonly type: "statusSent" }
+  | { readonly type: "statusAnswer"; readonly answer: Answer; readonly action: StatusAction }
+  | { readonly type: "abandoned" };
+
+export function addOutcome(answer: Answer): AddOutcome {
+  if (answer.kind === "success") return { kind: "added", replayed: answer.replayed };
+  // 占用码只标在字段下（`takenMarks`，加一个 SKU 的冲突不带 index）。
+  if (answer.kind === "business" && takenMarks(answer.error) !== null) return NONE;
+  const rejection = rejectionOf(answer);
+  return rejection === null ? NONE : { kind: "rejected", rejection };
+}
+
+export function productStatusOutcome(answer: Answer, action: StatusAction): ProductStatusOutcome {
+  if (answer.kind === "success") return { kind: "done", action, replayed: answer.replayed };
+  if (answer.kind === "business" && answer.error.code === "SKU_HAS_ACTIVE_LISTINGS") {
+    return { kind: "listings", error: answer.error, requestId: answer.requestId };
+  }
+  const rejection = rejectionOf(answer);
+  return rejection === null ? NONE : { kind: "rejected", rejection };
+}
+
+/** 改名称、加 SKU、停用或重新启用之后要不要重读、为什么。 */
+export function productRereadAfter(
+  answer: Answer,
+  from: "edit" | "add" | "status",
+  product: Product | null,
+): ProductReadPurpose | null {
+  if (answer.kind === "success") {
+    switch (from) {
+      case "edit":
+        return "saved";
+      case "add":
+        return "added";
+      case "status":
+        return "status";
+    }
+  }
+  if (answer.kind !== "business") return null;
+  if (from === "edit" && answer.error.code === "VERSION_CONFLICT") return "conflict";
+  if (from === "status" && answer.error.code === "SKU_HAS_ACTIVE_LISTINGS" && listingSkuMissing(answer.error, product)) {
+    return "listings";
+  }
+  return null;
+}
+
+const PRODUCT_RESETS: readonly ProductReadPurpose[] = ["open", "saved"];
+
+function productArrived(state: ProductPageState, result: ProductResult): ProductPageState {
+  const purpose = state.reading;
+  const base: ProductPageState = { ...state, reading: null };
+  const rereading = state.edit.kind === "reread" && purpose === "conflict" ? state.edit : null;
+  const checking = purpose === "checkAdd";
+  switch (result.kind) {
+    case "ok": {
+      const next = result.product;
+      const edit: EditOutcome = rereading === null ? state.edit : { ...rereading, stage: { kind: "ready" } };
+      const listCheck: ListCheck = checking ? { kind: "fresh" } : state.listCheck;
+      const ok: ProductLoad = { kind: "ok" };
+      if (state.product === null || state.form === null || purpose === null || PRODUCT_RESETS.includes(purpose)) {
+        return { ...base, status: ok, product: next, form: formFromProduct(next), marks: {}, edit, listCheck };
+      }
+      const merged = mergeProductAfterReread(state.product, next, state.form);
+      return { ...base, status: ok, product: next, form: merged.form, marks: merged.marks, edit, listCheck };
+    }
+    case "notFound":
+      return { ...base, status: result };
+    case "failed":
+      // 改名称的重读失败：表单留着，不许提交，给重试。
+      if (rereading !== null && state.product !== null) {
+        return { ...base, edit: { ...rereading, stage: { kind: "failed", failure: result } } };
+      }
+      // 加 SKU 结果未知后的重读失败：页面照旧，写明列表不是最新的。
+      if (checking && state.product !== null) return { ...base, listCheck: { kind: "stale", failure: result } };
+      return { ...base, status: result };
+  }
+}
+
+export function productPageReducer(state: ProductPageState, action: ProductPageAction): ProductPageState {
+  switch (action.type) {
+    case "read": {
+      const edit = state.edit;
+      const again = edit.kind === "reread" && edit.reason === action.purpose ? edit : null;
+      return {
+        ...state,
+        seq: action.seq,
+        reading: action.purpose,
+        edit: again === null ? edit : { ...again, stage: { kind: "rereading" } },
+        listCheck: action.purpose === "checkAdd" ? { kind: "reading" } : state.listCheck,
+      };
+    }
+    case "arrived":
+      return action.seq === state.seq ? productArrived(state, action.result) : state;
+    case "edit":
+      return { ...state, form: action.form, edit: state.edit.kind === "noChange" ? NONE : state.edit };
+    case "invalid":
+      return { ...state, showErrors: true, edit: NONE };
+    case "noChange":
+      return { ...state, showErrors: false, edit: { kind: "noChange" } };
+    case "sent":
+      return { ...state, showErrors: false, edit: NONE, statusOutcome: NONE, addOutcome: NONE };
+    case "editAnswer":
+      return { ...state, edit: editOutcome(action.answer) };
+    case "openAdd":
+      return { ...state, adding: true, addOutcome: NONE };
+    case "closeAdd":
+      return {
+        ...state,
+        adding: false,
+        addForm: emptyAddSkuForm(),
+        addTaken: {},
+        addShowErrors: false,
+        addOutcome: NONE,
+        listCheck: NONE,
+      };
+    case "addEdit":
+      return { ...state, addForm: action.form, addTaken: clearTaken(state.addTaken, state.addForm, action.form) };
+    case "addInvalid":
+      return { ...state, addShowErrors: true, addOutcome: NONE };
+    case "addSent":
+      return {
+        ...state,
+        addShowErrors: false,
+        addOutcome: NONE,
+        listCheck: NONE,
+        statusOutcome: NONE,
+        edit: state.edit.kind === "noChange" ? NONE : state.edit,
+      };
+    case "addAnswer": {
+      const answer = action.answer;
+      const outcome = addOutcome(answer);
+      if (outcome.kind === "added") {
+        // 加上了：收起，表单清空；列表由页面重读。
+        return { ...state, adding: false, addForm: emptyAddSkuForm(), addTaken: {}, addOutcome: outcome };
+      }
+      const taken = answer.kind === "business" ? takenMarks(answer.error) : null;
+      return { ...state, addTaken: taken ?? state.addTaken, addOutcome: outcome };
+    }
+    case "addAbandoned":
+      return { ...state, addOutcome: NONE, listCheck: NONE };
+    case "statusSent":
+      return {
+        ...state,
+        statusOutcome: NONE,
+        addOutcome: NONE,
+        edit: state.edit.kind === "noChange" ? NONE : state.edit,
+      };
+    case "statusAnswer":
+      return { ...state, statusOutcome: productStatusOutcome(action.answer, action.action) };
+    case "abandoned":
+      return { ...state, edit: NONE, statusOutcome: NONE };
+  }
+}
+
+/** 在读这个商品，或改名称的重读还没读到：改名称不许提交。 */
+export function renameBlocked(state: ProductPageState): boolean {
+  if (state.reading !== null) return true;
+  return state.edit.kind === "reread" && state.edit.stage.kind !== "ready";
+}
+
+/** 标出了变了的名称：按钮写“核对过了，保存名称”。 */
+export function needsNameCheck(state: ProductPageState): boolean {
+  return hasMarks(state.marks);
 }
