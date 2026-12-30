@@ -6468,7 +6468,7 @@ tasks:
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.10（Kelvin 2026-12-30 随视觉稿批准） 第 2.2 节 SKU 详情与配额一行，契约 3.2 的人工确认与读回待核对，PLATFORM_CHANNELS 第 4 节、第 5 节与第 6.2 节第 4 条。从 CORE-TASK-147、148 拆出。调 CORE-TASK-154 的 POST channel-allocations/confirm-manual-quota 与 CORE-TASK-152 的 clear-review-hold，读 CORE-TASK-150 在总览 channels 每项加的 last_publish、last_read 与已有的 manual_confirmed_quota、manual_confirmed_at、review_since（都在 /api/v1/admin 下）。
       外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-platforms/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 SkuPlatform、SkuPlatformPhone，OpsStates 里解除待核对、确认已生效、最近写过去的五种结果、还没有写过与已经确认过的几格。
-      一，api/stock.ts 的入口一格加上 last_publish（target_quantity、platform_quantity、result、error_code、published_at）、last_read（platform_quantity、target_quantity、result、read_at）与 manual_confirmed_at，没有记录时为空。
+      一，api/stock.ts 的入口一格加上 last_publish（target_quantity、platform_quantity、result、error_code、published_at）、last_read（platform_quantity、target_quantity、result、read_at）与 manual_confirmed_at，没有记录时为空。last_read 有记录但 platform_quantity 为空的，当作没读到数：写减号，不比、不标。
       二，配额页在改配额与平台商品之间加 pages/stock/SkuPlatformPanel.tsx，每个平台入口一栏。人工模式写配额、上次确认的数与时间，最近读到写人工模式不读；自动模式写配额、最近写过去（目标数、时间、结果）、最近读到（数、时间）。没有写过、没有读过写减号与还没写过、还没读过。是哪种模式只看 GET pools 的 connection_mode，不看授权没有：没授权过的平台就是人工模式，照样显示、照样能确认已生效。connection_mode 为空时写还没有连接、不给按钮。断开之后仍是自动模式的照写最近的数。
       三，result 五种的写法照视觉稿 OpsStates 的表，failed 附 error_code，认不出的照原文。最近读到的数与现在的配额不等时标和配额不一样，用页面上现在的 quota 比，不用 last_read 的 target_quantity。
       四，确认已生效：人工模式且待生效时写先去卖家后台把库存改成多少再在这里确认，数量缺省是现在的配额，0 到配额的整数，超过的在浏览器里标出。没有原因一栏。正文是 channel_id、sku_id、manual_confirmed_quota（整数）。成功写已记下哪个平台、卖家后台是多少，重读。exceeds_quota 写配额刚被改成多少（details.quota）、这次没有记下；not_manual 写这个平台不是人工模式、不用确认；no_allocation 写还没有分过配额；都重读。
