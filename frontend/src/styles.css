@@ -4333,7 +4333,7 @@ a:focus-visible {
   min-width: 0;
 }
 
-/* 发生了什么：每个动作一张可点的卡片；本任务两个，取消、交运与退货验收由 CORE-TASK-179 加。 */
+/* 发生了什么：每个动作一张可点的卡片，五个一行；取消的订单现在与取消多少也用这种卡片（两个一行）。 */
 .register-actions {
   min-width: 0;
   margin: 0;
@@ -4470,15 +4470,84 @@ a:focus-visible {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+/* --- 取消、交运与退货验收（CORE-TASK-179；RegisterForms 里取消两格、交运与退货验收，RegisterStates 的可能重复） --- */
+
+.register-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+/* 单据 ID 与平台上的发生时间并排。 */
+.register-doc-head {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px 20px;
+}
+
+.register-doc-head > .field {
+  min-width: 0;
+}
+
+/* 每行：平台行 ID 加一个或两个件数，等宽。 */
+.register-doc-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px 16px;
+}
+
+.register-doc-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.register-doc-grid > .field {
+  min-width: 0;
+}
+
+/* 平台没有给 ID、已核对不是重复：勾选框与文字一行，点按区域 44px 高。 */
+.register-check-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.register-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin: -8px 0;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.register-check input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #0b57ff;
+}
+
+.register-check-field .field-error {
+  margin-top: 8px;
+}
+
 /* 手机（断点同外壳）：各格上下排、按钮占满一行（RegisterPhone、RegisterReviewPhone）。 */
 @media (max-width: 640px) {
   .register-order,
   .register-line-grid,
-  .register-line-grid-own {
+  .register-line-grid-own,
+  .register-doc-head,
+  .register-doc-grid,
+  .register-doc-grid-3 {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .register-action-grid {
+  .register-action-grid,
+  .register-choice-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 

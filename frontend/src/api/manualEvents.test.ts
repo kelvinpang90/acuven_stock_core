@@ -3,11 +3,34 @@ import { describe, expect, it } from "vitest";
 import type { Answer } from "../lib/request";
 import { open, type IdSource } from "../lib/submission";
 import type { Sku } from "./catalog";
+import type { PoolInfo } from "./stock";
 import type { Listing, PlatformChannel, SkusResult } from "./listings";
 import {
   AUTO_EVENTS_TEXT,
+  CANCELLED_TOTAL_TOO_SMALL,
   CHANNEL_INACTIVE_TEXT,
   EVENTS_PENDING_TEXT,
+  MISMATCH_TEXT,
+  REGISTER_ACTIONS,
+  RETURN_BOTH_ZERO,
+  RETURN_QUANTITY_FORMAT,
+  checkDuplicate,
+  docTotalsText,
+  documentIdRequired,
+  duplicateBlocked,
+  emptyDocLine,
+  emptyDocument,
+  manualChannelIds,
+  noPlatformIdAllowed,
+  possibleDuplicateText,
+  possibleDuplicates,
+  shownDocumentErrors,
+  withCancelStage,
+  withNoPlatformId,
+  type CreatedPayload,
+  type DocLine,
+  type DocumentAction,
+  type DocumentDraft,
   ITEM_ID_REQUIRED,
   LINE_ID_REQUIRED,
   MODEL_ID_REQUIRED,
@@ -190,6 +213,7 @@ describe("草稿", () => {
       orderId: draft.orderId,
       action: "ready_to_ship",
       lines: [{ key: 1, lineId: "", listing: "", itemId: "", modelId: "", quantity: "" }],
+      doc: emptyDocument(),
       platformTime: "",
     });
   });
@@ -244,9 +268,9 @@ describe("正文", () => {
   });
 
   it("自己填 ID：规格为减号原样提交；选的平台商品用它原来的两个 ID", () => {
-    const body = ready(goodDraft());
-    expect("lines" in body.payload && body.payload.lines[1]?.platform_model_id).toBe("-");
-    expect("lines" in body.payload && body.payload.lines[0]?.platform_item_id).toBe("20481516");
+    const payload = ready(goodDraft()).payload as CreatedPayload;
+    expect(payload.lines[1]?.platform_model_id).toBe("-");
+    expect(payload.lines[0]?.platform_item_id).toBe("20481516");
   });
 
   it("没填发生时间就不带 platform_time 键", () => {
@@ -585,5 +609,391 @@ describe("离开前要不要问", () => {
 
   it("人工登记页的地址", () => {
     expect(registerHref()).toBe("/admin/platform-orders/register");
+  });
+});
+
+// ======================================================================================
+// 取消、交运与退货验收（CORE-TASK-179）
+// ======================================================================================
+
+/** SHOPEE 是人工模式，TIKTOK 不是。 */
+const MANUAL: ReadonlySet<string> = new Set([SHOPEE]);
+
+function docDraft(
+  action: DocumentAction,
+  doc: Partial<Omit<DocumentDraft, "lines">>,
+  lines: readonly Partial<Omit<DocLine, "key">>[],
+  channelId = SHOPEE,
+): Draft {
+  const base = withAction({ ...emptyDraft(CHANNELS), channelId, orderId: " 2612300R8K3T " }, action);
+  const docLines = lines.length === 0 ? [emptyDocLine(1)] : lines.map((line, i) => ({ ...emptyDocLine(i + 1), ...line }));
+  return { ...base, doc: { ...emptyDocument(), ...doc, lines: docLines } };
+}
+
+function readyDoc(draft: Draft, manual: ReadonlySet<string> = MANUAL): RegisterBody {
+  const result = prepareDraft(draft, CHANNELS, CHOICES, manual);
+  if (result.kind !== "ready") throw new Error("样例草稿应当能进复核");
+  return result.prepared.body;
+}
+
+const SHIPPED = (): Draft =>
+  docDraft("shipped", { documentId: " PKG-77 " }, [
+    { lineId: " 1 ", quantity: "2" },
+    { lineId: "2", quantity: "1" },
+  ]);
+
+describe("取消、交运与退货验收的正文（照 parse_payload）", () => {
+  it("五个动作照 Register 排；换动作清空单据字段", () => {
+    expect(REGISTER_ACTIONS).toEqual(["created", "ready_to_ship", "cancelled", "shipped", "return_received"]);
+    const changed = withAction(SHIPPED(), "return_received");
+    expect(changed.doc).toEqual(emptyDocument());
+  });
+
+  it("取消整张单：payload 不带 lines，也不带件数与退款 ID", () => {
+    const body = readyDoc(docDraft("cancelled", {}, []));
+    expect(body).toEqual({ channel_id: SHOPEE, platform_order_id: "2612300R8K3T", action: "cancelled", payload: {} });
+    const timed = readyDoc({ ...docDraft("cancelled", {}, []), platformTime: "2026-12-30T08:28" });
+    expect(timed.payload).toEqual({ platform_time: "2026-12-30T00:28:00Z" });
+  });
+
+  it("还没扣库存、只取消几件：每行平台行 ID 与累计已取消，不带 quantity 与退款 ID", () => {
+    const draft = docDraft("cancelled", { cancelScope: "some" }, [
+      { lineId: " 1 ", cancelledTotal: "2" },
+      { lineId: "2", cancelledTotal: "1" },
+    ]);
+    const body = readyDoc(draft);
+    expect(body.payload).toEqual({
+      lines: [
+        { platform_line_id: "1", cancelled_total: 2 },
+        { platform_line_id: "2", cancelled_total: 1 },
+      ],
+    });
+    expect("no_platform_id" in body).toBe(false);
+  });
+
+  it("还没扣库存的只取消几件：累计已取消填 0 在浏览器里挡下（服务端会不声不响地略过）", () => {
+    const draft = docDraft("cancelled", { cancelScope: "some" }, [{ lineId: "1", cancelledTotal: "0" }]);
+    const errors = draftErrors(draft, CHANNELS, CHOICES, MANUAL);
+    expect(errors.document?.lines[0]?.cancelledTotal).toEqual(QUANTITY_FORMAT);
+    expect(prepareDraft(draft, CHANNELS, CHOICES, MANUAL).kind).toBe("invalid");
+  });
+
+  it("已扣库存的取消：退款 ID，每行这次取消与累计已取消（含这次）", () => {
+    const draft = docDraft("cancelled", { cancelStage: "deducted", documentId: " RF20931187 " }, [
+      { lineId: "1", quantity: "1", cancelledTotal: "1" },
+      { lineId: "2", quantity: "1", cancelledTotal: "2" },
+    ]);
+    expect(readyDoc(draft)).toEqual({
+      channel_id: SHOPEE,
+      platform_order_id: "2612300R8K3T",
+      action: "cancelled",
+      payload: {
+        refund_id: "RF20931187",
+        lines: [
+          { platform_line_id: "1", quantity: 1, cancelled_total: 1 },
+          { platform_line_id: "2", quantity: 1, cancelled_total: 2 },
+        ],
+      },
+    });
+  });
+
+  it("交运：包裹 ID，每行这个包裹里的件数", () => {
+    expect(readyDoc(SHIPPED()).payload).toEqual({
+      package_id: "PKG-77",
+      lines: [
+        { platform_line_id: "1", quantity: 2 },
+        { platform_line_id: "2", quantity: 1 },
+      ],
+    });
+  });
+
+  it("退货验收：退货 ID，每行还能卖与不能卖，其中一个可以是 0", () => {
+    const draft = docDraft("return_received", { documentId: "RT55120387" }, [
+      { lineId: "1", sellable: "1", unsellable: "0" },
+      { lineId: "2", sellable: "0", unsellable: "2" },
+    ]);
+    expect(readyDoc(draft).payload).toEqual({
+      return_id: "RT55120387",
+      lines: [
+        { platform_line_id: "1", sellable_quantity: 1, unsellable_quantity: 0 },
+        { platform_line_id: "2", sellable_quantity: 0, unsellable_quantity: 2 },
+      ],
+    });
+  });
+
+  it("复核：单据 ID 或平台没有给 ID 与各行件数，几行共几件", () => {
+    const result = prepareDraft(SHIPPED(), CHANNELS, CHOICES, MANUAL);
+    if (result.kind !== "ready" || result.prepared.doc === null) throw new Error("应当能进复核");
+    expect(result.prepared.doc.documentId).toBe("PKG-77");
+    expect(result.prepared.doc.lines.map((line) => line.quantity)).toEqual([2, 1]);
+    expect(docTotalsText(result.prepared.doc)).toEqual({ zh: "2 行，共 3 件", en: "2 lines, 3 units" });
+    const whole = prepareDraft(docDraft("cancelled", {}, []), CHANNELS, CHOICES, MANUAL);
+    if (whole.kind !== "ready" || whole.prepared.doc === null) throw new Error("应当能进复核");
+    expect(whole.prepared.doc.hasDocumentId).toBe(false);
+    expect(docTotalsText(whole.prepared.doc)).toEqual({ zh: "整张单", en: "Whole order" });
+  });
+
+  it("登记成功的提示：交运写几行共几件，整张单取消写整张单", () => {
+    expect(registeredNotice(readyDoc(SHIPPED()), "applied", null, "committed", false).title).toEqual({
+      zh: "已登记：交运，2 行，共 3 件",
+      en: "Entered: dispatch, 2 lines, 3 units",
+    });
+    expect(registeredNotice(readyDoc(docDraft("cancelled", {}, [])), "applied", null, "cancelled", false).title).toEqual({
+      zh: "已登记：取消，整张单",
+      en: "Entered: cancellation, whole order",
+    });
+  });
+
+  it("填了内容：单据 ID、勾选或任何一行；订单现在与取消多少是预选的不算", () => {
+    const blank = withAction(emptyDraft(CHANNELS), "cancelled");
+    expect(draftFilled(blank)).toBe(false);
+    expect(draftFilled({ ...blank, doc: withCancelStage(blank.doc, "deducted") })).toBe(false);
+    expect(draftFilled({ ...blank, doc: { ...blank.doc, documentId: "RF1" } })).toBe(true);
+    expect(draftFilled(SHIPPED())).toBe(true);
+  });
+});
+
+describe("平台没有给 ID", () => {
+  const noId = (channelId = SHOPEE): Draft => {
+    const draft = docDraft("shipped", { documentId: "PKG-77" }, [{ lineId: "1", quantity: "2" }], channelId);
+    return { ...draft, doc: withNoPlatformId(draft.doc, true) };
+  };
+
+  it("勾了就清空单据 ID；正文不带单据 ID、no_platform_id 为真", () => {
+    const draft = noId();
+    expect(draft.doc.documentId).toBe("");
+    const body = readyDoc(draft);
+    expect(body.no_platform_id).toBe(true);
+    expect(body.payload).toEqual({ lines: [{ platform_line_id: "1", quantity: 2 }] });
+    expect(JSON.stringify(body)).not.toContain("package_id");
+  });
+
+  it("已扣库存的取消：不带退款 ID，每行仍带这次取消", () => {
+    const base = docDraft("cancelled", { cancelStage: "deducted" }, [{ lineId: "1", quantity: "1", cancelledTotal: "1" }]);
+    const body = readyDoc({ ...base, doc: withNoPlatformId(base.doc, true) });
+    expect(body).toEqual({
+      channel_id: SHOPEE,
+      platform_order_id: "2612300R8K3T",
+      action: "cancelled",
+      payload: { lines: [{ platform_line_id: "1", quantity: 1, cancelled_total: 1 }] },
+      no_platform_id: true,
+    });
+  });
+
+  it("只在人工模式能勾：交运、退货验收与已扣库存的取消；还没扣库存的取消不能勾", () => {
+    const doc = emptyDocument();
+    expect(noPlatformIdAllowed("shipped", doc, true)).toBe(true);
+    expect(noPlatformIdAllowed("return_received", doc, true)).toBe(true);
+    expect(noPlatformIdAllowed("shipped", doc, false)).toBe(false);
+    expect(noPlatformIdAllowed("cancelled", doc, true)).toBe(false);
+    expect(noPlatformIdAllowed("cancelled", withCancelStage(doc, "deducted"), true)).toBe(true);
+    expect(noPlatformIdAllowed("cancelled", withCancelStage(doc, "deducted"), false)).toBe(false);
+  });
+
+  it("不是人工模式的平台：勾选不算，单据 ID 照样要填", () => {
+    const errors = draftErrors(noId(TIKTOK), CHANNELS, CHOICES, MANUAL);
+    expect(errors.document?.documentId).toEqual(documentIdRequired("shipped", false));
+    expect(prepareDraft(noId(TIKTOK), CHANNELS, CHOICES, MANUAL).kind).toBe("invalid");
+  });
+
+  it("换平台、换订单现在都清掉勾选", () => {
+    expect(withChannel(noId(), TIKTOK).doc.noPlatformId).toBe(false);
+    const deducted = withNoPlatformId(withCancelStage(emptyDocument(), "deducted"), true);
+    expect(withCancelStage(deducted, "notDeducted").noPlatformId).toBe(false);
+  });
+
+  it("人工模式取 GET pools 的 connection_mode：只要 platform 入口里为 manual 的", () => {
+    const pools: PoolInfo[] = [
+      {
+        poolId: "pool_01JFZ8M3Q7K2V9T4X6B0C5D1P1",
+        channels: [
+          { channelId: SHOPEE, kind: "platform", platform: "shopee", status: "active", connectionMode: "manual" },
+          { channelId: TIKTOK, kind: "platform", platform: "tiktok_shop", status: "active", connectionMode: "auto" },
+          { channelId: STOPPED, kind: "platform", platform: "shopee", status: "inactive", connectionMode: null },
+          { channelId: "chn_01JFZ8M3Q7K2V9T4X6B0C5D1E8", kind: "pos", platform: null, status: "active", connectionMode: "manual" },
+        ],
+      },
+    ];
+    expect([...manualChannelIds(pools)]).toEqual([SHOPEE]);
+  });
+});
+
+describe("取消、交运与退货验收的浏览器检查", () => {
+  it("没填单据 ID、累计已取消小于这次取消、行 ID 重复：一次全标出，进不了复核", () => {
+    const draft = docDraft("cancelled", { cancelStage: "deducted" }, [
+      { lineId: "1", quantity: "2", cancelledTotal: "1" },
+      { lineId: " 1", quantity: "0", cancelledTotal: "" },
+    ]);
+    const errors = draftErrors(draft, CHANNELS, CHOICES, MANUAL);
+    expect(hasDraftErrors(errors)).toBe(true);
+    expect(errors.document?.documentId).toEqual(documentIdRequired("cancelled", true));
+    expect(documentIdRequired("cancelled", true)).toEqual({
+      zh: "请填退款 ID，或勾选“平台没有给 ID”",
+      en: "Enter the refund ID, or tick “The platform gave no ID”",
+    });
+    expect(errors.document?.lines[0]?.cancelledTotal).toEqual(CANCELLED_TOTAL_TOO_SMALL);
+    expect(errors.document?.lines[0]?.lineId).toEqual(duplicateText(2));
+    expect(errors.document?.lines[1]?.lineId).toEqual(duplicateText(1));
+    expect(errors.document?.lines[1]?.quantity).toEqual(QUANTITY_FORMAT);
+    expect(errors.document?.lines[1]?.cancelledTotal).toEqual(QUANTITY_FORMAT);
+
+    const ids = counter();
+    const state = toReview(editDraft(openRegister(CHANNELS, ids), draft, ids), CHANNELS, CHOICES, MANUAL);
+    expect(state.stage).toBe("form");
+    expect(state.showErrors).toBe(true);
+    expect(state.prepared).toBeNull();
+  });
+
+  it("累计已取消等于这次取消可以", () => {
+    const draft = docDraft("cancelled", { cancelStage: "deducted", documentId: "RF1" }, [
+      { lineId: "1", quantity: "2", cancelledTotal: "2" },
+    ]);
+    expect(hasDraftErrors(draftErrors(draft, CHANNELS, CHOICES, MANUAL))).toBe(false);
+  });
+
+  it("退货验收：两个件数都是 0 两格都标；不是整数标格式；没填退货 ID", () => {
+    const draft = docDraft("return_received", {}, [
+      { lineId: "1", sellable: "0", unsellable: "0" },
+      { lineId: "2", sellable: "-1", unsellable: "1" },
+    ]);
+    const errors = draftErrors(draft, CHANNELS, CHOICES, MANUAL);
+    expect(errors.document?.documentId).toEqual(documentIdRequired("return_received", true));
+    expect(errors.document?.lines[0]?.sellable).toEqual(RETURN_BOTH_ZERO);
+    expect(errors.document?.lines[0]?.unsellable).toEqual(RETURN_BOTH_ZERO);
+    expect(errors.document?.lines[1]?.sellable).toEqual(RETURN_QUANTITY_FORMAT);
+    expect(errors.document?.lines[1]?.unsellable).toBeNull();
+    expect(prepareDraft(draft, CHANNELS, CHOICES, MANUAL).kind).toBe("invalid");
+  });
+
+  it("交运：件数 1 到 1000000；单据 ID 含控制字符不行", () => {
+    const draft = docDraft("shipped", { documentId: "PK\tG" }, [{ lineId: "1", quantity: "0" }]);
+    const errors = draftErrors(draft, CHANNELS, CHOICES, MANUAL);
+    expect(errors.document?.documentId).not.toBeNull();
+    expect(errors.document?.documentId).not.toEqual(documentIdRequired("shipped", true));
+    expect(errors.document?.lines[0]?.quantity).toEqual(QUANTITY_FORMAT);
+  });
+});
+
+describe("POSSIBLE_DUPLICATE", () => {
+  const DUPLICATE = business(409, "POSSIBLE_DUPLICATE", {
+    events: [{ event_row_id: "pev_01JFZ8M3Q7K2V9T4X6B0C5D1F1", platform_time: "2026-12-30T03:20:00Z" }],
+  });
+
+  function noIdReview(ids: IdSource): RegisterState {
+    const draft = docDraft("shipped", {}, [{ lineId: "1", quantity: "2" }]);
+    const edited = editDraft(openRegister(CHANNELS, ids), { ...draft, doc: withNoPlatformId(draft.doc, true) }, ids);
+    const review = toReview(edited, CHANNELS, CHOICES, MANUAL);
+    expect(review.stage).toBe("review");
+    return review;
+  }
+
+  it("列出已登记的那几次与平台上的发生时间", () => {
+    expect(possibleDuplicates(DUPLICATE)).toEqual([
+      { eventRowId: "pev_01JFZ8M3Q7K2V9T4X6B0C5D1F1", platformTime: "2026-12-30T03:20:00Z" },
+    ]);
+    expect(possibleDuplicates(NOT_APPLIED)).toBeNull();
+    const text = possibleDuplicateText("shipped");
+    expect(text.title).toEqual({ zh: "没有登记：可能已经登记过", en: "Not entered: this may already be recorded" });
+    expect(text.detail?.zh).toBe("这张单在前后 24 小时内登记过件数相同的交运，当时也没有包裹 ID。");
+  });
+
+  it("没勾选不能再交；勾了再交时 confirm_possible_duplicate 为真、用新键", () => {
+    const ids = counter();
+    const first = sent(noIdReview(ids));
+    expect(first.submission.key).toBe("adm:K1");
+    expect("confirm_possible_duplicate" in (first.prepared?.body ?? {})).toBe(false);
+    const dup = answered(first, DUPLICATE, ids);
+    expect(dup.stage).toBe("review");
+    expect(dup.duplicate).toHaveLength(1);
+    expect(dup.rejection?.title).toEqual(possibleDuplicateText("shipped").title);
+    expect(duplicateBlocked(dup)).toBe(true);
+    expect(startSubmit(dup)).toBeNull();
+
+    const checked = checkDuplicate(dup, true);
+    expect(duplicateBlocked(checked)).toBe(false);
+    const again = sent(checked);
+    expect(again.prepared?.body.confirm_possible_duplicate).toBe(true);
+    expect(again.prepared?.body.no_platform_id).toBe(true);
+    expect(again.submission.key).toBe("adm:K2");
+    expect(again.submission.key).not.toBe(first.submission.key);
+  });
+
+  it("返回修改后勾选清掉，再进复核的正文不带确认", () => {
+    const ids = counter();
+    const dup = checkDuplicate(answered(sent(noIdReview(ids)), DUPLICATE, ids), true);
+    const back = backToForm(dup);
+    expect(back.stage).toBe("form");
+    expect(back.duplicate).toBeNull();
+    expect(back.duplicateChecked).toBe(false);
+    const review = toReview(back, CHANNELS, CHOICES, MANUAL);
+    expect(review.duplicate).toBeNull();
+    expect("confirm_possible_duplicate" in (review.prepared?.body ?? {})).toBe(false);
+  });
+
+  it("作废后勾选也清掉", () => {
+    const ids = counter();
+    const dup = checkDuplicate(answered(sent(noIdReview(ids)), DUPLICATE, ids), true);
+    const discarded = discardDraft(dup, CHANNELS, ids);
+    expect(discarded.duplicate).toBeNull();
+    expect(discarded.duplicateChecked).toBe(false);
+  });
+});
+
+describe("422 的 details.field 回到表单", () => {
+  function reviewOf(draft: Draft, ids: IdSource): RegisterState {
+    const review = toReview(editDraft(openRegister(CHANNELS, ids), draft, ids), CHANNELS, CHOICES, MANUAL);
+    expect(review.stage).toBe("review");
+    return review;
+  }
+
+  it("package_id：回到表单标在包裹 ID 那一格", () => {
+    const ids = counter();
+    const back = answered(sent(reviewOf(SHIPPED(), ids)), business(422, "INVALID_REQUEST", { field: "package_id" }), ids);
+    expect(back.stage).toBe("form");
+    expect(back.rejection).toBeNull();
+    expect(back.formProblem).toEqual({
+      kind: "field",
+      field: "documentId",
+      text: documentIdRequired("shipped", false),
+      requestId: "req_b",
+    });
+    expect(shownDocumentErrors(back, null)?.documentId).toEqual(documentIdRequired("shipped", false));
+    // 改了表单，标在格子上的清掉。
+    const edited = editDraft(back, { ...back.draft, doc: { ...back.draft.doc, documentId: "PKG-78" } }, ids);
+    expect(edited.formProblem).toBeNull();
+  });
+
+  it("no_platform_id：标在平台没有给 ID 那一格", () => {
+    const ids = counter();
+    const draft = docDraft("return_received", {}, [{ lineId: "1", sellable: "1", unsellable: "0" }]);
+    const review = reviewOf({ ...draft, doc: withNoPlatformId(draft.doc, true) }, ids);
+    const back = answered(sent(review), business(422, "INVALID_REQUEST", { field: "no_platform_id" }), ids);
+    expect(back.stage).toBe("form");
+    expect(back.formProblem?.kind).toBe("field");
+    expect(shownDocumentErrors(back, null)?.noPlatformId).not.toBeNull();
+    expect(shownDocumentErrors(back, null)?.documentId).toBeNull();
+  });
+
+  it("表单没有那一格（选了还没扣库存、服务端要退款 ID）：写在表单上面，不改选择", () => {
+    const ids = counter();
+    const draft = docDraft("cancelled", {}, []);
+    const back = answered(sent(reviewOf(draft, ids)), business(422, "INVALID_REQUEST", { field: "refund_id" }), ids);
+    expect(back.stage).toBe("form");
+    expect(back.formProblem).toEqual({ kind: "mismatch", requestId: "req_b" });
+    expect(back.draft.doc.cancelStage).toBe("notDeducted");
+    expect(shownDocumentErrors(back, null)).toBeNull();
+    expect(MISMATCH_TEXT.title.zh).toContain("订单的状态和选的不一样");
+    // 改表单时这一句留着，进了复核才清掉。
+    const edited = editDraft(back, { ...back.draft, doc: withCancelStage(back.draft.doc, "deducted") }, ids);
+    expect(edited.formProblem?.kind).toBe("mismatch");
+  });
+
+  it("别的 422 与新订单上的 field 照旧留在复核页写一句", () => {
+    const ids = counter();
+    const review = inReview(ids);
+    const stay = answered(sent(review), business(422, "INVALID_REQUEST", { field: "refund_id" }), ids);
+    expect(stay.stage).toBe("review");
+    expect(stay.formProblem).toBeNull();
+    expect(stay.rejection?.detail?.en).toContain("refund_id");
   });
 });

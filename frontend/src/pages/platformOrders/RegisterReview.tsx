@@ -1,7 +1,10 @@
 // 人工登记的复核（docs/ADMIN_FRONTEND.md 第 2.4、4.3 节）：与表单同一个网址，换掉表单显示；只读，写平台、订单号、动作、
-// 发生时间与各行，几行共几件；提交登记、返回修改、作废。被拒留在这里，内容不丢；结果未知只许同键重试，返回修改与作废都不显示，
-// 另给去平台订单看有没有登记上（这个链接离开时不问）。判断都在 api/manualEvents.ts 的纯函数里，这里只接线。
-// 外观照 docs/design/admin-counts-orders/ 的 RegisterReview、RegisterReviewPhone 与 RegisterStates 里被拒、提交中与结果未知的几格。
+// 发生时间与各行，几行共几件；取消、交运与退货验收另写订单现在、单据 ID 或平台没有给 ID 与各行件数。提交登记、返回修改、作废。
+// 被拒留在这里，内容不丢；POSSIBLE_DUPLICATE 列出已登记的那几次与平台上的发生时间，勾了已核对、不是重复才能仍然登记。
+// 结果未知只许同键重试，返回修改与作废都不显示，另给去平台订单看有没有登记上（这个链接离开时不问）。
+// 判断都在 api/manualEvents.ts 的纯函数里，这里只接线。
+// 外观照 docs/design/admin-counts-orders/ 的 RegisterReview、RegisterReviewPhone 与 RegisterStates 里可能重复、被拒、提交中
+// 与结果未知的几格。
 
 import type { MouseEvent } from "react";
 
@@ -10,21 +13,39 @@ import {
   CHECK_ORDERS_LINK,
   ORDERS_LINK,
   REGISTER_UNKNOWN,
+  docTotalsText,
+  duplicateBlocked,
   ordersListHref,
   reviewControls,
   reviewModel,
   reviewTime,
   totalsText,
+  type DocReview,
+  type DocReviewLine,
+  type DuplicateEvent,
   type Prepared,
   type RegisterState,
   type ReviewLine,
 } from "../../api/manualEvents";
 import { NOT_LINKED, actionLabel } from "../../api/platformOrders";
-import { Notice } from "../../components/display";
+import { Notice, TimeText } from "../../components/display";
 import { RETRY_SAME } from "../../components/form";
 import { useLang, type Text } from "../../lib/lang";
 import { MYT_LABEL } from "../../lib/time";
 import { navigateOnPlainClick } from "../catalog/SkuPage";
+import {
+  CANCELLED_TOTAL,
+  CANCEL_QUANTITY,
+  CANCEL_SCOPES,
+  CANCEL_SCOPE_LEGEND,
+  CANCEL_STAGES,
+  CANCEL_STAGE_LEGEND,
+  DOCUMENT_ID_LABELS,
+  NO_PLATFORM_ID,
+  PACKAGE_QUANTITY,
+  SELLABLE,
+  UNSELLABLE,
+} from "./DocumentFields";
 
 export const REVIEW_TITLE: Text = { zh: "复核后提交", en: "Review and submit" };
 
@@ -44,6 +65,9 @@ const MODEL_ID: Text = { zh: "规格 ID", en: "Variation ID" };
 const QUANTITY: Text = { zh: "件数", en: "Quantity" };
 const SUBMIT: Text = { zh: "提交登记", en: "Submit entry" };
 const SUBMIT_AGAIN: Text = { zh: "再提交一次", en: "Submit again" };
+const SUBMIT_ANYWAY: Text = { zh: "仍然登记", en: "Enter anyway" };
+const EARLIER_ENTRY: Text = { zh: "已登记的那次", en: "Earlier entry" };
+const NOT_DUPLICATE: Text = { zh: "已核对，不是重复", en: "Checked, not a duplicate" };
 const SUBMITTING: Text = { zh: "提交中…", en: "Submitting…" };
 const BACK: Text = { zh: "返回修改", en: "Back to edit" };
 const DISCARD: Text = { zh: "作废", en: "Discard entry" };
@@ -135,6 +159,172 @@ function LineCards({ lines }: { readonly lines: readonly ReviewLine[] }) {
   );
 }
 
+type DocCount = Exclude<keyof DocReviewLine, "lineId">;
+
+/** 取消、交运与退货验收各行的件数栏，照表单的顺序。 */
+function docColumns(doc: DocReview): readonly { readonly key: DocCount; readonly label: Text }[] {
+  if (doc.action === "shipped") return [{ key: "quantity", label: PACKAGE_QUANTITY }];
+  if (doc.action === "return_received") {
+    return [
+      { key: "sellable", label: SELLABLE },
+      { key: "unsellable", label: UNSELLABLE },
+    ];
+  }
+  if (doc.cancelStage === "notDeducted") return [{ key: "cancelledTotal", label: CANCELLED_TOTAL }];
+  return [
+    { key: "quantity", label: CANCEL_QUANTITY },
+    { key: "cancelledTotal", label: CANCELLED_TOTAL },
+  ];
+}
+
+function DocLinesTable({ doc }: { readonly doc: DocReview }) {
+  const { t } = useLang();
+  const columns = docColumns(doc);
+  return (
+    <div className="table-card po-lines-table-card">
+      <div className="table-scroll">
+        <table className="sku-table po-detail-table">
+          <thead>
+            <tr>
+              <th scope="col">{t(LINE_ID)}</th>
+              {columns.map((column) => (
+                <th key={column.key} scope="col" className="num">
+                  {t(column.label)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {doc.lines.map((line) => (
+              <tr key={line.lineId}>
+                <th scope="row" className="sku-id">
+                  {line.lineId}
+                </th>
+                {columns.map((column) => (
+                  <td key={column.key} className="num po-strong">
+                    {line[column.key]}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** 手机：每行一张卡片。 */
+function DocLineCards({ doc }: { readonly doc: DocReview }) {
+  const { t } = useLang();
+  const columns = docColumns(doc);
+  return (
+    <ul className="po-cards po-detail-cards">
+      {doc.lines.map((line) => (
+        <li key={line.lineId} className="po-card">
+          <div className="po-card-head">
+            <b className="po-card-title">
+              {t(LINE_ID)} <span className="sku-id">{line.lineId}</span>
+            </b>
+          </div>
+          <dl className="po-card-grid register-card-grid">
+            {columns.map((column) => (
+              <div key={column.key}>
+                <dt>{t(column.label)}</dt>
+                <dd className="po-strong">{line[column.key]}</dd>
+              </div>
+            ))}
+          </dl>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** 订单现在、取消多少与单据 ID（或平台没有给 ID）。 */
+function DocFacts({ doc }: { readonly doc: DocReview }) {
+  const { t } = useLang();
+  return (
+    <>
+      {doc.cancelStage !== null && (
+        <div>
+          <dt>{t(CANCEL_STAGE_LEGEND)}</dt>
+          <dd>{t(CANCEL_STAGES[doc.cancelStage].name)}</dd>
+        </div>
+      )}
+      {doc.cancelScope !== null && (
+        <div>
+          <dt>{t(CANCEL_SCOPE_LEGEND)}</dt>
+          <dd>{t(CANCEL_SCOPES[doc.cancelScope])}</dd>
+        </div>
+      )}
+      {doc.hasDocumentId && (
+        <div>
+          <dt>{t(DOCUMENT_ID_LABELS[doc.action])}</dt>
+          <dd>{doc.documentId === null ? t(NO_PLATFORM_ID) : <b>{doc.documentId}</b>}</dd>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** POSSIBLE_DUPLICATE：已登记的那几次与平台上的发生时间，勾了已核对才能仍然登记。 */
+function DuplicateCheck({
+  action,
+  events,
+  checked,
+  disabled,
+  onCheck,
+}: {
+  readonly action: string;
+  readonly events: readonly DuplicateEvent[];
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly onCheck: (checked: boolean) => void;
+}) {
+  const { t } = useLang();
+  return (
+    <>
+      {events.length > 0 && (
+        <div className="table-card po-lines-table-card">
+          <div className="table-scroll">
+            <table className="sku-table po-detail-table">
+              <thead>
+                <tr>
+                  <th scope="col">{t(EARLIER_ENTRY)}</th>
+                  <th scope="col">
+                    {t(TIME)}
+                    {t(MYT_LABEL)}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {events.map((event) => (
+                  <tr key={event.eventRowId}>
+                    <th scope="row">{t(actionLabel(action))}</th>
+                    <td>
+                      <TimeText value={event.platformTime} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      <label className="register-check">
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={disabled}
+          onChange={(event) => onCheck(event.target.checked)}
+        />
+        <span>{t(NOT_DUPLICATE)}</span>
+      </label>
+    </>
+  );
+}
+
 function Facts({ prepared, channels }: { readonly prepared: Prepared; readonly channels: readonly PlatformChannel[] }) {
   const { t } = useLang();
   const { body } = prepared;
@@ -156,6 +346,7 @@ function Facts({ prepared, channels }: { readonly prepared: Prepared; readonly c
           <b>{t(actionLabel(body.action))}</b>
         </dd>
       </div>
+      {prepared.doc !== null && <DocFacts doc={prepared.doc} />}
       <div>
         <dt>
           {t(TIME)}
@@ -175,20 +366,40 @@ export interface RegisterReviewProps {
   readonly onBack: () => void;
   /** 点作废：页面先弹对话框。 */
   readonly onDiscard: () => void;
+  /** 勾或不勾已核对、不是重复。 */
+  readonly onCheckDuplicate: (checked: boolean) => void;
   /** 去平台订单：被拒时照常问要不要离开。 */
   readonly onNavigate: (to: string) => void;
   /** 结果未知时去平台订单看有没有登记上：不问。 */
   readonly onCheckOrders: (event: MouseEvent<HTMLAnchorElement>, href: string) => void;
 }
 
-export function RegisterReview({ state, channels, onSubmit, onBack, onDiscard, onNavigate, onCheckOrders }: RegisterReviewProps) {
+export function RegisterReview({
+  state,
+  channels,
+  onSubmit,
+  onBack,
+  onDiscard,
+  onCheckDuplicate,
+  onNavigate,
+  onCheckOrders,
+}: RegisterReviewProps) {
   const { t } = useLang();
   const prepared = state.prepared;
   if (prepared === null) return null;
   const controls = reviewControls(state);
   const rejection = state.rejection;
   const ordersHref = ordersListHref();
-  const label = controls.busy ? SUBMITTING : controls.unknown ? RETRY_SAME : rejection?.resubmit === true ? SUBMIT_AGAIN : SUBMIT;
+  const duplicate = state.duplicate;
+  const label = controls.busy
+    ? SUBMITTING
+    : controls.unknown
+      ? RETRY_SAME
+      : duplicate !== null
+        ? SUBMIT_ANYWAY
+        : rejection?.resubmit === true
+          ? SUBMIT_AGAIN
+          : SUBMIT;
 
   return (
     <>
@@ -208,6 +419,17 @@ export function RegisterReview({ state, channels, onSubmit, onBack, onDiscard, o
             <p className="register-totals">{t(totalsText(prepared.lines))}</p>
           </>
         )}
+        {prepared.doc !== null && (
+          <>
+            {prepared.doc.lines.length > 0 && (
+              <div className="po-block">
+                <DocLinesTable doc={prepared.doc} />
+                <DocLineCards doc={prepared.doc} />
+              </div>
+            )}
+            <p className="register-totals">{t(docTotalsText(prepared.doc))}</p>
+          </>
+        )}
         {controls.unknown && (
           <Notice
             kind="warning"
@@ -224,8 +446,22 @@ export function RegisterReview({ state, channels, onSubmit, onBack, onDiscard, o
             requestId={rejection.requestId}
           />
         )}
+        {!controls.unknown && duplicate !== null && (
+          <DuplicateCheck
+            action={prepared.body.action}
+            events={duplicate}
+            checked={state.duplicateChecked}
+            disabled={controls.busy}
+            onCheck={onCheckDuplicate}
+          />
+        )}
         <div className="button-row register-buttons">
-          <button type="button" className="btn btn-primary" disabled={controls.busy} onClick={onSubmit}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={controls.busy || duplicateBlocked(state)}
+            onClick={onSubmit}
+          >
             {t(label)}
           </button>
           {controls.back !== "hidden" && (
