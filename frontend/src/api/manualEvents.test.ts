@@ -1177,7 +1177,7 @@ describe("登记下一步：网址", () => {
   it("行 ID 格式不对的不发请求，当作没有这张订单", async () => {
     const urls: string[] = [];
     const fetchStub = (input: string | URL | Request): Promise<Response> => {
-      urls.push(String(input));
+      urls.push(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
       return Promise.reject(new Error("不该发请求"));
     };
     expect(await loadNext(ORDER_NO, { fetch: fetchStub })).toEqual({ kind: "notFound" });
