@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { firstPage, goNext, loaded } from "../lib/paging";
 import type { Answer } from "../lib/request";
@@ -24,6 +24,7 @@ import {
   correctionPreview,
   correctionStep,
   correctionTarget,
+  countText,
   deltaText,
   describeEntry,
   emptyText,
@@ -41,6 +42,7 @@ import {
   openingList,
   peekCorrectedNotice,
   platformOrderRef,
+  postCorrection,
   putCorrectedNotice,
   readCorrectionQuery,
   readCorrectionResult,
@@ -319,6 +321,8 @@ describe("readEntry 与 readLedgerPage", () => {
   it("增减写 + 与 U+2212", () => {
     expect(deltaText(24)).toBe("+24");
     expect(deltaText(-24)).toBe("−24");
+    expect(countText(-2)).toBe("−2");
+    expect(countText(4)).toBe("4");
     expect(deltaText(0)).toBe("0");
   });
 });
@@ -423,10 +427,19 @@ describe("describeEntry：按 source_type 写说明", () => {
     }
   });
 
-  it("找不到后缀就不去；不是平台订单的照原文写单据", () => {
+  it("找不到后缀就不去；不是平台订单的答没有", () => {
     expect(platformOrderRef("dispatch", "shp:1:A")).toBe("shp:1:A");
     expect(platformOrderRef("dispatch", "shp:1:A:r:B")).toBe("shp:1:A:r:B");
     expect(platformOrderRef("dispatch", "erp-shipment-77")).toBeNull();
+  });
+
+  it("订单号里也有同样的字样时，只从最后一个后缀起去掉", () => {
+    expect(platformOrderRef("dispatch", "shp:d:A:d:P")).toBe("shp:d:A");
+    expect(platformOrderRef("dispatch", "shp:1:d:d:P")).toBe("shp:1:d");
+    expect(platformOrderRef("dispatch", "shp:1:A:d:d:P")).toBe("shp:1:A:d");
+  });
+
+  it("不是平台订单的照原文写单据", () => {
     const e = entry({ entry_type: "DISPATCH", source_type: "dispatch", source_ref: "erp-shipment-77" });
     expect(describeEntry(e, NO_PAGE)).toEqual({ text: { zh: "单据", en: "Document" }, code: "erp-shipment-77" });
   });
@@ -818,7 +831,7 @@ describe("成功之后", () => {
       title: { zh: "已更正 2026-12-28 09:20:58 的收货", en: "Corrected the receipt of 2026-12-28 09:20:58" },
       detail: {
         zh: "账面减了 24 件，现在是 142。件数录错的，重新收一次正确的数。",
-        en: "Book balance went down by 24 units to 142. If the quantity was wrong, record the receipt again with the right number.",
+        en: "Book balance went down by 24 to 142. If the quantity was wrong, record the receipt again with the right number.",
       },
       link: { label: { zh: "去收货", en: "Go to receiving" }, href: receiptHref() },
     });
@@ -827,8 +840,8 @@ describe("成功之后", () => {
   it("冲掉报损时账面与不可售两个都写", () => {
     const e = entry({ deltas: { ...ZERO, stock_balance: 2, unavailable: 2 }, after: { ...ZERO, stock_balance: 10, unavailable: 3 } });
     expect(changeSentences(e)).toEqual([
-      { zh: "账面加了 2 件，现在是 10。", en: "Book balance went up by 2 units to 10." },
-      { zh: "不可售加了 2 件，现在是 3。", en: "Unavailable went up by 2 units to 3." },
+      { zh: "账面加了 2 件，现在是 10。", en: "Book balance went up by 2 to 10." },
+      { zh: "不可售加了 2 件，现在是 3。", en: "Unavailable went up by 2 to 3." },
     ]);
   });
 
@@ -864,5 +877,25 @@ describe("成功之后", () => {
     putCorrectedNotice(notice);
     expect(takeCorrectedNotice("sku_2")).toBeNull();
     expect(takeCorrectedNotice("sku_1")).toBeNull();
+  });
+});
+
+describe("发出更正", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("照给的提交键与正文 POST 到 corrections：换了键或丢了键，重试就不再是同一次提交", async () => {
+    const sent: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      sent.push({ url, init });
+      return Promise.resolve(new Response(JSON.stringify({ data: {}, request_id: "req_1" }), { status: 201 }));
+    });
+    await postCorrection({ entry_id: "led_1", reason_code: "recorded_twice" }, "key-1");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.url).toContain(CORRECTIONS_PATH);
+    expect(sent[0]?.init.method).toBe("POST");
+    expect(new Headers(sent[0]?.init.headers).get("Idempotency-Key")).toBe("key-1");
+    expect(sent[0]?.init.body).toBe(JSON.stringify({ entry_id: "led_1", reason_code: "recorded_twice" }));
   });
 });

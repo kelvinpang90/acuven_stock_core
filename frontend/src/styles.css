@@ -3177,12 +3177,31 @@ a:focus-visible {
 }
 
 .ledger-filter-time {
-  flex: 1 1 200px;
+  flex: 0 1 240px;
   min-width: 0;
 }
 
 .ledger-filter-submit {
   padding-top: 27px;
+}
+
+/* 自己选起止：起、止与按钮另起一行，时间框够宽，英文区域的 AM/PM 不被日历图标盖住。 */
+@media (min-width: 641px) {
+  /* 中间隔一条空行来换行，两个 8 合成一行的间距 16。 */
+  .ledger-filters-custom .ledger-filters-row {
+    row-gap: 8px;
+  }
+
+  .ledger-filters-custom .ledger-filters-row::before {
+    content: "";
+    flex-basis: 100%;
+    order: 1;
+  }
+
+  .ledger-filters-custom .ledger-filter-time,
+  .ledger-filters-custom .ledger-filter-submit {
+    order: 1;
+  }
 }
 
 /* SKU 编码与名称，右边看库存和配额。 */
@@ -3349,7 +3368,7 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 14px 16px;
+  padding: 14px 16px 6px;
   border: 1px solid #d9deea;
   border-radius: 8px;
   background: #ffffff;
@@ -3480,7 +3499,8 @@ a:focus-visible {
   border-bottom: 0;
 }
 
-.correction-changed {
+/* 要压过 .sku-table tbody td 的常规字重。 */
+.sku-table tbody .correction-changed {
   font-weight: 700;
 }
 

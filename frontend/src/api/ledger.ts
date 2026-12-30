@@ -49,10 +49,6 @@ function isInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value);
 }
 
-function unitsEn(n: number): string {
-  return n === 1 ? "1 unit" : `${String(n)} units`;
-}
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // 查询串里的 ID：只收 ID 的字符（服务端的 ID 是前缀加 ULID）；别的当作没有。
@@ -356,6 +352,11 @@ export function deltaText(n: number): string {
   if (n > 0) return `+${String(n)}`;
   if (n < 0) return `−${String(-n)}`;
   return "0";
+}
+
+/** 件数；负数的减号同增减，用 U+2212。 */
+export function countText(n: number): string {
+  return n < 0 ? deltaText(n) : String(n);
 }
 
 /** 手机上一行的右边：“+24，变成 142”。 */
@@ -1320,8 +1321,8 @@ export function changeSentences(entry: LedgerEntry): Text[] {
     const n = Math.abs(delta);
     sentences.push(
       delta < 0
-        ? { zh: `${label.zh}减了 ${String(n)} 件，现在是 ${after}。`, en: `${label.en} went down by ${unitsEn(n)} to ${after}.` }
-        : { zh: `${label.zh}加了 ${String(n)} 件，现在是 ${after}。`, en: `${label.en} went up by ${unitsEn(n)} to ${after}.` },
+        ? { zh: `${label.zh}减了 ${String(n)} 件，现在是 ${after}。`, en: `${label.en} went down by ${String(n)} to ${after}.` }
+        : { zh: `${label.zh}加了 ${String(n)} 件，现在是 ${after}。`, en: `${label.en} went up by ${String(n)} to ${after}.` },
     );
   }
   return sentences;

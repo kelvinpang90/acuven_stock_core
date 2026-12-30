@@ -20,6 +20,7 @@ import {
   correctionPreview,
   correctionStep,
   correctionTarget,
+  countText,
   describeEntry,
   entryNotLoadedText,
   entryTypeName,
@@ -252,7 +253,7 @@ function BlockView({
           {figures.map((figure) => (
             <div key={figure.label.en}>
               <dt>{t(figure.label)}</dt>
-              <dd>{figure.value}</dd>
+              <dd>{countText(figure.value)}</dd>
             </div>
           ))}
         </dl>
@@ -369,6 +370,8 @@ export function CorrectionPage({ search, onNavigate }: CorrectionPageProps) {
       if (!alive.current) return;
       if (sessionRejection(answer) === "csrf") {
         const recovery = await recoverFromCsrfFailed();
+        // 重取令牌时已离开页面：不再同键重发。
+        if (!alive.current) return;
         if (recovery.kind === "switched") {
           // 别的标签页换了账号：不以另一个人的身份重发，重载、丢弃表单（第 3.3 节）。
           window.location.reload();
@@ -609,8 +612,8 @@ function CorrectionFormView({
                 {correctionPreview(balance.balance, entry).map((row) => (
                   <tr key={row.label.en}>
                     <th scope="row">{t(row.label)}</th>
-                    <td className="num">{row.now}</td>
-                    <td className={row.changed ? "num correction-changed" : "num"}>{row.after}</td>
+                    <td className="num">{countText(row.now)}</td>
+                    <td className={row.changed ? "num correction-changed" : "num"}>{countText(row.after)}</td>
                   </tr>
                 ))}
               </tbody>
