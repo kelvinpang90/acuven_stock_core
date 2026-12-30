@@ -1,13 +1,14 @@
 // 平台订单列表（/admin/platform-orders；docs/ADMIN_FRONTEND.md 第 2.2 节“平台订单与待处理”一行，第 4.4、4.6、4.7、5.1 节）：
 // 全部、待处理、有标记三个标签，下面是平台、阶段、标记三个筛选（放在查询串的 channel_id、stage、attention，换了回第一页），
 // 用 Pager 翻页，迟到的回答丢掉。每条写平台订单号（链到详情）、平台、阶段、标记、待发货时间与更新时间；桌面是表格，
-// 手机每条一张卡片（不左右滑），由 styles.css 的媒体查询切换。人工登记的按钮与空列表里去人工登记的链接由 CORE-TASK-142 加。
+// 手机每条一张卡片（不左右滑），由 styles.css 的媒体查询切换。右上角是人工登记，一张订单都没有时另给去人工登记（CORE-TASK-142）。
 // 判断、解析与迟到的回答都在 api/platformOrders.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-counts-orders/ 的 PlatformOrders、PlatformOrdersPhone 与 PlatformOrderStates 里视图与读取的几格。
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { channelName, channelOptionText, type PlatformChannel } from "../../api/listings";
+import { GO_REGISTER, registerHref } from "../../api/manualEvents";
 import {
   ANY_ATTENTION,
   ATTENTION_FLAGS,
@@ -20,6 +21,7 @@ import {
   fetchOrdersPage,
   flagFilterName,
   flagView,
+  hasFilter,
   ordersArrived,
   platformOrderHref,
   platformOrdersHref,
@@ -45,6 +47,7 @@ const INTRO: Text = {
   zh: "两个平台来的订单，最新的在最上面。“待处理”的还没扣库存，要先处理。",
   en: "Orders from both platforms, newest first. “Held” orders have not taken stock yet. Handle them first.",
 };
+const REGISTER: Text = { zh: "人工登记", en: "Manual entry" };
 const PLATFORM: Text = { zh: "平台", en: "Platform" };
 const ALL_PLATFORMS: Text = { zh: "全部平台", en: "All platforms" };
 const STAGE: Text = { zh: "阶段", en: "Stage" };
@@ -254,8 +257,18 @@ function OrderList({ filter, onChannels, onNavigate }: ListProps) {
       </div>
     );
   } else if (orders.length === 0) {
-    // 一张订单都没有时只写文字：去人工登记的链接由 CORE-TASK-142 加。
-    message = <div className="table-message">{t(emptyListText(filter))}</div>;
+    // 一张订单都没有（不带筛选）时另给去人工登记。
+    const register = registerHref();
+    message = (
+      <div className="table-message">
+        {t(emptyListText(filter))}
+        {!hasFilter(filter) && (
+          <a href={register} onClick={navigateOnPlainClick(register, onNavigate)}>
+            {t(GO_REGISTER)}
+          </a>
+        )}
+      </div>
+    );
   }
   return (
     <div className="table-card po-frame">
@@ -379,11 +392,15 @@ export function PlatformOrdersPage({ search, onNavigate }: PlatformOrdersPagePro
   const { t } = useLang();
   const filter = readQuery(search);
   const [channels, setChannels] = useState<readonly PlatformChannel[]>([]);
+  const register = registerHref();
 
   return (
     <>
-      <div className="page-head">
+      <div className="page-head po-head">
         <h1 className="page-title">{t(PLATFORM_ORDERS_TITLE)}</h1>
+        <a className="btn btn-primary po-register" href={register} onClick={navigateOnPlainClick(register, onNavigate)}>
+          {t(REGISTER)}
+        </a>
       </div>
       <p className="po-intro">{t(INTRO)}</p>
       <Tabs filter={filter} onNavigate={onNavigate} />

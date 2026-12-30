@@ -2,7 +2,8 @@
 // 第 4.4、4.7、5 节）：标题是平台订单号与阶段；待处理的上面是这张单要处理一块（HeldOrderPanel：原因、下一步与重试、
 // 继续处理、关闭三个按钮，CORE-TASK-178），得到回答后的一句写在它上面；不是待处理而有标记的写标记名称、照卖家后台核对经过
 // 与标记留作记录。下面三块：订单、买了什么（SKU 编码按 ids 读，没读到先写 ID）、经过（照接口给的顺序，最早的在最上面）。
-// 桌面是表格，手机每行、每条一张卡片。登记下一步由 CORE-TASK-180 加。
+// 桌面是表格，手机每行、每条一张卡片。人工登记成功后过来的，标题下面先写登记的结果（CORE-TASK-142）。
+// 登记下一步由 CORE-TASK-180 加。
 // 判断、解析与每条的内容都在 api/platformOrders.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-counts-orders/ 的 PlatformOrder、PlatformOrderPhone、PlatformOrderHeld、PlatformOrderHeldPhone
 // 与 PlatformOrderStates 里标记、三个操作的结果、平台自动更新的单与读取的几格。
@@ -10,7 +11,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { CODES_NOT_LOADED, channelName, fetchSkusByIds, type PlatformChannel } from "../../api/listings";
+import { peekRegistered, takeRegistered, type RegisteredNotice } from "../../api/manualEvents";
 import {
+  HELD_REPLAYED,
   INITIAL_ORDER,
   KNOWN_DISCREPANCY,
   NOT_LINKED,
@@ -126,6 +129,20 @@ function OrderNoticeBlock({ notice }: { readonly notice: OrderNotice }) {
           <Codes codes={notice.codes} />
         </div>
         {notice.kind === "flagged" && notice.lines.map((line) => <div key={line.en}>{t(line)}</div>)}
+      </div>
+    </div>
+  );
+}
+
+/** 人工登记成功后带过来的一句（CORE-TASK-142）；带重放标记的另写这次提交之前已成功。登记下一步由 CORE-TASK-180 加。 */
+function RegisteredNoticeBlock({ notice }: { readonly notice: RegisteredNotice }) {
+  const { t } = useLang();
+  return (
+    <div className={`notice notice-${notice.tone}`} role={notice.tone === "warning" ? "alert" : "status"}>
+      <div className="notice-body">
+        <div className="notice-title">{t(notice.title)}</div>
+        {notice.detail !== null && <div>{t(notice.detail)}</div>}
+        {notice.replayed && <div>{t(HELD_REPLAYED)}</div>}
       </div>
     </div>
   );
@@ -418,6 +435,12 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
   const [outcome, setOutcome] = useState<HeldOutcome>(NO_HELD_OUTCOME);
   const latest = useRef(state);
   const alive = useRef(true);
+  // 人工登记带过来的一句：只在同一张订单显示；打开时就从 api/manualEvents.ts 取走，只显示这一次。
+  const [registered] = useState(() => peekRegistered(platformOrderRowId));
+
+  useEffect(() => {
+    takeRegistered(platformOrderRowId);
+  }, [platformOrderRowId]);
 
   useEffect(() => {
     latest.current = state;
@@ -621,6 +644,7 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
         <h1 className="page-title po-title">{order.platformOrderId}</h1>
         <StageBadge stage={order.stage} />
       </div>
+      {registered !== null && <RegisteredNoticeBlock notice={registered} />}
       <HeldOutcomeNotice outcome={outcome} onNavigate={onNavigate} />
       {order.stage === "held" ? (
         <HeldOrderPanel

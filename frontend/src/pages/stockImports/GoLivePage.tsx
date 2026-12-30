@@ -8,6 +8,7 @@
 
 import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 
+import { GO_REGISTER, registerHref } from "../../api/manualEvents";
 import {
   ALREADY_WENT_LIVE,
   GO_LIVE_DISCARD_HINT,
@@ -83,11 +84,11 @@ const CONFIRM: Text = { zh: "确认切换", en: "Go live" };
 const NOT_NOW: Text = { zh: "先不切换", en: "Not now" };
 
 const AFTER_TITLE: Text = { zh: "接下来", en: "Next steps" };
-// 去人工登记的链接由 CORE-TASK-142 加，这里只写文字。
-const ENTER_ORDERS: Text = { zh: "登记还没寄走的平台订单", en: "Enter platform orders that have not shipped" };
+// 动作名同人工登记页（OtherLinks 第三格）。
+const ENTER_ORDERS: Text = { zh: "登记还没寄走的平台订单", en: "Enter platform orders that have not been sent" };
 const ENTER_ORDERS_TEXT: Text = {
-  zh: "已付款、未发货的每一单，登记“已创建”和“待交运”两步，账上才会扣掉这些件。未付款的只登记“已创建”。",
-  en: "For every order that is paid but not shipped, enter both “Created” and “Ready to ship” so its units are deducted. For unpaid orders, enter only “Created”.",
+  zh: "已付款、未发货的每一单，登记“新订单”和“待发货”两步，账上才会扣掉这些件。未付款的只登记“新订单”。",
+  en: "For each paid order not yet sent, enter both “New order” and “Ready to ship”, so the units are deducted. For unpaid orders, enter only “New order”.",
 };
 const SET_QUOTAS: Text = { zh: "设安全库存和配额", en: "Set safety stock and quotas" };
 const SET_QUOTAS_TEXT: Text = {
@@ -256,7 +257,13 @@ function AfterSteps({ onNavigate }: NavigateProps) {
         <h2>{t(AFTER_TITLE)}</h2>
       </div>
       <ol className="go-live-steps">
-        <Step number={1} title={ENTER_ORDERS} text={ENTER_ORDERS_TEXT} />
+        <Step number={1} title={ENTER_ORDERS} text={ENTER_ORDERS_TEXT}>
+          <div className="go-live-step-actions">
+            <a className="catalog-text-link" href={registerHref()} onClick={navigateOnPlainClick(registerHref(), onNavigate)}>
+              {t(GO_REGISTER)}
+            </a>
+          </div>
+        </Step>
         <Step number={2} title={SET_QUOTAS} text={SET_QUOTAS_TEXT}>
           <div className="go-live-step-actions">
             <OverviewLink onNavigate={onNavigate} />
