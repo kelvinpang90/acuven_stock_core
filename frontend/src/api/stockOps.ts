@@ -97,8 +97,8 @@ function stripEnd(en: string): string {
 export const REASON_CODE_PATTERN = /^[a-z0-9_]{1,32}$/;
 export const OTHER_REASON = "other";
 
-/** 原因用在哪里；更正由 CORE-TASK-176 用。 */
-export type ReasonUse = StockAction | "correction";
+/** 原因用在哪里；更正由 CORE-TASK-176 用，盘点确认由 CORE-TASK-177 用（docs/design/admin-counts-orders/README.md 的表）。 */
+export type ReasonUse = StockAction | "correction" | "count";
 
 const REASON_NAMES: Readonly<Record<string, Text>> = {
   purchase: { zh: "进货", en: "Purchase" },
@@ -113,6 +113,8 @@ const REASON_NAMES: Readonly<Record<string, Text>> = {
   wrong_quantity: { zh: "件数录错", en: "Wrong quantity" },
   wrong_sku: { zh: "选错了 SKU", en: "Wrong SKU" },
   recorded_twice: { zh: "重复录了", en: "Recorded twice" },
+  regular_count: { zh: "定期盘点", en: "Regular count" },
+  numbers_wrong: { zh: "发现数不对", en: "Numbers looked wrong" },
   other: { zh: "其他", en: "Other" },
 };
 
@@ -123,6 +125,7 @@ export const REASON_CODES: Readonly<Record<ReasonUse, readonly string[]>> = {
   restore_available: ["checked_ok", "repaired", "marked_by_mistake", OTHER_REASON],
   write_off: ["damaged", "expired", "lost", OTHER_REASON],
   correction: ["wrong_quantity", "wrong_sku", "recorded_twice", OTHER_REASON],
+  count: ["regular_count", "numbers_wrong", OTHER_REASON],
 };
 
 /** 按代码取名称；不认得的代码原样返回（流水里可能有别处记的代码）。 */

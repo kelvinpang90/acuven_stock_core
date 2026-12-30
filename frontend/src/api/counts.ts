@@ -2,7 +2,10 @@
 // PLATFORM_CHANNELS 第 6.3 节）：开单（POST counts）、盘点单列表（CORE-TASK-157 的 GET counts?pool_id=&status=&after=&limit=）
 // 与查询串互转、读一张单（GET counts/{count_id}）、分次提交点到的数（POST counts/{count_id}/submit），都在 /api/v1/admin 下。
 // 填点到的数的行、浏览器里的检查、正文、回答的归类、标到行上的错误、已提交的 SKU 表（账上的数由点到的减去回答里的
-// d_shelf、d_u 得出）与两页的状态都是导出的纯函数（counts.test.ts），页面只接线。确认与取消由 CORE-TASK-177 做。
+// d_shelf、d_u 得出）与两页的状态都是导出的纯函数（counts.test.ts），页面只接线。
+// 确认与取消（CORE-TASK-177；POST counts/{count_id}/confirm 与 cancel；第 4.2、4.3 节，契约 §6.6）：原因与备注的检查、正文、
+// 确认前对话框里会改几个 SKU、回答的归类（COUNT_STALE、COUNT_BELOW_COMMITMENTS、count_has_no_lines、STATE_CONFLICT）、
+// 三样操作互相挡、确认后看流水的链接，同样是纯函数。
 // 文字返回中英两份（Text），不返回选好语言的字符串。
 
 import { skuCodeInput } from "../components/form";
@@ -11,13 +14,17 @@ import type { Text } from "../lib/lang";
 import { pageParams, type Page } from "../lib/paging";
 import { request, type Answer, type ApiError } from "../lib/request";
 import { pathFor } from "../lib/router";
-import type { SubmissionConfig } from "../lib/submission";
+import { isLocked, type SubmissionConfig, type SubmissionState } from "../lib/submission";
 import { CODE_FORMAT, CODE_REQUIRED, REASON_TOO_LONG, checkReason, type Sku } from "./catalog";
+import { ledgerLinkText, skuLedgerHref } from "./ledger";
 import { SERVICE_UNAVAILABLE, currentSession, requestRelogin, sessionRejection, type CallOptions } from "./session";
 import { baseFailure, type ReadFailure } from "./stock";
 import { codeKey, isLive, type PoolResult, type SkuCodes } from "./stockImports";
 import {
   ENTRIES_KEPT,
+  LEDGER_SKUS_MAX,
+  OTHER_REASON,
+  REASON_CODES,
   enrichLineSku,
   type CodeLookup,
   type LineLookup,
@@ -35,6 +42,14 @@ export function countPath(countId: string): string {
 
 export function countSubmitPath(countId: string): string {
   return `${countPath(countId)}/submit`;
+}
+
+export function countConfirmPath(countId: string): string {
+  return `${countPath(countId)}/confirm`;
+}
+
+export function countCancelPath(countId: string): string {
+  return `${countPath(countId)}/cancel`;
 }
 
 /** 一张单最多 100 个 SKU，一次提交 1 到 100 行；两项件数都是 0 到 1000000（契约 §6.6）。 */
@@ -176,6 +191,9 @@ export interface StockCount {
   readonly note: string | null;
   readonly createdAt: string;
   readonly confirmedAt: string | null;
+  /** 确认的原因代码与备注，确认后才有。 */
+  readonly reasonCode: string | null;
+  readonly confirmNote: string | null;
   readonly cancelledAt: string | null;
   /** 按 `sku_id` 升序。 */
   readonly lines: readonly CountLine[];
@@ -197,7 +215,10 @@ export function readCount(value: unknown): StockCount | null {
   const note = optionalText(value.note);
   const confirmedAt = optionalText(value.confirmed_at);
   const cancelledAt = optionalText(value.cancelled_at);
+  const reasonCode = optionalText(value.reason_code);
+  const confirmNote = optionalText(value.confirm_note);
   if (note === undefined || confirmedAt === undefined || cancelledAt === undefined) return null;
+  if (reasonCode === undefined || confirmNote === undefined) return null;
   const lines: CountLine[] = [];
   for (const raw of value.lines) {
     const line = readLine(raw);
@@ -212,6 +233,8 @@ export function readCount(value: unknown): StockCount | null {
     note: note === "" ? null : note,
     createdAt: created_at,
     confirmedAt,
+    reasonCode: reasonCode === "" ? null : reasonCode,
+    confirmNote: confirmNote === "" ? null : confirmNote,
     cancelledAt,
     lines,
   };
@@ -1037,6 +1060,423 @@ export function lineMarkText(mark: LineMark): Text {
 }
 
 // ======================================================================================
+// 确认与取消（POST counts/{count_id}/confirm、cancel）
+// ======================================================================================
+
+/** 页面上怎么显示这张单：未确认的有表单与确认一块；已确认的是只读的盘点结果；已取消的不显示表。 */
+export type CountMode = "open" | "confirmed" | "cancelled" | "other";
+
+export function countMode(count: StockCount): CountMode {
+  switch (count.status) {
+    case "open":
+    case "confirmed":
+    case "cancelled":
+      return count.status;
+    default:
+      return "other";
+  }
+}
+
+/** 确认与取消结果未知时都只许同键重试，没有放弃（第 4.3 节）。 */
+export const CONFIRM_SUBMISSION: SubmissionConfig = { refKind: null, sameKeyOnly: true };
+export const CANCEL_SUBMISSION: SubmissionConfig = { refKind: null, sameKeyOnly: true };
+
+export type CloseAction = "confirm" | "cancel";
+
+// --- 原因与备注 ---
+
+export interface ConfirmForm {
+  /** 原因的代码；没选为空串。 */
+  readonly reason: string;
+  readonly note: string;
+}
+
+export const EMPTY_CONFIRM_FORM: ConfirmForm = { reason: "", note: "" };
+
+export interface ConfirmCheck {
+  /** 没选原因（或选的不是三个之一）。 */
+  readonly reason: boolean;
+  readonly note: NoteProblem | null;
+  readonly ok: boolean;
+}
+
+/** 原因必选；备注的规则同收货与不可售（CORE-TASK-139）：选“其他”时必填，最多 500 字、没有控制字符。 */
+export function checkConfirmForm(form: ConfirmForm): ConfirmCheck {
+  const reason = !REASON_CODES.count.includes(form.reason);
+  const checked = checkReason(form.note);
+  let note: NoteProblem | null = null;
+  if (!checked.ok) note = checked.error === REASON_TOO_LONG ? "tooLong" : "control";
+  else if (form.reason === OTHER_REASON && checked.value === null) note = "otherNeedsNote";
+  return { reason, note, ok: !reason && note === null };
+}
+
+/** `POST counts/{count_id}/confirm` 的正文；取消没有正文。 */
+export interface ConfirmBody {
+  readonly reason_code: string;
+  readonly note?: string;
+}
+
+export type ConfirmBodyResult = { readonly kind: "invalid"; readonly check: ConfirmCheck } | { readonly kind: "ready"; readonly body: ConfirmBody };
+
+/** 检查过了才拼：备注没填（或只有空白）不带这个键，填了的去首尾空白。 */
+export function buildConfirmBody(form: ConfirmForm): ConfirmBodyResult {
+  const check = checkConfirmForm(form);
+  if (!check.ok) return { kind: "invalid", check };
+  const note = checkReason(form.note);
+  return { kind: "ready", body: { reason_code: form.reason, ...(note.ok && note.value !== null ? { note: note.value } : {}) } };
+}
+
+/** 选“其他”时备注必填，标签不写“可不填”。 */
+export function noteRequired(form: ConfirmForm): boolean {
+  return form.reason === OTHER_REASON;
+}
+
+export async function postConfirmCount(
+  countId: string,
+  body: ConfirmBody,
+  idempotencyKey: string,
+  options: CallOptions = {},
+): Promise<Answer> {
+  return request(countConfirmPath(countId), { ...withCsrf(options), body, idempotencyKey });
+}
+
+export async function postCancelCount(countId: string, idempotencyKey: string, options: CallOptions = {}): Promise<Answer> {
+  return request(countCancelPath(countId), { ...withCsrf(options), idempotencyKey });
+}
+
+// --- 三样操作互相挡 ---
+
+function inFlight(state: SubmissionState): boolean {
+  return state.phase === "submitting" || state.phase === "waiting";
+}
+
+export interface CloseControls {
+  readonly confirmDisabled: boolean;
+  readonly cancelDisabled: boolean;
+  /** 原因与备注只读。 */
+  readonly fieldsLocked: boolean;
+  /** 填点到的数那一块（含重新点）不能点。 */
+  readonly submitBlocked: boolean;
+  /** 一个 SKU 都没提交：写提交后才能确认。 */
+  readonly noLines: boolean;
+}
+
+/**
+ * 确认、取消与提交点到的数：一样在路上或结果未知时，另两样都不能点。`submitLocked` 是提交那一样在路上、结果未知
+ * 或提交前在查编码。一个 SKU 都没提交时确认不能点，取消照样可以；确认结果未知时按钮是同键重试，照样能点。
+ */
+export function closeControls(
+  count: StockCount,
+  submitLocked: boolean,
+  confirm: SubmissionState,
+  cancel: SubmissionState,
+): CloseControls {
+  const noLines = count.lines.length === 0;
+  const confirmLocked = isLocked(confirm);
+  const cancelLocked = isLocked(cancel);
+  return {
+    confirmDisabled: submitLocked || cancelLocked || inFlight(confirm) || (noLines && confirm.phase !== "unknown"),
+    cancelDisabled: submitLocked || confirmLocked || inFlight(cancel),
+    fieldsLocked: submitLocked || confirmLocked || cancelLocked,
+    submitBlocked: confirmLocked || cancelLocked,
+    noLines,
+  };
+}
+
+// --- 确认前的对话框 ---
+
+export interface ConfirmPreview {
+  /** 账面会改的：d_shelf 或 d_u 有一个不是 0（两个正好抵消、账面总数不变的也算）；按表里的先后。 */
+  readonly changed: readonly CountLine[];
+  /** 点到的和账上一样的个数。 */
+  readonly same: number;
+}
+
+export function confirmPreview(count: StockCount): ConfirmPreview {
+  const changed = count.lines.filter(hasDifference);
+  return { changed, same: count.lines.length - changed.length };
+}
+
+/** 对话框里第一句；全都没有差时写账面不会改，不列表。 */
+export function confirmPreviewText(preview: ConfirmPreview): Text {
+  const changed = preview.changed.length;
+  const { same } = preview;
+  if (changed === 0) {
+    return {
+      zh: "点到的和账上都一样，账面不会改。",
+      en: "Everything you counted matches the book. The book balance will not change.",
+    };
+  }
+  const lead: Text = { zh: `有 ${String(changed)} 个 SKU 的账面会改`, en: `The book balance of ${skusEn(changed)} will change.` };
+  if (same === 0) return { zh: `${lead.zh}。`, en: lead.en };
+  return {
+    zh: `${lead.zh}，另外 ${String(same)} 个点到的和账上一样。`,
+    en: `${lead.en} The other ${String(same)} ${same === 1 ? "matches" : "match"}.`,
+  };
+}
+
+/** 填了还没提交的行：有一行不是整行空着的就算。 */
+export function hasUnsubmittedRows(form: CountForm): boolean {
+  return form.rows.some((row) => !isBlankRow(row));
+}
+
+export const UNSUBMITTED_NOT_COUNTED: Text = {
+  zh: "填了还没提交的不算。",
+  en: "Rows you filled in but did not submit are not included.",
+};
+
+export const CONFIRM_DIALOG: { readonly title: Text; readonly after: Text; readonly keep: Text; readonly go: Text } = {
+  title: { zh: "确认这张盘点单？", en: "Confirm this count?" },
+  after: {
+    zh: "确认后不能改，也不能取消。再有出入，另开一张盘点单。",
+    en: "After you confirm, the count cannot be changed or cancelled. If something is still off, open another count.",
+  },
+  keep: { zh: "先不确认", en: "Not now" },
+  go: { zh: "确认盘点", en: "Confirm count" },
+};
+
+export const CANCEL_DIALOG: { readonly title: Text; readonly body: Text; readonly keep: Text; readonly go: Text } = {
+  title: { zh: "取消这张盘点单？", en: "Cancel this count?" },
+  body: {
+    zh: "已提交的点数会丢掉，账面不变。取消后不能恢复。",
+    en: "The submitted counts are lost and stock does not change. This cannot be undone.",
+  },
+  keep: { zh: "先不取消", en: "Keep it" },
+  go: { zh: "取消盘点单", en: "Cancel count" },
+};
+
+// --- 回答 ---
+
+/** COUNT_BELOW_COMMITMENTS 的一项：按点数改账之后的数（服务端给的）与还差几件。 */
+export interface CommitmentShortfall {
+  readonly skuId: string;
+  readonly stockBalance: number;
+  readonly reserved: number;
+  readonly unavailable: number;
+  readonly shortfall: number;
+}
+
+function readShortfalls(value: unknown): CommitmentShortfall[] {
+  if (!Array.isArray(value)) return [];
+  const items: CommitmentShortfall[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const { sku_id, stock_balance, reserved, unavailable, shortfall } = item;
+    if (!isText(sku_id) || !isInt(stock_balance) || !isInt(reserved) || !isInt(unavailable) || !isInt(shortfall)) continue;
+    items.push({ skuId: sku_id, stockBalance: stock_balance, reserved, unavailable, shortfall });
+  }
+  return items;
+}
+
+export type CloseOutcome =
+  | { readonly kind: "none" }
+  /** 确认或取消成功；`replayed` 是同键重试得到的重放。 */
+  | { readonly kind: "done"; readonly action: CloseAction; readonly replayed: boolean }
+  /** COUNT_STALE：这几个 SKU 要重新点。 */
+  | { readonly kind: "stale"; readonly skuIds: readonly string[]; readonly requestId: string | null }
+  /** COUNT_BELOW_COMMITMENTS：先处理缺货的订单，再直接确认。 */
+  | { readonly kind: "belowCommitments"; readonly skus: readonly CommitmentShortfall[]; readonly requestId: string | null }
+  /** 422 count_has_no_lines：还没有提交。 */
+  | { readonly kind: "noLines"; readonly requestId: string | null }
+  /** 其余确定没有生效的。 */
+  | { readonly kind: "rejected"; readonly title: Text; readonly detail: Text | null; readonly requestId: string | null };
+
+export const NO_CLOSE_OUTCOME: CloseOutcome = { kind: "none" };
+
+export interface CloseStep {
+  readonly outcome: CloseOutcome;
+  /** 回答里的盘点单：换掉页面上的。 */
+  readonly count: StockCount | null;
+  /** 要重读这张单（成功而读不出、STATE_CONFLICT）。 */
+  readonly reread: boolean;
+  /** STATE_CONFLICT：别人刚确认或取消；页面上方写你这次没有生效。 */
+  readonly conflict: { readonly requestId: string | null } | null;
+  readonly notFound: boolean;
+  /** COUNT_STALE 要标“要重新点”的 SKU；null 是不动现有的标记。 */
+  readonly stale: readonly string[] | null;
+}
+
+function closeStepOf(outcome: CloseOutcome, extra: Partial<Omit<CloseStep, "outcome">> = {}): CloseStep {
+  return {
+    outcome,
+    count: extra.count ?? null,
+    reread: extra.reread ?? false,
+    conflict: extra.conflict ?? null,
+    notFound: extra.notFound ?? false,
+    stale: extra.stale ?? null,
+  };
+}
+
+/** 确定没有生效：原因加“没有确认”或“没有取消”。 */
+export function notClosedText(action: CloseAction, base: Text): Text {
+  const zh = base.zh.replace(/[。：:]+$/, "");
+  return action === "confirm"
+    ? { zh: `${zh}，没有确认`, en: `${stripEnd(base.en)}. The count was not confirmed.` }
+    : { zh: `${zh}，没有取消`, en: `${stripEnd(base.en)}. The count was not cancelled.` };
+}
+
+/** 得到一次回答之后显示什么、要不要重读。进行中与结果未知看提交键的阶段，这里不写。被拒时填的原因与备注都留着。 */
+export function closeStep(action: CloseAction, answer: Answer): CloseStep {
+  switch (answer.kind) {
+    case "success": {
+      const count = readCount(answer.data);
+      return closeStepOf({ kind: "done", action, replayed: answer.replayed }, { count, reread: count === null, stale: [] });
+    }
+    case "business": {
+      const { error, requestId } = answer;
+      const details = detailsOf(error);
+      switch (error.code) {
+        case "COUNT_STALE": {
+          const skuIds = textList(details.sku_ids);
+          return closeStepOf({ kind: "stale", skuIds, requestId }, { stale: skuIds });
+        }
+        case "COUNT_BELOW_COMMITMENTS":
+          return closeStepOf({ kind: "belowCommitments", skus: readShortfalls(details.skus), requestId });
+        case "STATE_CONFLICT":
+          return closeStepOf(NO_CLOSE_OUTCOME, { reread: true, conflict: { requestId } });
+        case "COUNT_NOT_FOUND":
+          return closeStepOf(NO_CLOSE_OUTCOME, { notFound: true });
+        case "INVALID_REQUEST":
+          if (details.reason === "count_has_no_lines") return closeStepOf({ kind: "noLines", requestId });
+          return closeStepOf({ kind: "rejected", title: notClosedText(action, errorText(error.code)), detail: rawDetail(error), requestId });
+        default:
+          return closeStepOf({
+            kind: "rejected",
+            title: notClosedText(action, errorText(error.code)),
+            detail: action === "confirm" ? ENTRIES_KEPT : null,
+            requestId,
+          });
+      }
+    }
+    case "notApplied":
+      return closeStepOf({
+        kind: "rejected",
+        title: notClosedText(action, notAppliedBase(answer)),
+        detail: action === "confirm" ? ENTRIES_KEPT : null,
+        requestId: answer.requestId,
+      });
+    case "session":
+      return closeStepOf({ kind: "rejected", title: sessionBase(answer), detail: null, requestId: answer.requestId });
+    case "inProgress":
+    case "unknown":
+      return closeStepOf(NO_CLOSE_OUTCOME);
+  }
+}
+
+/** COUNT_STALE：几个 SKU 要重新点，只重新点标出的。 */
+export function staleNotice(skus: number): NoticeText {
+  const one = skus === 1;
+  return {
+    title: {
+      zh: `没有确认：有 ${String(skus)} 个 SKU 要重新点`,
+      en: `Not confirmed: ${skusEn(skus)} must be counted again`,
+    },
+    detail: {
+      zh: `提交点数之后，${one ? "它" : "它们"}的账面被别的盘点或更正改过。只重新点标出的，别的不用动。`,
+      en: `Another count or a correction changed ${one ? "its" : "their"} book balance after you submitted. Count only the marked ${
+        one ? "SKU" : "SKUs"
+      } again. Leave the others.`,
+    },
+  };
+}
+
+/** 已提交的表里标在 SKU 下面。 */
+export const STALE_MARK: Text = { zh: "要重新点", en: "Count again" };
+
+/** COUNT_BELOW_COMMITMENTS：点到的不够已经卖出的；先处理缺货的订单，再直接确认，不用重新点（去平台订单的链接由 CORE-TASK-141 加）。 */
+export function belowCommitmentsNotice(skus: number): NoticeText {
+  return {
+    title: {
+      zh: `没有确认：有 ${String(skus)} 个 SKU 点到的不够已经卖出的`,
+      en: `Not confirmed: for ${skusEn(skus)}, you counted fewer than already sold`,
+    },
+    detail: {
+      zh: "先处理缺货的订单，再直接点“确认盘点”，不用重新点数。",
+      en: "Deal with the orders you cannot fill, then choose “Confirm count”. You do not need to count again.",
+    },
+  };
+}
+
+export const NO_LINES_NOTICE: NoticeText = {
+  title: { zh: "没有确认：还没有提交任何 SKU", en: "Not confirmed: no SKUs have been submitted yet" },
+  detail: { zh: "先提交点到的数，再确认。", en: "Submit counts first, then confirm." },
+};
+
+/** 一个 SKU 都没提交时确认一块里那句。 */
+export const NO_LINES_HINT: Text = {
+  zh: "还没有提交任何 SKU，提交后才能确认。",
+  en: "No SKUs submitted yet. Submit counts before you confirm.",
+};
+
+/** 结果未知时确认一块上面的提示：按钮是同键重试与重新读取这张单。 */
+export function closeUnknownNotice(action: CloseAction): NoticeText {
+  return {
+    title:
+      action === "confirm"
+        ? { zh: "不知道盘点单有没有确认", en: "We do not know if the count was confirmed" }
+        : { zh: "不知道盘点单有没有取消", en: "We do not know if the count was cancelled" },
+    detail: {
+      zh: "用同一提交重试是安全的：已经生效就显示当时的结果，没有生效就执行一次。",
+      en: "Retrying the same submission is safe. If it went through, you see that result. If not, it runs once.",
+    },
+  };
+}
+
+/** 重新提交过的 SKU 去掉“要重新点”。 */
+export function clearStale(stale: readonly string[], submitted: readonly string[]): readonly string[] {
+  if (stale.length === 0) return stale;
+  const done = new Set(submitted);
+  return stale.filter((id) => !done.has(id));
+}
+
+// --- 确认之后 ---
+
+/** 刚确认成功的绿色提示：改了几个 SKU，可用变少的点开 SKU 看未分配。 */
+export function confirmedNotice(changed: number): NoticeText {
+  if (changed === 0) {
+    return {
+      title: { zh: "盘点已确认，账面没有改", en: "Count confirmed. Stock did not change" },
+      detail: { zh: "点到的和账上都一样。", en: "Everything you counted matched the book." },
+    };
+  }
+  return {
+    title: { zh: "盘点已确认，账面已改", en: "Count confirmed. Stock updated" },
+    detail: {
+      zh: `改了 ${String(changed)} 个 SKU。可用变少的，点开 SKU 看未分配有没有小于 0。`,
+      en: `${skusEn(changed)} changed. If available stock went down, open the SKU and check that unallocated is not below 0.`,
+    },
+  };
+}
+
+export const CANCELLED_NOTICE: Text = { zh: "这张盘点单已取消，账面没有改", en: "This count was cancelled. Stock did not change" };
+
+export const RESULT_HINT: Text = {
+  zh: "“差”加到确认时的账面上，所以点数之后的收货和销售都还在。",
+  en: "“Diff” was added to the book balance at confirmation, so receipts and sales after counting are kept.",
+};
+
+export function stockOverviewHref(): string {
+  return pathFor("stock");
+}
+
+export interface CountLedgerLink {
+  readonly skuId: string;
+  readonly href: string;
+  readonly text: Text;
+}
+
+/** 确认后有差的 SKU 各一个看流水的链接：带 sku_id，时间选最近 7 天；按表里的先后，最多 5 个。编码没读到的写 ID。 */
+export function countLedgerLinks(count: StockCount, codes: SkuCodes): CountLedgerLink[] {
+  return count.lines
+    .filter(hasDifference)
+    .slice(0, LEDGER_SKUS_MAX)
+    .map((line) => {
+      const sku = codes.kind === "ok" ? codes.skus.get(line.skuId) : undefined;
+      return { skuId: line.skuId, href: skuLedgerHref(line.skuId, "7d"), text: ledgerLinkText(sku?.skuCode ?? line.skuId) };
+    });
+}
+
+// ======================================================================================
 // 盘点单页的状态
 // ======================================================================================
 
@@ -1059,6 +1499,15 @@ export interface CountPageState {
   readonly sentBody: SubmitBody | null;
   /** 重新点之后要把光标移到哪一行；`n` 每次递增，同一行再点一次也会移。 */
   readonly focus: { readonly key: number; readonly n: number } | null;
+  /** 确认盘点一块的原因与备注。 */
+  readonly confirmForm: ConfirmForm;
+  /** 点过确认而检查没过。 */
+  readonly confirmErrors: boolean;
+  readonly closeOutcome: CloseOutcome;
+  /** 发出过的确认正文：同键重试时原样再发。 */
+  readonly sentConfirm: ConfirmBody | null;
+  /** COUNT_STALE 标出的 sku_id：已提交的表里标“要重新点”，重新提交过的去掉。 */
+  readonly stale: readonly string[];
 }
 
 export const INITIAL_COUNT_PAGE: CountPageState = {
@@ -1072,6 +1521,11 @@ export const INITIAL_COUNT_PAGE: CountPageState = {
   outcome: NO_SUBMIT_OUTCOME,
   sentBody: null,
   focus: null,
+  confirmForm: EMPTY_CONFIRM_FORM,
+  confirmErrors: false,
+  closeOutcome: NO_CLOSE_OUTCOME,
+  sentConfirm: null,
+  stale: [],
 };
 
 export type CountPageAction =
@@ -1088,7 +1542,12 @@ export type CountPageAction =
   | { readonly type: "sent"; readonly body: SubmitBody }
   | { readonly type: "answered"; readonly step: SubmitStep }
   | { readonly type: "recount"; readonly sku: LineSku }
-  | { readonly type: "mergedCodes"; readonly codes: ReadonlyMap<string, string> };
+  | { readonly type: "mergedCodes"; readonly codes: ReadonlyMap<string, string> }
+  | { readonly type: "confirmForm"; readonly form: ConfirmForm }
+  | { readonly type: "confirmInvalid" }
+  /** 发出确认（带正文）或取消（正文为 null）。 */
+  | { readonly type: "closeSent"; readonly action: CloseAction; readonly body: ConfirmBody | null }
+  | { readonly type: "closeAnswered"; readonly step: CloseStep };
 
 /** 改了哪一行（编码或件数），那一行标的服务端错误就清掉；移除的行一并去掉。 */
 export function clearRowMarks(marks: LineMarks, before: CountForm, after: CountForm): LineMarks {
@@ -1106,6 +1565,12 @@ export function clearRowMarks(marks: LineMarks, before: CountForm, after: CountF
 
 function answered(state: CountPageState, result: SubmitStep): CountPageState {
   let next: CountPageState = { ...state, outcome: result.outcome, marks: result.marks ?? state.marks };
+  if (result.outcome.kind === "submitted" && state.sentBody !== null) {
+    // 重新提交过的去掉“要重新点”；标出的都重新点过了，上面那句也去掉。
+    const stale = clearStale(state.stale, state.sentBody.skus.map((sku) => sku.sku_id));
+    const closeOutcome = state.closeOutcome.kind === "stale" && stale.length === 0 ? NO_CLOSE_OUTCOME : state.closeOutcome;
+    next = { ...next, stale, closeOutcome };
+  }
   if (result.clearRows) next = { ...next, form: emptyCountForm(), showErrors: false, sentBody: null, focus: null };
   if (result.count !== null) next = { ...next, load: { kind: "ok", count: result.count } };
   if (result.notFound) next = { ...next, load: { kind: "notFound" } };
@@ -1150,7 +1615,28 @@ export function countPageReducer(state: CountPageState, action: CountPageAction)
       }
       return { ...state, marks };
     }
+    case "confirmForm":
+      return { ...state, confirmForm: action.form };
+    case "confirmInvalid":
+      return { ...state, confirmErrors: true };
+    case "closeSent":
+      return {
+        ...state,
+        confirmErrors: false,
+        closeOutcome: NO_CLOSE_OUTCOME,
+        sentConfirm: action.action === "confirm" ? action.body : state.sentConfirm,
+      };
+    case "closeAnswered":
+      return closeAnswered(state, action.step);
   }
+}
+
+function closeAnswered(state: CountPageState, result: CloseStep): CountPageState {
+  let next: CountPageState = { ...state, closeOutcome: result.outcome, stale: result.stale ?? state.stale };
+  if (result.count !== null) next = { ...next, load: { kind: "ok", count: result.count } };
+  if (result.notFound) next = { ...next, load: { kind: "notFound" } };
+  if (result.conflict !== null) next = { ...next, outcome: { kind: "stateConflict", requestId: result.conflict.requestId } };
+  return next;
 }
 
 // ======================================================================================

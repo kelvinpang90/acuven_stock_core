@@ -3920,3 +3920,78 @@ a:focus-visible {
     order: -1;
   }
 }
+
+/* --- 盘点的确认与取消（外观照 docs/design/admin-counts-orders/ 的 CountConfirm、CountConfirmPhone、CountDone、
+   CountDonePhone 与 CountStates 里确认与取消的几格）；对话框沿用 confirm-dialog --- */
+
+.count-diff-zero {
+  color: #4c5672;
+}
+
+/* COUNT_STALE 标出的 SKU：编码与名称下面一行红字。 */
+.count-stale {
+  display: block;
+  color: #8f1d13;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* 原因与备注两格。 */
+.stock-ops-fields.count-confirm-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.count-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+/* 点到的不够已经卖出的：提示条下面是按点数改账之后的数。 */
+.count-below {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.count-below-table tbody tr:last-child > th,
+.count-below-table tbody tr:last-child > td,
+.count-preview-table tbody tr:last-child > th,
+.count-preview-table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+.sku-table .count-shortfall {
+  font-weight: 700;
+}
+
+/* 盘点结果：六项三栏。 */
+.count-meta.count-result-meta {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+.count-result-hint {
+  margin: 0;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+/* 手机：原因与备注、盘点结果的六项各占一行；两个按钮占满一行、上下排。 */
+@media (max-width: 640px) {
+  .stock-ops-fields.count-confirm-fields,
+  .count-meta.count-result-meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .count-confirm-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .count-confirm-actions .btn {
+    width: 100%;
+  }
+}
