@@ -1,11 +1,37 @@
 import { describe, expect, it } from "vitest";
 
 import { PAGE_LIMIT, firstPage } from "../lib/paging";
+import type { Answer } from "../lib/request";
+import type { IdSource } from "../lib/submission";
 import {
   ALREADY_DONE,
   ATTENTION_FLAGS,
+  COUNT_LINK,
+  HELD_CONFLICT_REASONS,
+  HELD_OPERATIONS,
   INITIAL_ORDER,
   INITIAL_ORDERS,
+  NO_HELD_OUTCOME,
+  RECEIVING_LINK,
+  canStartHeld,
+  heldAfterReread,
+  heldAnswered,
+  heldConflictText,
+  heldControls,
+  heldDoneNotice,
+  heldNextStep,
+  heldOperationPath,
+  heldReason,
+  heldStep,
+  notDoneText,
+  openHeld,
+  orderReplaced,
+  postHeldOperation,
+  primaryOperation,
+  resendHeld,
+  settleHeldOutcome,
+  startHeld,
+  type HeldSubmission,
   LEDGER_NOT_ACCEPTED,
   LEDGER_REJECTED,
   NOT_DEDUCTED,
@@ -60,7 +86,7 @@ import {
   type OrdersResult,
 } from "./platformOrders";
 import { POOLS_PATH } from "./stock";
-import type { SkusResult } from "./listings";
+import type { PlatformChannel, SkusResult } from "./listings";
 import { readSku } from "./catalog";
 
 const SHOPEE = "chn_01JFZ8M3Q7K2V9T4X6B0C5D1E1";
@@ -835,5 +861,402 @@ describe("买了什么", () => {
       detailData({ lines: [lineData(), lineData({ platform_line_id: "2" }), lineData({ platform_line_id: "3", sku_id: null })] }),
     );
     expect(lineSkuIds(detail?.lines ?? [])).toEqual([SKU_A]);
+  });
+});
+
+// --- 待处理单的三个操作 ---
+
+function detail(overrides: Record<string, unknown> = {}): OrderDetail {
+  const value = readOrderDetail(detailData(overrides));
+  if (value === null) throw new Error("样例详情没解析出来");
+  return value;
+}
+
+/** 每次给一个新键：adm:K1、adm:K2…… */
+function counter(): IdSource {
+  let n = 0;
+  return {
+    key: () => {
+      n += 1;
+      return `adm:K${String(n)}`;
+    },
+    ref: () => "ref",
+  };
+}
+
+function must(state: HeldSubmission | null): HeldSubmission {
+  if (state === null) throw new Error("这个操作应当能发");
+  return state;
+}
+
+function success(data: unknown, replayed = false): Answer {
+  return { kind: "success", status: 200, data, requestId: "req_ok", replayed };
+}
+
+function business(status: number, code: string, details: unknown = null): Answer {
+  return { kind: "business", status, error: { code, message: "rejected", retryable: false, details }, requestId: "req_b", replayed: false };
+}
+
+const NOT_APPLIED: Answer = {
+  kind: "notApplied",
+  status: 503,
+  code: "UNAVAILABLE",
+  error: { code: "UNAVAILABLE", message: "service unavailable", retryable: true, details: null },
+  requestId: "req_n",
+  retryAfterSeconds: null,
+};
+const SESSION_401: Answer = { kind: "session", status: 401, detail: "not_authenticated", requestId: null };
+const UNKNOWN: Answer = { kind: "unknown", status: 500, reason: "server_error", requestId: "req_u" };
+const IN_PROGRESS: Answer = {
+  kind: "inProgress",
+  status: 409,
+  error: { code: "REQUEST_IN_PROGRESS", message: "in progress", retryable: true, details: null },
+  requestId: null,
+  retryAfterSeconds: 2,
+};
+
+function heldData(platformOrder: unknown, result: string | null = "applied"): Record<string, unknown> {
+  return { event_row_id: "pev_01JFZ8M3Q7K2V9T4X6B0C5D1E9", result, result_code: null, platform_order: platformOrder };
+}
+
+describe("三个操作的请求", () => {
+  it("路径在 /api/v1/admin/platform-orders/{行 ID} 下，POST、没有正文、带提交键", async () => {
+    for (const operation of HELD_OPERATIONS) {
+      const calls: { url: string; init: RequestInit }[] = [];
+      const send = (url: string, init: RequestInit): Promise<Response> => {
+        calls.push({ url, init });
+        return Promise.resolve(new Response(JSON.stringify({ data: heldData(detailData()), request_id: "req_ok" }), { status: 200 }));
+      };
+      const answer = await postHeldOperation(ROW_ID, operation, "adm:KEY", { fetch: send as unknown as typeof fetch });
+      expect(answer.kind).toBe("success");
+      expect(calls).toHaveLength(1);
+      const call = calls[0];
+      if (call === undefined) throw new Error("没有发出请求");
+      expect(call.url).toBe(`/api/v1/admin/platform-orders/${ROW_ID}/${operation}`);
+      expect(call.url).toBe(heldOperationPath(ROW_ID, operation));
+      expect(call.init.method).toBe("POST");
+      expect(call.init.body).toBeUndefined();
+      expect((call.init.headers as Record<string, string>)["Idempotency-Key"]).toBe("adm:KEY");
+    }
+  });
+});
+
+describe("三个按钮共用一个提交键", () => {
+  it("确定没有生效之后点同一个用原键，换一个先换新键：同一个键不会用在两个操作上", () => {
+    const ids = counter();
+    const first = must(startHeld(openHeld(ids), "retry", ids));
+    expect(first.submission.key).toBe("adm:K1");
+    const failed = heldAnswered(first, NOT_APPLIED, ids);
+    expect(failed.submission.phase).toBe("notApplied");
+    expect(HELD_OPERATIONS.every((operation) => canStartHeld(failed, operation))).toBe(true);
+    const again = must(startHeld(failed, "retry", ids));
+    expect(again.submission.key).toBe("adm:K1");
+    const close = must(startHeld(heldAnswered(again, NOT_APPLIED, ids), "close", ids));
+    expect(close.submission.key).toBe("adm:K2");
+    expect(close.operation).toBe("close");
+  });
+
+  it("会话类拒绝之后同样：点同一个用原键，换一个换新键", () => {
+    const ids = counter();
+    const rejected = heldAnswered(must(startHeld(openHeld(ids), "resume", ids)), SESSION_401, ids);
+    expect(rejected.submission.phase).toBe("session");
+    expect(heldControls(rejected).locked).toBe(false);
+    expect(must(startHeld(rejected, "resume", ids)).submission.key).toBe("adm:K1");
+    expect(must(startHeld(rejected, "retry", ids)).submission.key).toBe("adm:K2");
+  });
+
+  it("成功或确定的业务结果之后换新键", () => {
+    const ids = counter();
+    const ok = heldAnswered(must(startHeld(openHeld(ids), "retry", ids)), success(heldData(null)), ids);
+    expect(must(startHeld(ok, "retry", ids)).submission.key).toBe("adm:K2");
+    const conflict = heldAnswered(must(startHeld(ok, "close", ids)), business(409, "STATE_CONFLICT", { reason: "not_held" }), ids);
+    expect(must(startHeld(conflict, "close", ids)).submission.key).toBe("adm:K3");
+  });
+
+  it("一个在路上时三个都不能点，它的按钮写处理中；进行中等够了同键重发", () => {
+    const ids = counter();
+    const sent = must(startHeld(openHeld(ids), "resume", ids));
+    expect(heldControls(sent)).toEqual({ locked: true, busy: "resume", unknown: null });
+    expect(HELD_OPERATIONS.some((operation) => canStartHeld(sent, operation))).toBe(false);
+    expect(startHeld(sent, "retry", ids)).toBeNull();
+    const waiting = heldAnswered(sent, IN_PROGRESS, ids);
+    expect(heldControls(waiting).locked).toBe(true);
+    const resent = resendHeld(waiting);
+    expect(resent.submission.phase).toBe("submitting");
+    expect(resent.submission.key).toBe("adm:K1");
+  });
+
+  it("结果未知：只许同键重试同一个操作，另两个不能点", () => {
+    const ids = counter();
+    const unknown = heldAnswered(must(startHeld(openHeld(ids), "close", ids)), UNKNOWN, ids);
+    expect(heldControls(unknown)).toEqual({ locked: true, busy: null, unknown: "close" });
+    expect(canStartHeld(unknown, "retry")).toBe(false);
+    expect(canStartHeld(unknown, "resume")).toBe(false);
+    expect(startHeld(unknown, "retry", ids)).toBeNull();
+    const retried = must(startHeld(unknown, "close", ids));
+    expect(retried.submission.key).toBe("adm:K1");
+    expect(retried.submission.phase).toBe("submitting");
+  });
+
+  it("重新读取：不是待处理就收起（新的提交），还是待处理留着原来那次", () => {
+    const ids = counter();
+    const unknown = heldAnswered(must(startHeld(openHeld(ids), "retry", ids)), UNKNOWN, ids);
+    expect(heldAfterReread(unknown, summary({ stage: "held" }), ids)).toBe(unknown);
+    const settled = heldAfterReread(unknown, summary({ stage: "committed", attention: null, attention_code: null }), ids);
+    expect(settled.operation).toBeNull();
+    expect(settled.submission.phase).toBe("editing");
+    expect(settled.submission.key).toBe("adm:K2");
+    expect(heldControls(settled)).toEqual({ locked: false, busy: null, unknown: null });
+    // 在路上的不动。
+    const sent = must(startHeld(openHeld(ids), "retry", ids));
+    expect(heldAfterReread(sent, summary({ stage: "cancelled" }), ids)).toBe(sent);
+  });
+});
+
+describe("主按钮与下一步", () => {
+  it("标记是 unmapped 的主按钮是继续处理，其余（含没有标记）是重试", () => {
+    expect(primaryOperation("unmapped")).toBe("resume");
+    for (const flag of ATTENTION_FLAGS.filter((value) => value !== "unmapped")) {
+      expect(primaryOperation(flag)).toBe("retry");
+    }
+    expect(primaryOperation(null)).toBe("retry");
+    expect(primaryOperation("something_new")).toBe("retry");
+  });
+
+  it("每种标记的下一步", () => {
+    expect(heldNextStep("unmapped", null)).toEqual({ zh: "先去挂上，再点“继续处理”。", en: "Link it first, then choose “Resume”." });
+    expect(heldNextStep("core_rejected", "INSUFFICIENT_STOCK")).toEqual({
+      zh: "平台上已经卖出，这里没扣成。先补货，或在平台上取消，再选一个。",
+      en: "It is sold on the platform, but stock could not be deducted here. Restock or cancel it on the platform, then choose one.",
+    });
+    expect(heldNextStep("core_rejected", "SKU_INACTIVE").zh).toBe("库存账没有接受这张单。照卖家后台核对之后重试；平台上已经取消的，关闭。");
+    expect(heldNextStep("defect", null).en).toBe("Send the order ID to the developer. If it is cancelled on the platform, you can close it.");
+    for (const flag of ["unknown_line", "stage_conflict", "invalid_request"]) {
+      expect(heldNextStep(flag, null)).toEqual({
+        zh: "照卖家后台核对下面的经过，再选一个。",
+        en: "Check the history below against the seller center, then choose one.",
+      });
+    }
+    expect(heldNextStep(null, null).zh).toBe("照卖家后台核对下面的经过，再选一个。");
+  });
+
+  it("原因：没挂上 SKU 的照视觉稿另写并给去平台商品页，库存不够同详情的提示", () => {
+    const unmapped = heldReason(summary({ attention: "unmapped", attention_code: null }));
+    expect(unmapped.title).toEqual({
+      zh: "有平台商品没挂上 SKU，还没扣库存",
+      en: "A listing is not linked to a SKU. Nothing deducted yet",
+    });
+    expect(unmapped.codes).toEqual(["unmapped"]);
+    expect(unmapped.listingsLink).toBe(true);
+    const short = heldReason(summary());
+    expect(short.title).toEqual({ zh: "库存不够，还没扣库存", en: "Not enough stock. Nothing deducted yet" });
+    expect(short.codes).toEqual(["core_rejected", "INSUFFICIENT_STOCK"]);
+    expect(short.listingsLink).toBe(false);
+    expect(heldReason(summary({ attention: null, attention_code: null })).title).toEqual({ zh: "还没扣库存", en: "Nothing deducted yet" });
+  });
+});
+
+describe("得到回答后的一句", () => {
+  const committed = summary({ stage: "committed", attention: null, attention_code: null });
+
+  it("重试后已确认：库存已扣", () => {
+    expect(heldDoneNotice("retry", "applied", false, committed)).toEqual({
+      tone: "success",
+      title: { zh: "库存已扣，订单已确认", en: "Stock deducted. Order confirmed" },
+      detail: null,
+      links: [],
+      replayed: false,
+    });
+  });
+
+  it("重试后仍不够：仍在待处理，给去收货、去盘点", () => {
+    const notice = heldDoneNotice("retry", "held", false, summary());
+    expect(notice.tone).toBe("warning");
+    expect(notice.title).toEqual({ zh: "还是库存不够，订单仍在待处理", en: "Still not enough stock. The order stays held" });
+    expect(notice.detail).toEqual({ zh: "先收货或盘点，再重试。", en: "Record a receipt or count stock, then retry." });
+    expect(notice.links).toEqual([RECEIVING_LINK, COUNT_LINK]);
+    expect(RECEIVING_LINK.href).toBe("/admin/receipts/new");
+    expect(COUNT_LINK.href).toBe("/admin/counts/new");
+  });
+
+  it("继续处理后还是待处理：写新的原因", () => {
+    const short = heldDoneNotice("resume", "held", false, summary());
+    expect(short.title).toEqual({ zh: "库存不够，订单仍在待处理", en: "Not enough stock. The order stays held" });
+    expect(short.links).toEqual([RECEIVING_LINK, COUNT_LINK]);
+    const rejected = heldDoneNotice("retry", "held", false, summary({ attention_code: "SKU_INACTIVE" }));
+    expect(rejected.title).toEqual({ zh: "没扣成库存，订单仍在待处理", en: "Stock not deducted. The order stays held" });
+    expect(rejected.links).toEqual([]);
+  });
+
+  it("继续处理后回到未付款或已确认各一句", () => {
+    const unpaid = summary({ stage: "unpaid", attention: null, attention_code: null, ready_at: null });
+    expect(heldDoneNotice("resume", "applied", false, unpaid).title).toEqual({
+      zh: "已接着处理，订单回到未付款",
+      en: "Resumed. The order is back to unpaid",
+    });
+    expect(heldDoneNotice("resume", "applied", false, committed).title).toEqual({
+      zh: "已接着处理，库存已扣，订单已确认",
+      en: "Resumed. Stock deducted and order confirmed",
+    });
+  });
+
+  it("关闭后：已取消，配额没有加回", () => {
+    const notice = heldDoneNotice("close", "applied", false, summary({ stage: "cancelled" }));
+    expect(notice.tone).toBe("success");
+    expect(notice.title).toEqual({ zh: "已关闭，订单变成已取消", en: "Closed. The order is now cancelled" });
+    expect(notice.detail).toEqual({
+      zh: "占用的配额没有加回。要在平台上多卖，点开 SKU 改配额。",
+      en: "Its quota was not returned. To sell more on the platform, open the SKU and change the quota.",
+    });
+  });
+
+  it("带重放标记的另写这次提交之前已成功", () => {
+    expect(heldDoneNotice("retry", "applied", true, committed).replayed).toBe(true);
+    expect(heldDoneNotice("retry", "held", true, summary()).replayed).toBe(true);
+    expect(heldDoneNotice("close", "applied", true, summary({ stage: "cancelled" })).replayed).toBe(true);
+  });
+
+  it("对不上的组合：写订单现在的阶段", () => {
+    expect(heldDoneNotice("retry", "applied", false, summary({ stage: "cancelled" })).title).toEqual({
+      zh: "已处理，订单现在是已取消",
+      en: "Done. The order is now cancelled",
+    });
+    const attention = heldDoneNotice("close", "attention", false, summary({ stage: "cancelled" }));
+    expect(attention.tone).toBe("warning");
+    expect(attention.title.zh).toBe("这次处理没有生效，订单现在是已取消");
+  });
+});
+
+describe("回答的归类", () => {
+  it("成功：用回答里的订单换掉整页，并写那一句", () => {
+    const step = heldStep("retry", success(heldData(detailData({ stage: "committed", attention: null, attention_code: null }))));
+    expect(step.order?.stage).toBe("committed");
+    expect(step.reread).toBe(false);
+    expect(step.outcome).toEqual({ kind: "done", notice: heldDoneNotice("retry", "applied", false, step.order ?? committedOrder()) });
+  });
+
+  it("成功而回答里没有订单：重读之后再按读到的阶段写", () => {
+    const step = heldStep("close", success(heldData(null), true));
+    expect(step.order).toBeNull();
+    expect(step.reread).toBe(true);
+    expect(step.outcome).toEqual({ kind: "awaiting", operation: "close", result: "applied", replayed: true });
+    const settled = settleHeldOutcome(step.outcome, summary({ stage: "cancelled" }));
+    expect(settled).toEqual({ kind: "done", notice: heldDoneNotice("close", "applied", true, summary({ stage: "cancelled" })) });
+    expect(settleHeldOutcome(NO_HELD_OUTCOME, summary())).toBe(NO_HELD_OUTCOME);
+  });
+
+  it("404 换成没有这张订单", () => {
+    const step = heldStep("resume", business(404, "PLATFORM_ORDER_NOT_FOUND"));
+    expect(step.notFound).toBe(true);
+    expect(step.outcome).toEqual(NO_HELD_OUTCOME);
+  });
+
+  it("STATE_CONFLICT 的五种原因各一句，not_held 会重读", () => {
+    const expected: Record<string, { zh: string; en: string; detail: { zh: string; en: string } | null }> = {
+      not_retryable: {
+        zh: "没有重试：先挂上平台商品，再点“继续处理”",
+        en: "Not retried: link the listing first, then choose “Resume”",
+        detail: null,
+      },
+      not_unmapped: {
+        zh: "没有继续处理：这张单不是因为没挂上 SKU，请点“重试”",
+        en: "Not resumed: the listing is already linked. Choose “Retry”",
+        detail: null,
+      },
+      still_unmapped: {
+        zh: "没有继续处理：还有平台商品没挂上 SKU",
+        en: "Not resumed: a listing is still not linked to a SKU",
+        detail: null,
+      },
+      not_held: {
+        zh: "没有处理：这张单已经不是待处理",
+        en: "Nothing done: this order is no longer held",
+        detail: { zh: "已换成最新的内容。", en: "The page now shows the latest version." },
+      },
+      events_pending: {
+        zh: "没有处理：这张单还有没处理完的事件",
+        en: "Nothing done: this order has events still being processed",
+        detail: { zh: "过几分钟再试。", en: "Try again in a few minutes." },
+      },
+    };
+    expect(HELD_CONFLICT_REASONS).toHaveLength(5);
+    for (const reason of HELD_CONFLICT_REASONS) {
+      const want = expected[reason];
+      if (want === undefined) throw new Error(`没有写 ${reason}`);
+      expect(heldConflictText(reason)).toEqual({ title: { zh: want.zh, en: want.en }, detail: want.detail });
+      const step = heldStep("retry", business(409, "STATE_CONFLICT", { reason, stage: "held", attention: "unmapped" }));
+      expect(step.outcome).toEqual({
+        kind: "rejected",
+        rejection: { title: { zh: want.zh, en: want.en }, detail: want.detail, requestId: "req_b" },
+      });
+      expect(step.reread).toBe(reason === "not_held");
+      expect(step.order).toBeNull();
+    }
+  });
+
+  it("其余的码用 errorText，前面写没有重试、没有继续处理或没有关闭", () => {
+    const other = heldStep("close", business(409, "STATE_CONFLICT", { reason: "something_else" }));
+    expect(other.outcome).toEqual({
+      kind: "rejected",
+      rejection: {
+        title: {
+          zh: "没有关闭：对象的状态已经变了：重新读取最新状态再处理",
+          en: "Not closed: the status has already changed. Reload the latest status, then decide what to do.",
+        },
+        detail: null,
+        requestId: "req_b",
+      },
+    });
+    const invalid = heldStep("retry", business(422, "INVALID_REQUEST", { field: "platform_order_row_id" }));
+    expect(invalid.outcome.kind === "rejected" && invalid.outcome.rejection.detail).toEqual({
+      zh: 'rejected {"field":"platform_order_row_id"}',
+      en: 'rejected {"field":"platform_order_row_id"}',
+    });
+    expect(heldStep("resume", NOT_APPLIED).outcome).toEqual({
+      kind: "rejected",
+      rejection: {
+        title: {
+          zh: "没有继续处理：服务暂时不可用，这次提交没有生效：可以用同一提交重试",
+          en: "Not resumed: service unavailable. This submission did not go through. You can retry the same submission.",
+        },
+        detail: null,
+        requestId: "req_n",
+      },
+    });
+    expect(notDoneText("retry", { zh: "原因", en: "SKU gone" })).toEqual({ zh: "没有重试：原因", en: "Not retried: SKU gone" });
+    const session = heldStep("retry", SESSION_401).outcome;
+    expect(session.kind === "rejected" && session.rejection.title.zh).toBe("登录已失效，请重新登录；登录后再点一次提交");
+  });
+
+  it("进行中与结果未知看提交键的阶段，这里不写", () => {
+    expect(heldStep("retry", UNKNOWN)).toEqual({ outcome: NO_HELD_OUTCOME, order: null, reread: false, notFound: false });
+    expect(heldStep("retry", IN_PROGRESS).outcome).toEqual(NO_HELD_OUTCOME);
+  });
+});
+
+function committedOrder(): OrderDetail {
+  return detail({ stage: "committed", attention: null, attention_code: null });
+}
+
+describe("用回答里的订单换掉整页", () => {
+  const channels: readonly PlatformChannel[] = [{ channelId: SHOPEE, platform: "shopee", active: true }];
+  const codes: SkusResult = { kind: "ok", skus: new Map() };
+
+  it("入口照旧；各行挂的 SKU 没变不重读编码", () => {
+    const state = { ...INITIAL_ORDER, view: { kind: "ok" as const, order: detail(), channels }, codes };
+    const replaced = orderReplaced(state, 5, 6, committedOrder());
+    expect(replaced.readCodes).toBe(false);
+    expect(replaced.state.seq).toBe(5);
+    expect(replaced.state.codes).toBe(codes);
+    expect(replaced.state.view).toEqual({ kind: "ok", order: committedOrder(), channels });
+  });
+
+  it("继续处理挂上了 SKU：重读编码", () => {
+    const before = detail({ lines: [lineData({ sku_id: null })], attention: "unmapped", attention_code: null });
+    const state = { ...INITIAL_ORDER, view: { kind: "ok" as const, order: before, channels }, codes };
+    const replaced = orderReplaced(state, 5, 6, committedOrder());
+    expect(replaced.readCodes).toBe(true);
+    expect(replaced.state.codesSeq).toBe(6);
+    expect(replaced.state.codes).toEqual({ kind: "loading" });
   });
 });
