@@ -2,7 +2,8 @@
 // 一次登记一个动作，先复核再提交（CORE-TASK-106 的 POST platform-orders/events）。平台取 GET pools 里启用中的 platform 入口，
 // 平台商品取 GET listings?channel_id=&status=active（全部读完），SKU 编码按 ids 读。五个动作：新订单、待发货（CORE-TASK-142），
 // 取消、交运与退货验收（CORE-TASK-179；单据 ID 与“平台没有给 ID”照契约 §5.10 的引用格式，只在 connection_mode 为 manual
-// 的平台能勾）；从订单详情进来的登记下一步由 CORE-TASK-180 加。
+// 的平台能勾）；从订单详情进来的登记下一步（CORE-TASK-180）：能登记哪几个动作、网址、各行带出、只填这一步的件数的检查与
+// 正文，提交用同一套复核与提交键。
 // 草稿、浏览器里的检查、正文（payload 照 app/domain/platform_events.py 的 parse_payload）、复核与提交键、回答的归类
 // （422 的 details.field 回到表单、POSSIBLE_DUPLICATE 核对后再交）、登记成功后带到订单详情的提示、离开前要不要问
 // 都是导出的纯函数或模块变量（manualEvents.test.ts），页面只接线。取消、交运与退货验收的字段与拼法（DocumentDraft）
@@ -29,6 +30,8 @@ import { formatMyt, localInputToUtc } from "../lib/time";
 import {
   NO_MODEL,
   fetchSkusByIds,
+  findChannel,
+  isAdminId,
   linkableChannels,
   listingsPath,
   platformChannels,
@@ -43,9 +46,14 @@ import {
   NO_FILTER,
   PLATFORM_ORDERS_PATH,
   actionLabel,
+  lineSkuIds,
+  orderNotLoadedText,
   platformOrderHref,
+  platformOrderPath,
   platformOrdersHref,
+  readOrderDetail,
   resultCodeView,
+  type OrderDetail,
 } from "./platformOrders";
 import { currentSession, requestRelogin, sessionRejection, type CallOptions } from "./session";
 import { POOLS_PATH, baseFailure, readPools, type PoolInfo, type ReadFailure } from "./stock";
@@ -969,12 +977,22 @@ export type RegisterStage = "form" | "review";
 /** 服务端 422 的 details.field 落在表单的哪一格（取消、交运与退货验收的单据 ID 或平台没有给 ID）。 */
 export type DocumentField = "documentId" | "noPlatformId";
 
+/** 登记下一步每行填的件数格子。 */
+export type NextCountCell = "quantity" | "cancelledTotal" | "sellable" | "unsellable";
+
 /**
- * 422 回到表单：`field` 标在那一格；`mismatch` 是表单没有那一格（订单的状态和选的不一样），写在表单上面，
- * 不替管理员改选择。
+ * 422 回到表单：`field` 标在那一格；`line` 标在登记下一步的某一行的件数格（`index` 按 `draft.doc.lines`）；
+ * `mismatch` 是表单没有那一格（订单的状态和选的不一样），写在表单上面，不替管理员改选择。
  */
 export type FormProblem =
   | { readonly kind: "field"; readonly field: DocumentField; readonly text: Text; readonly requestId: string | null }
+  | {
+      readonly kind: "line";
+      readonly index: number;
+      readonly cell: NextCountCell;
+      readonly text: Text;
+      readonly requestId: string | null;
+    }
   | { readonly kind: "mismatch"; readonly requestId: string | null };
 
 /** POSSIBLE_DUPLICATE 的 details.events 里的一次。 */
@@ -1652,3 +1670,475 @@ export function registerHref(): string {
 }
 
 export const GO_REGISTER: Text = { zh: "去人工登记", en: "Go to manual entry" };
+
+// ======================================================================================
+// 从订单详情登记下一步（CORE-TASK-180；第 2.1、2.4 节，契约 §5.10 第 4 步）
+// ======================================================================================
+
+/** 登记下一步能有的动作；新订单只能从原来的登记页登记。 */
+export type NextAction = Exclude<RegisterAction, "created">;
+
+/** 自动来的事件的来源。 */
+const AUTO_SOURCES: ReadonlySet<string> = new Set(["webhook", "pull"]);
+
+/** 判能登记什么要用的那几项（订单详情）。 */
+export interface NextOrderFacts {
+  readonly stage: string;
+  readonly readyAt: string | null;
+  readonly events: readonly { readonly source: string }[];
+}
+
+export function hasAutoEvents(order: NextOrderFacts): boolean {
+  return order.events.some((event) => AUTO_SOURCES.has(event.source));
+}
+
+/**
+ * 能登记哪几个动作（照 REGISTER_ACTIONS 的顺序）：未付款是待发货、取消；待处理是取消，`ready_at` 为空时另有待发货；
+ * 已确认是取消、交运、退货验收；已取消与认不得的阶段没有。有自动来的事件的，只有已确认时能登记退货验收。
+ * 只决定显示，能不能做由服务端判。
+ */
+export function nextActions(order: NextOrderFacts): readonly NextAction[] {
+  let actions: readonly NextAction[];
+  switch (order.stage) {
+    case "unpaid":
+      actions = ["ready_to_ship", "cancelled"];
+      break;
+    case "held":
+      actions = order.readyAt === null ? ["ready_to_ship", "cancelled"] : ["cancelled"];
+      break;
+    case "committed":
+      actions = ["cancelled", "shipped", "return_received"];
+      break;
+    default:
+      actions = [];
+  }
+  return hasAutoEvents(order) ? actions.filter((action) => action === "return_received") : actions;
+}
+
+/** 入口启用中（GET pools 的 status 为 active）；读不到这个入口的不算。 */
+export function channelActive(channels: readonly PlatformChannel[], channelId: string): boolean {
+  return findChannel(channels, channelId)?.active === true;
+}
+
+/** 订单详情上的登记下一步：没有为 null；待处理是白底（主按钮留给重试或继续处理），别的是主按钮。 */
+export type NextButton = "primary" | "plain" | null;
+
+export function nextButton(
+  order: NextOrderFacts & { readonly channelId: string },
+  channels: readonly PlatformChannel[],
+): NextButton {
+  if (!channelActive(channels, order.channelId) || nextActions(order).length === 0) return null;
+  return order.stage === "held" ? "plain" : "primary";
+}
+
+export const NEXT_QUERY = "platform_order_row_id";
+
+/** 登记下一步的网址：只带订单的行 ID，订单号不进网址。 */
+export function registerNextHref(platformOrderRowId: string): string {
+  return `${registerHref()}?${new URLSearchParams({ [NEXT_QUERY]: platformOrderRowId }).toString()}`;
+}
+
+/** 查询串里的行 ID：只有一个、合 ID 形状才算；不然为 null（显示原来的登记页）。 */
+export function readNextQuery(search: string): string | null {
+  const values = new URLSearchParams(search).getAll(NEXT_QUERY);
+  if (values.length !== 1) return null;
+  const value = values[0] ?? "";
+  return isAdminId(value) ? value : null;
+}
+
+// --- 打开时读的东西 ---
+
+export type NextLoad =
+  | {
+      readonly kind: "ok";
+      readonly order: OrderDetail;
+      /** 各池里的 platform 入口（含停用的）。 */
+      readonly channels: readonly PlatformChannel[];
+      /** connection_mode 为 manual 的入口（能勾平台没有给 ID）。 */
+      readonly manual: ReadonlySet<string>;
+      /** 各行的 SKU 编码；读失败时先写 ID。 */
+      readonly codes: SkusResult;
+    }
+  | { readonly kind: "notFound" }
+  | ReadFailure;
+
+function orderFailedWith(answer: Answer): ReadFailure {
+  if (sessionRejection(answer) === "relogin") requestRelogin();
+  return { kind: "failed", text: orderNotLoadedText(baseFailure(answer)), requestId: answer.requestId };
+}
+
+/** 读入口与这张订单，再按 ids 读各行的编码；行 ID 不合 ID 形状的不发请求，当作没有这张订单。 */
+export async function loadNext(platformOrderRowId: string, options: CallOptions = {}): Promise<NextLoad> {
+  if (!isAdminId(platformOrderRowId)) return { kind: "notFound" };
+  const poolsAnswer = await request(POOLS_PATH, options);
+  const pools = poolsAnswer.kind === "success" ? readPools(poolsAnswer.data) : null;
+  if (pools === null) return orderFailedWith(poolsAnswer);
+  const answer = await request(platformOrderPath(platformOrderRowId), options);
+  if (answer.kind === "business" && answer.status === 404) return { kind: "notFound" };
+  const order = answer.kind === "success" ? readOrderDetail(answer.data) : null;
+  if (order === null) return orderFailedWith(answer);
+  const codes = await fetchSkusByIds(lineSkuIds(order.lines), options);
+  return { kind: "ok", order, channels: platformChannels(pools), manual: manualChannelIds(pools), codes };
+}
+
+export const NEXT_CHANNEL_INACTIVE: Text = {
+  zh: "这个平台已停用，不能登记",
+  en: "This platform is inactive. Nothing can be entered.",
+};
+
+/** 没有能登记的动作时的一句。 */
+export function nothingToEnterText(order: NextOrderFacts): Text {
+  if (order.stage === "cancelled") {
+    return { zh: "这张单已取消，没有要登记的", en: "This order is cancelled. There is nothing to enter" };
+  }
+  if (hasAutoEvents(order)) {
+    return {
+      zh: "这张单由平台自动更新，没有要登记的",
+      en: "The platform updates this order automatically. There is nothing to enter",
+    };
+  }
+  return { zh: "这张单没有要登记的", en: "There is nothing to enter for this order" };
+}
+
+/** 读到订单之后显示什么：入口已停用与没有能登记的动作都不显示表单。 */
+export type NextView =
+  | { readonly kind: "form"; readonly actions: readonly NextAction[] }
+  | { readonly kind: "inactive"; readonly text: Text }
+  | { readonly kind: "nothing"; readonly text: Text };
+
+export function nextView(order: OrderDetail, channels: readonly PlatformChannel[]): NextView {
+  if (!channelActive(channels, order.channelId)) return { kind: "inactive", text: NEXT_CHANNEL_INACTIVE };
+  const actions = nextActions(order);
+  if (actions.length === 0) return { kind: "nothing", text: nothingToEnterText(order) };
+  return { kind: "form", actions };
+}
+
+// --- 草稿：平台、订单号与各行从订单带出 ---
+
+/** 取消按阶段就知道扣没扣过库存：已确认的扣过，未付款与待处理的没扣。 */
+export function stageCancel(stage: string): CancelStage {
+  return stage === "committed" ? "deducted" : "notDeducted";
+}
+
+/** 各行带出平台行 ID，件数都空着（不预填）。 */
+export function nextDocument(order: Pick<OrderDetail, "stage" | "lines">): DocumentDraft {
+  return {
+    cancelStage: stageCancel(order.stage),
+    cancelScope: "whole",
+    documentId: "",
+    noPlatformId: false,
+    lines: order.lines.map((line, i) => ({ ...emptyDocLine(i + 1), lineId: line.platformLineId })),
+  };
+}
+
+export function nextDraft(order: OrderDetail, action: NextAction): Draft {
+  return {
+    channelId: order.channelId,
+    orderId: order.platformOrderId,
+    action,
+    lines: [emptyLine(1)],
+    doc: nextDocument(order),
+    platformTime: "",
+  };
+}
+
+export interface NextState {
+  readonly reg: RegisterState;
+  /** 选过动作了；只有一个能登记的动作时打开就选好，别的时候不替管理员选。 */
+  readonly picked: boolean;
+}
+
+export function openNext(order: OrderDetail, actions: readonly NextAction[], ids: IdSource = defaultIds): NextState {
+  const reg = openRegister([], ids);
+  return { reg: { ...reg, draft: nextDraft(order, actions[0] ?? "cancelled") }, picked: actions.length === 1 };
+}
+
+/** 选动作：换了动作就重新带出各行，件数、单据 ID 与发生时间清空。 */
+export function pickNext(state: NextState, order: OrderDetail, action: NextAction, ids: IdSource = defaultIds): NextState {
+  if (state.picked && state.reg.draft.action === action) return state;
+  const reg = editDraft(state.reg, nextDraft(order, action), ids);
+  return reg === state.reg ? state : { reg, picked: true };
+}
+
+export function editNext(state: NextState, change: (draft: Draft) => Draft, ids: IdSource = defaultIds): NextState {
+  const reg = editDraft(state.reg, change(state.reg.draft), ids);
+  return reg === state.reg ? state : { ...state, reg };
+}
+
+function nextLineFilled(line: DocLine): boolean {
+  return [line.quantity, line.cancelledTotal, line.sellable, line.unsellable].some((value) => value.trim() !== "");
+}
+
+/** 填了内容：发生时间、单据 ID、勾了平台没有给 ID 或任何一行填了件数。带出的平台行 ID 与选的动作不算。 */
+export function nextFilled(draft: Draft): boolean {
+  const doc = draft.doc;
+  return draft.platformTime.trim() !== "" || doc.documentId.trim() !== "" || doc.noPlatformId || doc.lines.some(nextLineFilled);
+}
+
+/** 登记下一步的 RegisterState 要不要问：在复核页也算填了。 */
+export function nextLeaveAsk(state: NextState, succeeded: boolean): LeaveAsk | null {
+  const reg = state.reg;
+  return leaveAsk({ filled: reg.stage === "review" || nextFilled(reg.draft), submission: reg.submission, succeeded });
+}
+
+// --- 检查：空着的行不算，至少填一行，件数不超过这一行的件数 ---
+
+export const ACTION_REQUIRED: Text = { zh: "请选发生了什么", en: "Choose what happened" };
+export const NO_LINE_FILLED: Text = { zh: "至少填一行的件数", en: "Enter a quantity on at least one line" };
+
+export function overLineText(quantity: number): Text {
+  const n = units(quantity);
+  return { zh: `不能超过这一行的件数 ${n.zh}`, en: `Cannot be more than the ${n.en} on this line` };
+}
+
+export function returnOverLineText(quantity: number): Text {
+  const n = units(quantity);
+  return {
+    zh: `还能卖与不能卖相加不能超过这一行的件数 ${n.zh}`,
+    en: `Sellable plus unsellable cannot be more than the ${n.en} on this line`,
+  };
+}
+
+export interface NextErrors {
+  readonly action: Text | null;
+  /** 一行都没填。 */
+  readonly noLines: Text | null;
+  readonly platformTime: Text | null;
+  /** 各行按 `draft.doc.lines` 的顺序；空着的行没有错误。待发货与整张单取消的行为空。 */
+  readonly document: DocumentErrors;
+}
+
+/** 退货验收一格填了、另一格空着的算 0；别的不动。 */
+function normalizedLine(action: DocumentAction, line: DocLine): DocLine {
+  if (action !== "return_received") return line;
+  const sellable = line.sellable.trim();
+  const unsellable = line.unsellable.trim();
+  if (sellable === "" && unsellable === "") return line;
+  return { ...line, sellable: sellable === "" ? "0" : line.sellable, unsellable: unsellable === "" ? "0" : line.unsellable };
+}
+
+/** 进正文的那几行（填了件数的；退货验收空着的那一格换成 0）。 */
+function filledDocument(action: DocumentAction, doc: DocumentDraft): DocumentDraft {
+  return { ...doc, lines: doc.lines.filter(nextLineFilled).map((line) => normalizedLine(action, line)) };
+}
+
+/** 交运的件数、累计已取消、退货两格相加超过这一行的件数时标出来。 */
+function overLine(action: DocumentAction, line: DocLine, quantity: number): Partial<DocLineErrors> {
+  if (action === "shipped") {
+    const shipped = parseRegisterQuantity(line.quantity);
+    return shipped !== null && shipped > quantity ? { quantity: overLineText(quantity) } : {};
+  }
+  if (action === "return_received") {
+    const sellable = parseReturnQuantity(line.sellable);
+    const unsellable = parseReturnQuantity(line.unsellable);
+    if (sellable === null || unsellable === null || sellable + unsellable <= quantity) return {};
+    const text = returnOverLineText(quantity);
+    return { sellable: text, unsellable: text };
+  }
+  const total = parseRegisterQuantity(line.cancelledTotal);
+  return total !== null && total > quantity ? { cancelledTotal: overLineText(quantity) } : {};
+}
+
+function withExtra(own: DocLineErrors, extra: Partial<DocLineErrors>): DocLineErrors {
+  return {
+    lineId: own.lineId ?? extra.lineId ?? null,
+    quantity: own.quantity ?? extra.quantity ?? null,
+    cancelledTotal: own.cancelledTotal ?? extra.cancelledTotal ?? null,
+    sellable: own.sellable ?? extra.sellable ?? null,
+    unsellable: own.unsellable ?? extra.unsellable ?? null,
+  };
+}
+
+const NO_DOCUMENT_ERRORS: DocumentErrors = { documentId: null, noPlatformId: null, lines: [] };
+
+/** 全查一遍。`manualMode`：这个平台是人工模式（才能勾平台没有给 ID）。 */
+export function nextErrors(state: NextState, order: OrderDetail, manualMode: boolean): NextErrors {
+  const { draft } = state.reg;
+  const action = draft.action;
+  const platformTime = platformTimeUtc(draft.platformTime).kind === "invalid" ? PLATFORM_TIME_RANGE : null;
+  const base = { action: state.picked ? null : ACTION_REQUIRED, platformTime };
+  if (!state.picked || !isDocumentAction(action)) return { ...base, noLines: null, document: NO_DOCUMENT_ERRORS };
+  const doc = draft.doc;
+  const filled = filledDocument(action, doc);
+  const checked = documentErrors(action, filled, manualMode);
+  if (!hasDocLines(action, doc)) return { ...base, noLines: null, document: checked };
+  let at = 0;
+  const lines = doc.lines.map((line) => {
+    if (!nextLineFilled(line)) return NO_DOC_LINE_ERRORS;
+    const own = checked.lines[at] ?? NO_DOC_LINE_ERRORS;
+    const normalized = filled.lines[at] ?? line;
+    at += 1;
+    const orderLine = order.lines.find((candidate) => candidate.platformLineId === line.lineId);
+    return orderLine === undefined ? own : withExtra(own, overLine(action, normalized, orderLine.quantity));
+  });
+  return {
+    ...base,
+    noLines: filled.lines.length === 0 ? NO_LINE_FILLED : null,
+    document: { ...checked, lines },
+  };
+}
+
+export function hasNextErrors(errors: NextErrors): boolean {
+  if (errors.action !== null || errors.noLines !== null || errors.platformTime !== null) return true;
+  return hasDocumentErrors(errors.document);
+}
+
+/** 这个动作每行填的件数格子：已确认的取消两格，未付款与待处理的只取消几件一格（累计已取消）；整张单取消没有。 */
+export function nextCountCells(action: DocumentAction, doc: DocumentDraft): readonly NextCountCell[] {
+  if (!hasDocLines(action, doc)) return [];
+  if (action === "shipped") return ["quantity"];
+  if (action === "return_received") return ["sellable", "unsellable"];
+  return doc.cancelStage === "notDeducted" ? ["cancelledTotal"] : ["quantity", "cancelledTotal"];
+}
+
+function cellError(cell: NextCountCell, text: Text): Partial<DocLineErrors> {
+  switch (cell) {
+    case "quantity":
+      return { quantity: text };
+    case "cancelledTotal":
+      return { cancelledTotal: text };
+    case "sellable":
+      return { sellable: text };
+    case "unsellable":
+      return { unsellable: text };
+  }
+}
+
+/** 表单上显示的单据字段错误：浏览器里的检查（点过下一步之后）加上 422 标在格子上的那一处。 */
+export function shownNextDocumentErrors(state: NextState, errors: NextErrors | null): DocumentErrors | null {
+  const problem = state.reg.formProblem;
+  if (problem?.kind === "line") {
+    const base = errors?.document ?? NO_DOCUMENT_ERRORS;
+    const lines = state.reg.draft.doc.lines.map((_, i) => {
+      const own = base.lines[i] ?? NO_DOC_LINE_ERRORS;
+      return i === problem.index ? withExtra(own, cellError(problem.cell, problem.text)) : own;
+    });
+    return { ...base, lines };
+  }
+  const asDraft: DraftErrors | null =
+    errors === null ? null : { channel: null, orderId: null, platformTime: null, lines: [], document: errors.document };
+  return shownDocumentErrors(state.reg, asDraft);
+}
+
+/** 正文里各行的键对应的件数格。 */
+const SERVER_LINE_CELLS: Readonly<Record<string, NextCountCell>> = {
+  quantity: "quantity",
+  cancelled_total: "cancelledTotal",
+  sellable_quantity: "sellable",
+  unsellable_quantity: "unsellable",
+};
+
+const LINE_CELL_FORMAT: Readonly<Record<NextCountCell, Text>> = {
+  quantity: QUANTITY_FORMAT,
+  cancelledTotal: QUANTITY_FORMAT,
+  sellable: RETURN_QUANTITY_FORMAT,
+  unsellable: RETURN_QUANTITY_FORMAT,
+};
+
+/** 单据 ID 与平台没有给 ID：表单上有这几格（有没有那一格由 documentFieldProblem 判）。 */
+const NEXT_DOCUMENT_FIELDS: ReadonlySet<string> = new Set(["refund_id", "package_id", "return_id", "no_platform_id"]);
+
+/**
+ * 登记下一步的 422 回到表单的哪里（平台、订单号与平台行 ID 都是带出的，不能改）：
+ * - 只带 channel_id 的（入口已停用）与没有 details.field 的为 null，留在复核页照那里的文字写；
+ * - 单据 ID 与平台没有给 ID 照 documentFieldProblem；
+ * - `payload.lines[i].<件数>`：i 按正文里的行（只有填了的行），换回 `draft.doc.lines` 里第 i 个填了的行，这张表单有那一格才标在那一格；
+ * - 别的（channel_id、platform_order_id、平台行 ID、payload、lines 与认不得的）都是这张表单没有的一格：订单刚有变化。
+ */
+export function nextFieldProblem(error: ApiError, draft: Draft, requestId: string | null): FormProblem | null {
+  if (error.code !== "INVALID_REQUEST" || !isRecord(error.details) || isChannelInactive(error)) return null;
+  const field = error.details.field;
+  if (!isText(field)) return null;
+  if (NEXT_DOCUMENT_FIELDS.has(field)) return documentFieldProblem(error, draft, requestId);
+  const mismatch: FormProblem = { kind: "mismatch", requestId };
+  const match = /^payload\.lines\[(\d+)\]\.([a-z_]+)$/.exec(field);
+  if (match === null || !isDocumentAction(draft.action)) return mismatch;
+  const key = match[2] ?? "";
+  const cell = Object.hasOwn(SERVER_LINE_CELLS, key) ? SERVER_LINE_CELLS[key] : undefined;
+  if (cell === undefined || !nextCountCells(draft.action, draft.doc).includes(cell)) return mismatch;
+  const filled = draft.doc.lines.flatMap((line, index) => (nextLineFilled(line) ? [index] : []));
+  const index = filled[Number(match[1])];
+  if (index === undefined) return mismatch;
+  return { kind: "line", index, cell, text: LINE_CELL_FORMAT[cell], requestId };
+}
+
+/** 登记下一步得到一次回答：422 先按这张表单归类（nextFieldProblem），回到表单；别的同 answered。 */
+export function answeredNext(state: NextState, answer: Answer, ids: IdSource = defaultIds): NextState {
+  const reg = state.reg;
+  const problem = answer.kind === "business" ? nextFieldProblem(answer.error, reg.draft, answer.requestId) : null;
+  if (problem === null) return { ...state, reg: answered(reg, answer, ids) };
+  return {
+    ...state,
+    reg: {
+      ...reg,
+      submission: receive(reg.submission, answer, ids),
+      stage: "form",
+      showErrors: true,
+      prepared: null,
+      rejection: null,
+      formProblem: problem,
+      duplicate: null,
+      duplicateChecked: false,
+    },
+  };
+}
+
+export type NextPrepareResult =
+  | { readonly kind: "invalid"; readonly errors: NextErrors }
+  | { readonly kind: "ready"; readonly prepared: Prepared };
+
+/** 检查通过才拼正文：平台与订单号取带出的；空着的行不进正文；退货验收空着的那一格是 0。 */
+export function prepareNext(state: NextState, order: OrderDetail, manualMode: boolean): NextPrepareResult {
+  const errors = nextErrors(state, order, manualMode);
+  if (hasNextErrors(errors)) return { kind: "invalid", errors };
+  const { draft } = state.reg;
+  const time = platformTimeUtc(draft.platformTime);
+  const timeKey = time.kind === "ok" ? { platform_time: time.utc } : {};
+  const base = { channel_id: draft.channelId, platform_order_id: draft.orderId };
+  if (!isDocumentAction(draft.action)) {
+    const body: RegisterBody = { ...base, action: draft.action, payload: { ...timeKey } };
+    return { kind: "ready", prepared: { body, lines: [], doc: null } };
+  }
+  const doc = documentPayload(draft.action, filledDocument(draft.action, draft.doc), manualMode);
+  const body: RegisterBody = {
+    ...base,
+    action: draft.action,
+    payload: { ...doc.payload, ...timeKey },
+    ...(doc.noPlatformId ? { no_platform_id: true as const } : {}),
+  };
+  return { kind: "ready", prepared: { body, lines: [], doc: doc.review } };
+}
+
+/** 点下一步：有一处不对就留在表单上、全部标出来；都对才进复核。 */
+export function nextToReview(state: NextState, order: OrderDetail, manualMode: boolean): NextState {
+  const reg = state.reg;
+  if (reg.stage !== "form") return state;
+  const result = prepareNext(state, order, manualMode);
+  if (result.kind === "invalid") return { ...state, reg: { ...reg, showErrors: true } };
+  return {
+    ...state,
+    reg: {
+      ...reg,
+      stage: "review",
+      prepared: result.prepared,
+      rejection: null,
+      formProblem: null,
+      duplicate: null,
+      duplicateChecked: false,
+    },
+  };
+}
+
+/** 422 指到这张表单没有的一格：订单刚有变化。 */
+export const ORDER_CHANGED_TEXT: { readonly title: Text; readonly detail: Text } = {
+  title: { zh: "没有登记：这张单刚有变化", en: "Not entered: this order has just changed" },
+  detail: {
+    zh: "重新读取订单，看清现在到了哪一步再登记。",
+    en: "Reload the order to see where it is now, then enter again.",
+  },
+};
+
+export const RELOAD_CLEARS: Text = {
+  zh: "重新读取订单会清空填的内容。",
+  en: "Reloading the order clears what you entered.",
+};

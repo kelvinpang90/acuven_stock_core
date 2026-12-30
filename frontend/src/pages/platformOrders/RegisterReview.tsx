@@ -2,6 +2,7 @@
 // 发生时间与各行，几行共几件；取消、交运与退货验收另写订单现在、单据 ID 或平台没有给 ID 与各行件数。提交登记、返回修改、作废。
 // 被拒留在这里，内容不丢；POSSIBLE_DUPLICATE 列出已登记的那几次与平台上的发生时间，勾了已核对、不是重复才能仍然登记。
 // 结果未知只许同键重试，返回修改与作废都不显示，另给去平台订单看有没有登记上（这个链接离开时不问）。
+// 登记下一步（CORE-TASK-180）用同一个复核；被拒时另给重新读取订单，并写明填的内容会清空。
 // 判断都在 api/manualEvents.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-counts-orders/ 的 RegisterReview、RegisterReviewPhone 与 RegisterStates 里可能重复、被拒、提交中
 // 与结果未知的几格。
@@ -13,6 +14,7 @@ import {
   CHECK_ORDERS_LINK,
   ORDERS_LINK,
   REGISTER_UNKNOWN,
+  RELOAD_CLEARS,
   docTotalsText,
   duplicateBlocked,
   ordersListHref,
@@ -27,7 +29,7 @@ import {
   type RegisterState,
   type ReviewLine,
 } from "../../api/manualEvents";
-import { NOT_LINKED, actionLabel } from "../../api/platformOrders";
+import { NOT_LINKED, RELOAD_ORDER, actionLabel } from "../../api/platformOrders";
 import { Notice, TimeText } from "../../components/display";
 import { RETRY_SAME } from "../../components/form";
 import { useLang, type Text } from "../../lib/lang";
@@ -372,6 +374,8 @@ export interface RegisterReviewProps {
   readonly onNavigate: (to: string) => void;
   /** 结果未知时去平台订单看有没有登记上：不问。 */
   readonly onCheckOrders: (event: MouseEvent<HTMLAnchorElement>, href: string) => void;
+  /** 从订单详情进来（CORE-TASK-180）：被拒时另给重新读取订单（填的内容会清空）。不给时不显示。 */
+  readonly onReload?: (() => void) | undefined;
 }
 
 export function RegisterReview({
@@ -383,6 +387,7 @@ export function RegisterReview({
   onCheckDuplicate,
   onNavigate,
   onCheckOrders,
+  onReload,
 }: RegisterReviewProps) {
   const { t } = useLang();
   const prepared = state.prepared;
@@ -480,6 +485,14 @@ export function RegisterReview({
             <a href={ordersHref} onClick={(event) => onCheckOrders(event, ordersHref)}>
               {t(CHECK_ORDERS_LINK)}
             </a>
+          </div>
+        )}
+        {!controls.unknown && rejection !== null && onReload !== undefined && (
+          <div className="register-reload">
+            <button type="button" className="btn" disabled={controls.busy} onClick={onReload}>
+              {t(RELOAD_ORDER)}
+            </button>
+            <span className="po-hint">{t(RELOAD_CLEARS)}</span>
           </div>
         )}
         {!controls.unknown && rejection?.ordersLink === true && (

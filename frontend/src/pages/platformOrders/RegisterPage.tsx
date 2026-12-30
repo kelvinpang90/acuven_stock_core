@@ -6,6 +6,7 @@
 // 成功后去订单详情，提示经 api/manualEvents.ts 带过去。填了内容还没提交、提交中与结果未知时，站内跳转先问（App 读
 // api/manualEvents.ts 的标记），关闭与刷新用浏览器自己的提示；卸载时清掉标记，离开之后才到的回答不跳转、也不留提示。
 // 草稿只在内存里。判断、正文与回答的归类都在 api/manualEvents.ts 的纯函数里，这里只接线。
+// 动作下面一句指路：登记过的单从订单详情点登记下一步（RegisterNextPage，CORE-TASK-180），链到平台订单列表。
 // 外观照 docs/design/admin-counts-orders/ 的 Register、RegisterPhone、RegisterForms（从订单详情进来的两格除外）、
 // RegisterStates 里有几处没填对与除从订单详情进来以外的几格；样式在 styles.css。
 
@@ -35,6 +36,7 @@ import {
   listingIdsHint,
   loadRegister,
   openRegister,
+  ordersListHref,
   postRegister,
   registerLeaveAsk,
   registerSuccess,
@@ -59,6 +61,7 @@ import { isPlainClick } from "../../api/stock";
 import { Notice } from "../../components/display";
 import { ConfirmDialog, FormField } from "../../components/form";
 import { useLang, type Text } from "../../lib/lang";
+import { navigateOnPlainClick } from "../catalog/SkuPage";
 import { DocumentFields } from "./DocumentFields";
 import { RegisterReview } from "./RegisterReview";
 
@@ -68,18 +71,24 @@ const INTRO: Text = {
   zh: "平台订单还不会自动进来时，照卖家后台一步一步登记。一次登记一个动作。",
   en: "While platform orders do not arrive automatically, enter them here step by step from the seller center. One event at a time.",
 };
-const NO_PERSONAL: { readonly title: Text; readonly detail: Text } = {
+// 带 export 的几句登记下一步（RegisterNextPage）也用。
+export const NO_PERSONAL: { readonly title: Text; readonly detail: Text } = {
   title: { zh: "只填平台给的编号和件数", en: "Enter only platform IDs and quantities" },
   detail: { zh: "不要填顾客的姓名、电话、地址。", en: "Do not enter customer names, phone numbers or addresses." },
 };
-const LOADING: Text = { zh: "正在读取…", en: "Loading…" };
-const RETRY: Text = { zh: "重试", en: "Retry" };
+export const LOADING: Text = { zh: "正在读取…", en: "Loading…" };
+export const RETRY: Text = { zh: "重试", en: "Retry" };
 const NO_CHANNELS: Text = { zh: "还没有启用的平台入口。", en: "No active platform channels yet." };
 const WHICH_ORDER: Text = { zh: "哪张单", en: "Which order" };
 const PLATFORM: Text = { zh: "平台", en: "Platform" };
 const ORDER_ID: Text = { zh: "平台订单号", en: "Platform order ID" };
-const WHAT_HAPPENED: Text = { zh: "发生了什么", en: "What happened" };
-const DETAILS_TITLE: Readonly<Record<Draft["action"], Text>> = {
+export const WHAT_HAPPENED: Text = { zh: "发生了什么", en: "What happened" };
+const NEXT_POINTER: Text = {
+  zh: "登记过的单，从订单详情点“登记下一步”，各行会自动带出来。",
+  en: "For an order already entered, open it and choose “Enter next event”. Its lines are filled in for you.",
+};
+const GO_ORDERS: Text = { zh: "去平台订单", en: "Go to platform orders" };
+export const DETAILS_TITLE: Readonly<Record<Draft["action"], Text>> = {
   created: { zh: "新订单的内容", en: "New order details" },
   ready_to_ship: { zh: "待发货的内容", en: "Ready to ship details" },
   cancelled: { zh: "取消的内容", en: "Cancellation details" },
@@ -90,7 +99,7 @@ const LINES_HINT: Text = {
   zh: "平台行 ID 照卖家后台填。同一张单以后再登记，同一行要填一样的。",
   en: "Copy the platform line ID from the seller center. Use the same ID for the same line in later entries.",
 };
-const READY_TEXT: Text = {
+export const READY_TEXT: Text = {
   zh: "订单已付款、可以寄了。提交后扣库存。不用填行。",
   en: "The order is paid and ready to send. Submitting deducts stock. No lines needed.",
 };
@@ -108,14 +117,14 @@ const OWN_HINT: Text = {
   en: "You can enter it, but the order will be held until you link the listing to a SKU.",
 };
 const QUANTITY: Text = { zh: "件数", en: "Quantity" };
-const TIME: Text = { zh: "平台上的发生时间（UTC+8，可不填）", en: "Time on the platform (UTC+8, optional)" };
-const TIME_HINT: Text = {
+export const TIME: Text = { zh: "平台上的发生时间（UTC+8，可不填）", en: "Time on the platform (UTC+8, optional)" };
+export const TIME_HINT: Text = {
   zh: "照卖家后台填。不填就按提交的时间算。",
   en: "Copy it from the seller center. If empty, the time you submit is used.",
 };
-const NEXT: Text = { zh: "下一步：复核", en: "Next: review" };
-const DISCARD: Text = { zh: "作废", en: "Discard entry" };
-const DISCARD_DIALOG: { readonly title: Text; readonly body: Text; readonly keep: Text; readonly go: Text } = {
+export const NEXT: Text = { zh: "下一步：复核", en: "Next: review" };
+export const DISCARD: Text = { zh: "作废", en: "Discard entry" };
+export const DISCARD_DIALOG: { readonly title: Text; readonly body: Text; readonly keep: Text; readonly go: Text } = {
   title: { zh: "作废这次登记？", en: "Discard this entry?" },
   body: { zh: "填的内容会清空，什么都不会登记。", en: "The form is cleared and nothing is entered." },
   keep: { zh: "先不作废", en: "Keep it" },
@@ -248,11 +257,13 @@ interface FormProps {
   readonly onDraft: (change: (draft: Draft) => Draft) => void;
   readonly onNext: () => void;
   readonly onDiscard: () => void;
+  readonly onNavigate: (to: string) => void;
 }
 
-function RegisterForm({ state, channels, choices, codesFailed, manual, onDraft, onNext, onDiscard }: FormProps) {
+function RegisterForm({ state, channels, choices, codesFailed, manual, onDraft, onNext, onDiscard, onNavigate }: FormProps) {
   const { t } = useLang();
   const id = useId();
+  const ordersHref = ordersListHref();
   const { draft } = state;
   const errors = state.showErrors ? draftErrors(draft, channels, choices, manual) : null;
   const docErrors = shownDocumentErrors(state, errors);
@@ -353,6 +364,12 @@ function RegisterForm({ state, channels, choices, codesFailed, manual, onDraft, 
             })}
           </div>
         </fieldset>
+        <p className="po-hint">
+          {t(NEXT_POINTER)}{" "}
+          <a className="register-pointer-link" href={ordersHref} onClick={navigateOnPlainClick(ordersHref, onNavigate)}>
+            {t(GO_ORDERS)}
+          </a>
+        </p>
       </section>
 
       <section className="sku-section">
@@ -544,6 +561,7 @@ function RegisterFlow({ load, onNavigate }: { readonly load: Loaded; readonly on
           onDraft={changeDraft}
           onNext={() => setState((current) => toReview(current, channels, choices, load.manual))}
           onDiscard={() => setDiscarding(true)}
+          onNavigate={onNavigate}
         />
       )}
       <ConfirmDialog

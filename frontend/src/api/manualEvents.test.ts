@@ -5,7 +5,33 @@ import { open, type IdSource } from "../lib/submission";
 import type { Sku } from "./catalog";
 import type { PoolInfo } from "./stock";
 import type { Listing, PlatformChannel, SkusResult } from "./listings";
+import type { OrderDetail, OrderEvent, OrderLine } from "./platformOrders";
 import {
+  ACTION_REQUIRED,
+  NEXT_CHANNEL_INACTIVE,
+  NO_LINE_FILLED,
+  answeredNext,
+  editNext,
+  nextFieldProblem,
+  shownNextDocumentErrors,
+  loadNext,
+  nextActions,
+  nextButton,
+  nextDocument,
+  nextErrors,
+  nextLeaveAsk,
+  nextToReview,
+  nextView,
+  openNext,
+  overLineText,
+  pickNext,
+  prepareNext,
+  readNextQuery,
+  registerNextHref,
+  returnOverLineText,
+  updateDocLine,
+  type NextAction,
+  type NextState,
   AUTO_EVENTS_TEXT,
   CANCELLED_TOTAL_TOO_SMALL,
   CHANNEL_INACTIVE_TEXT,
@@ -995,5 +1021,400 @@ describe("422 的 details.field 回到表单", () => {
     expect(stay.stage).toBe("review");
     expect(stay.formProblem).toBeNull();
     expect(stay.rejection?.detail?.en).toContain("refund_id");
+  });
+});
+
+// ======================================================================================
+// 登记下一步（CORE-TASK-180）
+// ======================================================================================
+
+const ORDER_NO = "2612290C5T8V";
+
+function orderLine(lineId: string, quantity: number, cancelledQty = 0): OrderLine {
+  return {
+    platformLineId: lineId,
+    platformItemId: "20481516",
+    platformModelId: "7712",
+    skuId: TEE.skuId,
+    quantity,
+    cancelledQty,
+    quotaTaken: quantity,
+    quotaReturned: 0,
+    knownDiscrepancy: false,
+  };
+}
+
+function orderEvent(source: string, n: number): OrderEvent {
+  return {
+    eventRowId: `evt_01JFZ8M3Q7K2V9T4X6B0C5D1F${String(n)}`,
+    action: "created",
+    source,
+    payload: {},
+    receivedAt: "2026-12-30T01:36:20.000000Z",
+    appliedAt: "2026-12-30T01:36:20.000000Z",
+    result: "applied",
+    resultCode: null,
+  };
+}
+
+function order(stage: string, extra: Partial<OrderDetail> = {}): OrderDetail {
+  return {
+    platformOrderRowId: ROW_ID,
+    channelId: SHOPEE,
+    platformOrderId: ORDER_NO,
+    orderRef: `shp:1:${ORDER_NO}`,
+    stage,
+    attention: null,
+    attentionCode: null,
+    readyAt: null,
+    createdAt: "2026-12-30T01:36:20.000000Z",
+    updatedAt: "2026-12-30T01:40:02.000000Z",
+    lines: [orderLine("1", 2), orderLine("2", 1)],
+    events: [orderEvent("manual", 1)],
+    ...extra,
+  };
+}
+
+const READY_AT = "2026-12-30T01:40:02.000000Z";
+const AUTO = [orderEvent("manual", 1), orderEvent("webhook", 2)];
+const PULLED = [orderEvent("pull", 1)];
+
+/** 打开登记下一步，选好动作，再改草稿。 */
+function nextOf(o: OrderDetail, action: NextAction, ids: IdSource, change: (draft: Draft) => Draft = (d) => d): NextState {
+  const picked = pickNext(openNext(o, nextActions(o), ids), o, action, ids);
+  return editNext(picked, change, ids);
+}
+
+/** 改第 `key` 行（带出的行按订单的顺序从 1 编起）。 */
+function setLine(key: number, patch: Partial<Omit<DocLine, "key">>): (draft: Draft) => Draft {
+  return (d) => ({ ...d, doc: updateDocLine(d.doc, key, patch) });
+}
+
+function docId(documentId: string): (draft: Draft) => Draft {
+  return (d) => ({ ...d, doc: { ...d.doc, documentId } });
+}
+
+function both(...changes: ((draft: Draft) => Draft)[]): (draft: Draft) => Draft {
+  return (d) => changes.reduce((current, change) => change(current), d);
+}
+
+function nextBody(state: NextState, o: OrderDetail, manual = true): RegisterBody {
+  const result = prepareNext(state, o, manual);
+  if (result.kind !== "ready") throw new Error("样例应当能进复核");
+  return result.prepared.body;
+}
+
+describe("登记下一步：能登记哪几个动作", () => {
+  it("未付款是待发货、取消", () => {
+    expect(nextActions(order("unpaid"))).toEqual(["ready_to_ship", "cancelled"]);
+  });
+
+  it("待处理没登记过待发货（ready_at 为空）是待发货、取消", () => {
+    expect(nextActions(order("held"))).toEqual(["ready_to_ship", "cancelled"]);
+  });
+
+  it("待处理登记过待发货（ready_at 有值）只有取消", () => {
+    expect(nextActions(order("held", { readyAt: READY_AT }))).toEqual(["cancelled"]);
+  });
+
+  it("已确认是取消、交运、退货验收；有标记的一样", () => {
+    expect(nextActions(order("committed", { readyAt: READY_AT }))).toEqual(["cancelled", "shipped", "return_received"]);
+    const flagged = order("committed", { readyAt: READY_AT, attention: "cancel_exceeds_remaining" });
+    expect(nextActions(flagged)).toEqual(["cancelled", "shipped", "return_received"]);
+  });
+
+  it("已取消与认不得的阶段没有", () => {
+    expect(nextActions(order("cancelled"))).toEqual([]);
+    expect(nextActions(order("archived"))).toEqual([]);
+  });
+
+  it("有自动来的事件：未付款没有", () => {
+    expect(nextActions(order("unpaid", { events: AUTO }))).toEqual([]);
+  });
+
+  it("有自动来的事件：待处理没有（ready_at 为空也没有）", () => {
+    expect(nextActions(order("held", { events: PULLED }))).toEqual([]);
+  });
+
+  it("有自动来的事件：已确认只有退货验收", () => {
+    expect(nextActions(order("committed", { readyAt: READY_AT, events: AUTO }))).toEqual(["return_received"]);
+  });
+
+  it("有自动来的事件：已取消没有", () => {
+    expect(nextActions(order("cancelled", { events: PULLED }))).toEqual([]);
+  });
+});
+
+describe("登记下一步：订单详情上的按钮", () => {
+  it("待处理是白底，别的是主按钮", () => {
+    expect(nextButton(order("held"), CHANNELS)).toBe("plain");
+    expect(nextButton(order("unpaid"), CHANNELS)).toBe("primary");
+    expect(nextButton(order("committed"), CHANNELS)).toBe("primary");
+  });
+
+  it("没有能登记的动作、入口已停用或读不到入口时不给", () => {
+    expect(nextButton(order("cancelled"), CHANNELS)).toBeNull();
+    expect(nextButton(order("unpaid", { events: AUTO }), CHANNELS)).toBeNull();
+    expect(nextButton(order("committed", { channelId: STOPPED }), CHANNELS)).toBeNull();
+    expect(nextButton(order("committed"), [])).toBeNull();
+  });
+});
+
+describe("登记下一步：网址", () => {
+  it("只带 platform_order_row_id，订单号不进网址；解析回来是同一个", () => {
+    const href = registerNextHref(ROW_ID);
+    expect(href).toBe(`/admin/platform-orders/register?platform_order_row_id=${ROW_ID}`);
+    expect(href).not.toContain(ORDER_NO);
+    expect(readNextQuery(href.slice(href.indexOf("?")))).toBe(ROW_ID);
+  });
+
+  it("没有、格式不对或给了两个的当作没有", () => {
+    expect(readNextQuery("")).toBeNull();
+    expect(readNextQuery("?platform_order_row_id=")).toBeNull();
+    expect(readNextQuery(`?platform_order_row_id=${ORDER_NO}`)).toBeNull();
+    expect(readNextQuery(`?platform_order_row_id=${ROW_ID}0`)).toBeNull();
+    expect(readNextQuery(`?platform_order_row_id=${ROW_ID}&platform_order_row_id=${ROW_ID}`)).toBeNull();
+    expect(readNextQuery(`?order=${ROW_ID}`)).toBeNull();
+  });
+
+  it("行 ID 格式不对的不发请求，当作没有这张订单", async () => {
+    const urls: string[] = [];
+    const fetchStub = (input: string | URL | Request): Promise<Response> => {
+      urls.push(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      return Promise.reject(new Error("不该发请求"));
+    };
+    expect(await loadNext(ORDER_NO, { fetch: fetchStub })).toEqual({ kind: "notFound" });
+    expect(urls).toEqual([]);
+  });
+});
+
+describe("登记下一步：显不显示表单", () => {
+  it("入口已停用、没有能登记的动作都不显示表单", () => {
+    expect(nextView(order("committed", { channelId: STOPPED }), CHANNELS)).toEqual({
+      kind: "inactive",
+      text: NEXT_CHANNEL_INACTIVE,
+    });
+    const cancelled = nextView(order("cancelled"), CHANNELS);
+    expect(cancelled.kind).toBe("nothing");
+    if (cancelled.kind === "nothing") expect(cancelled.text.zh).toBe("这张单已取消，没有要登记的");
+    const auto = nextView(order("held", { events: AUTO }), CHANNELS);
+    expect(auto.kind).toBe("nothing");
+  });
+
+  it("有能登记的动作：列出来", () => {
+    expect(nextView(order("unpaid"), CHANNELS)).toEqual({ kind: "form", actions: ["ready_to_ship", "cancelled"] });
+  });
+});
+
+describe("登记下一步：带出各行，只填这一步", () => {
+  it("各行带出平台行 ID，件数都空着；取消按阶段定扣没扣过库存", () => {
+    const doc = nextDocument(order("committed"));
+    expect(doc.cancelStage).toBe("deducted");
+    expect(doc.lines.map((l) => l.lineId)).toEqual(["1", "2"]);
+    expect(doc.lines.every((l) => l.quantity === "" && l.cancelledTotal === "" && l.sellable === "" && l.unsellable === "")).toBe(true);
+    expect(nextDocument(order("unpaid")).cancelStage).toBe("notDeducted");
+    expect(nextDocument(order("held")).cancelStage).toBe("notDeducted");
+  });
+
+  it("只有一个能登记的动作时直接选好，多个时不替管理员选", () => {
+    const held = order("held", { readyAt: READY_AT });
+    const one = openNext(held, nextActions(held), counter());
+    expect(one.picked).toBe(true);
+    expect(one.reg.draft.action).toBe("cancelled");
+    const many = openNext(order("unpaid"), nextActions(order("unpaid")), counter());
+    expect(many.picked).toBe(false);
+    const tried = nextToReview(many, order("unpaid"), true);
+    expect(tried.reg.stage).toBe("form");
+    expect(nextErrors(tried, order("unpaid"), true).action).toEqual(ACTION_REQUIRED);
+  });
+
+  it("平台与订单号取带出的；空着的行不进正文", () => {
+    const o = order("committed", { readyAt: READY_AT });
+    const state = nextOf(o, "shipped", counter(), both(setLine(1, { quantity: "2" }), docId(" PKG1 ")));
+    expect(nextBody(state, o)).toEqual({
+      channel_id: SHOPEE,
+      platform_order_id: ORDER_NO,
+      action: "shipped",
+      payload: { lines: [{ platform_line_id: "1", quantity: 2 }], package_id: "PKG1" },
+    });
+  });
+
+  it("一行都没填：标出来、进不了复核，不发请求", () => {
+    const o = order("committed", { readyAt: READY_AT });
+    const state = nextOf(o, "shipped", counter(), docId("PKG1"));
+    const result = prepareNext(state, o, true);
+    expect(result.kind).toBe("invalid");
+    if (result.kind === "invalid") expect(result.errors.noLines).toEqual(NO_LINE_FILLED);
+    const tried = nextToReview(state, o, true);
+    expect(tried.reg.stage).toBe("form");
+    expect(tried.reg.showErrors).toBe(true);
+    expect(startSubmit(tried.reg)).toBeNull();
+  });
+
+  it("退货验收一格空着算 0", () => {
+    const o = order("committed", { readyAt: READY_AT });
+    const state = nextOf(o, "return_received", counter(), both(setLine(2, { sellable: "1" }), docId("RT1")));
+    expect(nextBody(state, o).payload).toEqual({
+      lines: [{ platform_line_id: "2", sellable_quantity: 1, unsellable_quantity: 0 }],
+      return_id: "RT1",
+    });
+  });
+
+  it("已确认的取消只填一格：另一格标出错误", () => {
+    const o = order("committed", { readyAt: READY_AT });
+    const state = nextOf(o, "cancelled", counter(), both(setLine(1, { quantity: "1" }), docId("RF1")));
+    const errors = nextErrors(state, o, true);
+    expect(errors.document.lines[0]?.cancelledTotal).toEqual(QUANTITY_FORMAT);
+    expect(errors.document.lines[1]?.cancelledTotal).toBeNull();
+    expect(prepareNext(state, o, true).kind).toBe("invalid");
+  });
+
+  it("件数超过这一行的件数：交运、累计已取消、退货两格相加都标出来", () => {
+    const o = order("committed", { readyAt: READY_AT });
+    const withDoc = docId("X1");
+    const shipped = nextOf(o, "shipped", counter(), both(setLine(1, { quantity: "3" }), withDoc));
+    expect(nextErrors(shipped, o, true).document.lines[0]?.quantity).toEqual(overLineText(2));
+    expect(prepareNext(shipped, o, true).kind).toBe("invalid");
+
+    const cancelled = nextOf(o, "cancelled", counter(), both(setLine(2, { quantity: "1", cancelledTotal: "2" }), withDoc));
+    expect(nextErrors(cancelled, o, true).document.lines[1]?.cancelledTotal).toEqual(overLineText(1));
+
+    const returned = nextOf(o, "return_received", counter(), both(setLine(1, { sellable: "2", unsellable: "1" }), withDoc));
+    const errors = nextErrors(returned, o, true).document.lines[0];
+    expect(errors?.sellable).toEqual(returnOverLineText(2));
+    expect(errors?.unsellable).toEqual(returnOverLineText(2));
+
+    const unpaid = order("unpaid");
+    const some = nextOf(unpaid, "cancelled", counter(), (d) => ({
+      ...d,
+      doc: { ...updateDocLine(d.doc, 1, { cancelledTotal: "3" }), cancelScope: "some" },
+    }));
+    expect(nextErrors(some, unpaid, true).document.lines[0]?.cancelledTotal).toEqual(overLineText(2));
+  });
+
+  it("未付款的整张单取消：没有行", () => {
+    const o = order("unpaid");
+    const state = nextOf(o, "cancelled", counter());
+    expect(nextBody(state, o)).toEqual({ channel_id: SHOPEE, platform_order_id: ORDER_NO, action: "cancelled", payload: {} });
+  });
+
+  it("待处理的只取消几件：只有累计已取消", () => {
+    const o = order("held");
+    const state = nextOf(o, "cancelled", counter(), (d) => ({
+      ...d,
+      doc: { ...updateDocLine(d.doc, 2, { cancelledTotal: "1" }), cancelScope: "some" },
+    }));
+    expect(nextBody(state, o).payload).toEqual({ lines: [{ platform_line_id: "2", cancelled_total: 1 }] });
+  });
+
+  it("已确认的取消：带退款 ID，这次取消与累计已取消", () => {
+    const o = order("committed", { readyAt: READY_AT });
+    const state = nextOf(o, "cancelled", counter(), both(setLine(1, { quantity: "1", cancelledTotal: "1" }), docId("RF1")));
+    expect(nextBody(state, o).payload).toEqual({
+      lines: [{ platform_line_id: "1", quantity: 1, cancelled_total: 1 }],
+      refund_id: "RF1",
+    });
+  });
+
+  it("待发货：没有行", () => {
+    const o = order("unpaid");
+    const state = nextOf(o, "ready_to_ship", counter());
+    expect(nextBody(state, o).payload).toEqual({});
+  });
+
+  it("提交时订单已经变了、回答是 ignored 的：照成功处理，提示写之前已经做过", () => {
+    const o = order("committed", { readyAt: READY_AT });
+    const body = nextBody(nextOf(o, "shipped", counter(), both(setLine(1, { quantity: "1" }), docId("PKG1"))), o);
+    const data = {
+      event_row_id: "evt_1",
+      result: "ignored",
+      result_code: null,
+      platform_order: { platform_order_row_id: ROW_ID, stage: "cancelled" },
+    };
+    const done = registerSuccess(success(data), body);
+    expect(done?.kind).toBe("order");
+    if (done?.kind === "order") expect(done.notice.title.zh).toBe("这一步之前已经做过，没有再改一遍");
+  });
+
+  it("离开前要不要问：带出的行与选的动作不算填了", () => {
+    const o = order("committed", { readyAt: READY_AT });
+    const fresh = nextOf(o, "shipped", counter());
+    expect(nextLeaveAsk(fresh, false)).toBeNull();
+    const filled = nextOf(o, "shipped", counter(), setLine(1, { quantity: "1" }));
+    expect(nextLeaveAsk(filled, false)).toBe("draft");
+    expect(nextLeaveAsk(filled, true)).toBeNull();
+  });
+});
+
+describe("登记下一步：422 按这张表单归类", () => {
+  const o = order("committed", { readyAt: READY_AT });
+
+  /** 只填第 2 行的交运，进复核、发出去。 */
+  function sentNext(ids: IdSource): NextState {
+    const state = nextToReview(nextOf(o, "shipped", ids, both(setLine(2, { quantity: "1" }), docId("PKG1"))), o, true);
+    expect(state.reg.stage).toBe("review");
+    return { ...state, reg: sent(state.reg) };
+  }
+
+  function invalid(details: unknown) {
+    const answer = business(422, "INVALID_REQUEST", details);
+    if (answer.kind !== "business") throw new Error("样例应当是被拒");
+    return answer.error;
+  }
+
+  it("payload.lines[i] 按正文里填了的行换回带出的那一行", () => {
+    const back = answeredNext(sentNext(counter()), business(422, "INVALID_REQUEST", { field: "payload.lines[0].quantity" }), counter());
+    expect(back.reg.stage).toBe("form");
+    expect(back.reg.formProblem).toEqual({ kind: "line", index: 1, cell: "quantity", text: QUANTITY_FORMAT, requestId: "req_b" });
+    const shown = shownNextDocumentErrors(back, nextErrors(back, o, true));
+    expect(shown?.lines[0]?.quantity).toBeNull();
+    expect(shown?.lines[1]?.quantity).toEqual(QUANTITY_FORMAT);
+  });
+
+  it("改了表单：标在行上的那一处清掉", () => {
+    const ids = counter();
+    const back = answeredNext(sentNext(ids), business(422, "INVALID_REQUEST", { field: "payload.lines[0].quantity" }), ids);
+    const edited = editNext(back, setLine(2, { quantity: "2" }), ids);
+    expect(edited.reg.formProblem).toBeNull();
+  });
+
+  it("表单没有的一格（平台、订单号、平台行 ID、这一步不填的件数、多出来的行、认不得的）：订单刚有变化", () => {
+    const draft = sentNext(counter()).reg.draft;
+    for (const field of [
+      "channel_id",
+      "platform_order_id",
+      "payload",
+      "lines",
+      "action",
+      "payload.lines[0].platform_line_id",
+      "payload.lines[0].cancelled_total",
+      "payload.lines[1].quantity",
+      "something_else",
+    ]) {
+      expect(nextFieldProblem(invalid({ field }), draft, "req_b")).toEqual({ kind: "mismatch", requestId: "req_b" });
+    }
+    const back = answeredNext(sentNext(counter()), business(422, "INVALID_REQUEST", { field: "platform_order_id" }), counter());
+    expect(back.reg.stage).toBe("form");
+    expect(back.reg.formProblem?.kind).toBe("mismatch");
+  });
+
+  it("单据 ID：表单有那一格标在那一格，没有那一格是订单刚有变化", () => {
+    const draft = sentNext(counter()).reg.draft;
+    expect(nextFieldProblem(invalid({ field: "package_id" }), draft, "req_b")).toEqual({
+      kind: "field",
+      field: "documentId",
+      text: documentIdRequired("shipped", false),
+      requestId: "req_b",
+    });
+    expect(nextFieldProblem(invalid({ field: "refund_id" }), draft, "req_b")).toEqual({ kind: "mismatch", requestId: "req_b" });
+  });
+
+  it("入口已停用与没有 details.field 的留在复核页，照那里的文字写", () => {
+    const stopped = answeredNext(sentNext(counter()), business(422, "INVALID_REQUEST", { channel_id: SHOPEE }), counter());
+    expect(stopped.reg.stage).toBe("review");
+    expect(stopped.reg.formProblem).toBeNull();
+    expect(stopped.reg.rejection?.title).toEqual(CHANNEL_INACTIVE_TEXT);
+    const draft = sentNext(counter()).reg.draft;
+    expect(nextFieldProblem(invalid({ errors: [] }), draft, "req_b")).toBeNull();
   });
 });
