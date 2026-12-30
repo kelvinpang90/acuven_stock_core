@@ -181,7 +181,7 @@ export function CountConfirm({
   const confirmView = submitButtonView({ phase: confirm.phase, label: CONFIRM, busyLabel: CONFIRMING });
   const cancelView = submitButtonView({ phase: cancel.phase, label: CANCEL, busyLabel: CANCELLING });
 
-  let notice: ReactNode = null;
+  let notice: ReactNode;
   if (unknown !== null) {
     const text = closeUnknownNotice(unknownAction);
     notice = <Notice kind="warning" title={t(text.title)} detail={t(text.detail)} requestId={unknown.last?.requestId ?? null} />;
