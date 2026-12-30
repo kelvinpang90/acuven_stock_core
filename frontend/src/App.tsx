@@ -16,7 +16,7 @@ import {
   type Session,
   type SessionCheck,
 } from "./api/session";
-import { clearLeaveGuard, currentLeaveGuard, leaveDialogText, type LeaveAsk } from "./api/manualEvents";
+import { clearLeaveGuard, currentLeaveGuard, leaveDialogText, readNextQuery, type LeaveAsk } from "./api/manualEvents";
 import { clearStockOpsDrafts } from "./api/stockOps";
 import { Layout, type SignOutError } from "./components/Layout";
 import { ReloginDialog } from "./components/ReloginDialog";
@@ -35,6 +35,7 @@ import { COUNTS_TITLE, CountNewPage } from "./pages/counts/CountNewPage";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
 import { PLATFORM_ORDER_TITLE, PlatformOrderPage } from "./pages/platformOrders/PlatformOrderPage";
 import { PLATFORM_ORDERS_TITLE, PlatformOrdersPage } from "./pages/platformOrders/PlatformOrdersPage";
+import { REGISTER_NEXT_TITLE, RegisterNextPage } from "./pages/platformOrders/RegisterNextPage";
 import { REGISTER_TITLE, RegisterPage } from "./pages/platformOrders/RegisterPage";
 import { SKU_ALLOCATION_TITLE, SkuAllocationPage } from "./pages/stock/SkuAllocationPage";
 import { STOCK_OVERVIEW_TITLE, StockOverviewPage } from "./pages/stock/StockOverviewPage";
@@ -64,6 +65,8 @@ interface PageDef {
   readonly ownHeading?: boolean;
   /** 导航里标出的那一项；不给时是页面自己。 */
   readonly nav?: PageName;
+  /** 同一路径按查询串换成另一页时的标题与导航（人工登记带 platform_order_row_id 是登记下一步）；不换为 null。 */
+  readonly bySearch?: (search: string) => { readonly title: Text; readonly nav: PageName } | null;
   readonly render: (context: PageContext) => ReactNode;
 }
 
@@ -185,8 +188,15 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
   platformOrderRegister: {
     title: REGISTER_TITLE,
     ownHeading: true,
-    // 草稿只在这一份页面状态里：离开（含浏览器后退）就丢掉。
-    render: ({ navigate }) => <RegisterPage onNavigate={navigate} />,
+    // 带合格的 platform_order_row_id 是登记下一步（导航标平台订单）；不合格的当作没有，显示原来的登记页。
+    bySearch: (search) =>
+      readNextQuery(search) === null ? null : { title: REGISTER_NEXT_TITLE, nav: "platformOrders" },
+    // 草稿只在这一份页面状态里：离开（含浏览器后退）就丢掉。换了订单就换一份页面状态。
+    render: ({ search, navigate }) => {
+      const rowId = readNextQuery(search);
+      if (rowId === null) return <RegisterPage onNavigate={navigate} />;
+      return <RegisterNextPage key={rowId} platformOrderRowId={rowId} onNavigate={navigate} />;
+    },
   },
   platformOrder: {
     title: PLATFORM_ORDER_TITLE,
@@ -384,12 +394,13 @@ function Root() {
     }
     case "page": {
       const leaveText = leaving === null ? null : leaveDialogText(leaving.ask);
+      const shown = view.def.bySearch?.(search) ?? view.def;
       return (
         <>
           <Layout
             session={view.session}
-            current={view.def.nav ?? view.page}
-            title={t(view.def.title)}
+            current={shown.nav ?? view.page}
+            title={t(shown.title)}
             ownHeading={view.def.ownHeading}
             onNavigate={navigate}
             onSignOut={() => void signOut()}

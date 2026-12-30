@@ -2,7 +2,8 @@
 // 还没扣库存还是已扣库存；还没扣库存的选整张单或只取消几件（每行平台行 ID 与累计已取消）；已扣库存的填退款 ID，每行这次取消
 // 与累计已取消。交运填包裹 ID，每行这个包裹里的件数；退货验收填退货 ID，每行还能卖与不能卖的件数。三种都是 1 到 100 行。
 // 平台没有给 ID 只在这个平台是人工模式、且这一格有单据 ID 时显示，勾了就锁住并清空单据 ID。
-// 人工登记页（RegisterPage）用它，CORE-TASK-180 与 CORE-TASK-164 用同一套字段；草稿、检查与正文都在 api/manualEvents.ts，
+// 人工登记页（RegisterPage）用它，登记下一步（RegisterNextPage，CORE-TASK-180：订单现在不问、各行由页面给）与 CORE-TASK-164
+// 用同一套字段；草稿、检查与正文都在 api/manualEvents.ts，
 // 这里只接线。外观照 docs/design/admin-counts-orders/ 的 RegisterForms 里取消两格、交运与退货验收；样式在 styles.css。
 
 import { useId, type ReactNode } from "react";
@@ -225,9 +226,22 @@ export interface DocumentFieldsProps {
   /** 平台上的发生时间那一格（页面给），放在单据 ID 旁边。 */
   readonly timeField: ReactNode;
   readonly onChange: DocChange;
+  /** 从订单详情进来（CORE-TASK-180）：订单现在按阶段定好，不问。 */
+  readonly stageFixed?: boolean | undefined;
+  /** 从订单详情进来：各行由页面给（带出的行，只填件数），换掉这里的行卡片、提示与加一行。 */
+  readonly lines?: ReactNode;
 }
 
-export function DocumentFields({ action, doc, errors, manualMode, timeField, onChange }: DocumentFieldsProps) {
+export function DocumentFields({
+  action,
+  doc,
+  errors,
+  manualMode,
+  timeField,
+  onChange,
+  stageFixed = false,
+  lines,
+}: DocumentFieldsProps) {
   const { t } = useLang();
   const id = useId();
   const withId = hasDocumentId(action, doc);
@@ -247,7 +261,7 @@ export function DocumentFields({ action, doc, errors, manualMode, timeField, onC
 
   return (
     <>
-      {action === "cancelled" && (
+      {action === "cancelled" && !stageFixed && (
         <Choice
           legend={CANCEL_STAGE_LEGEND}
           order={STAGE_ORDER}
@@ -311,7 +325,8 @@ export function DocumentFields({ action, doc, errors, manualMode, timeField, onC
           )}
         </div>
       )}
-      {hasDocLines(action, doc) && (
+      {hasDocLines(action, doc) && lines !== undefined && lines}
+      {hasDocLines(action, doc) && lines === undefined && (
         <>
           {hint !== null && <p className="po-hint">{t(hint)}</p>}
           <ul className="register-lines">

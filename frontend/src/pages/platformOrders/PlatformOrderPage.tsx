@@ -3,7 +3,8 @@
 // 继续处理、关闭三个按钮，CORE-TASK-178），得到回答后的一句写在它上面；不是待处理而有标记的写标记名称、照卖家后台核对经过
 // 与标记留作记录。下面三块：订单、买了什么（SKU 编码按 ids 读，没读到先写 ID）、经过（照接口给的顺序，最早的在最上面）。
 // 桌面是表格，手机每行、每条一张卡片。人工登记成功后过来的，标题下面先写登记的结果（CORE-TASK-142）。
-// 登记下一步由 CORE-TASK-180 加。
+// 右上角的登记下一步（CORE-TASK-180）：有能登记的动作、入口启用中才给，待处理时是白底（主按钮留给重试或继续处理），
+// 有标记的已确认单照样给；登记成功的提示里也给。能登记什么由 api/manualEvents.ts 的 nextActions 判。
 // 判断、解析与每条的内容都在 api/platformOrders.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-counts-orders/ 的 PlatformOrder、PlatformOrderPhone、PlatformOrderHeld、PlatformOrderHeldPhone
 // 与 PlatformOrderStates 里标记、三个操作的结果、平台自动更新的单与读取的几格。
@@ -11,7 +12,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { CODES_NOT_LOADED, channelName, fetchSkusByIds, type PlatformChannel } from "../../api/listings";
-import { peekRegistered, takeRegistered, type RegisteredNotice } from "../../api/manualEvents";
+import {
+  nextButton,
+  peekRegistered,
+  registerNextHref,
+  takeRegistered,
+  type RegisteredNotice,
+} from "../../api/manualEvents";
 import {
   HELD_REPLAYED,
   INITIAL_ORDER,
@@ -62,6 +69,7 @@ import { PLATFORM_ORDERS_TITLE, StageBadge } from "./PlatformOrdersPage";
 
 export const PLATFORM_ORDER_TITLE: Text = { zh: "平台订单", en: "Platform order" };
 
+const REGISTER_NEXT: Text = { zh: "登记下一步", en: "Enter next event" };
 const BACK: Text = { zh: "返回平台订单", en: "Back to platform orders" };
 const LOADING: Text = { zh: "正在读取…", en: "Loading…" };
 const RETRY: Text = { zh: "重试", en: "Retry" };
@@ -134,16 +142,37 @@ function OrderNoticeBlock({ notice }: { readonly notice: OrderNotice }) {
   );
 }
 
-/** 人工登记成功后带过来的一句（CORE-TASK-142）；带重放标记的另写这次提交之前已成功。登记下一步由 CORE-TASK-180 加。 */
-function RegisteredNoticeBlock({ notice }: { readonly notice: RegisteredNotice }) {
+/** 登记下一步（CORE-TASK-180）：待处理是白底，主按钮留给重试或继续处理。 */
+interface NextLinkProps {
+  readonly button: "primary" | "plain";
+  readonly href: string;
+  readonly onNavigate: (to: string) => void;
+}
+
+function NextLink({ button, href, onNavigate }: NextLinkProps) {
   const { t } = useLang();
   return (
-    <div className={`notice notice-${notice.tone}`} role={notice.tone === "warning" ? "alert" : "status"}>
+    <a
+      className={button === "primary" ? "btn btn-primary po-next" : "btn po-next"}
+      href={href}
+      onClick={navigateOnPlainClick(href, onNavigate)}
+    >
+      {t(REGISTER_NEXT)}
+    </a>
+  );
+}
+
+/** 人工登记成功后带过来的一句（CORE-TASK-142）；带重放标记的另写这次提交之前已成功；有能登记的下一步时另给登记下一步。 */
+function RegisteredNoticeBlock({ notice, next }: { readonly notice: RegisteredNotice; readonly next: ReactNode }) {
+  const { t } = useLang();
+  return (
+    <div className={`notice notice-${notice.tone} po-registered`} role={notice.tone === "warning" ? "alert" : "status"}>
       <div className="notice-body">
         <div className="notice-title">{t(notice.title)}</div>
         {notice.detail !== null && <div>{t(notice.detail)}</div>}
         {notice.replayed && <div>{t(HELD_REPLAYED)}</div>}
       </div>
+      {next !== null && <div className="po-registered-next">{next}</div>}
     </div>
   );
 }
@@ -636,15 +665,27 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
   const notice = orderNotice(order);
   const rows = eventRows(order.events, order.stage);
   const codes = state.codes;
+  // 有能登记的动作、入口启用中才给登记下一步。
+  const button = nextButton(order, channels);
+  const nextHref = registerNextHref(order.platformOrderRowId);
+  const nextLink = button === null ? null : <NextLink button={button} href={nextHref} onNavigate={onNavigate} />;
 
   return (
     <>
       {backLink}
-      <div className="sku-heading po-heading">
-        <h1 className="page-title po-title">{order.platformOrderId}</h1>
-        <StageBadge stage={order.stage} />
+      <div className="po-heading-row">
+        <div className="sku-heading po-heading">
+          <h1 className="page-title po-title">{order.platformOrderId}</h1>
+          <StageBadge stage={order.stage} />
+        </div>
+        {nextLink}
       </div>
-      {registered !== null && <RegisteredNoticeBlock notice={registered} />}
+      {registered !== null && (
+        <RegisteredNoticeBlock
+          notice={registered}
+          next={button === null ? null : <NextLink button={button} href={nextHref} onNavigate={onNavigate} />}
+        />
+      )}
       <HeldOutcomeNotice outcome={outcome} onNavigate={onNavigate} />
       {order.stage === "held" ? (
         <HeldOrderPanel

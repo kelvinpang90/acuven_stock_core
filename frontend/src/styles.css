@@ -4566,3 +4566,116 @@ a:focus-visible {
     width: 100%;
   }
 }
+
+/* --- 登记下一步（CORE-TASK-180；RegisterNext、RegisterNextPhone，PlatformOrder、PlatformOrderHeld 与手机版右上角的按钮，
+   PlatformOrderStates，RegisterForms 与 RegisterStates 里从订单详情进来的几格）；哪张单沿用 po-facts，
+   带出的行沿用 po-detail-table 与 po-cards --- */
+
+/* 人工登记页动作下面的指路链接。 */
+.register-pointer-link {
+  color: #0843cc;
+  white-space: nowrap;
+}
+
+.register-pointer-link:hover {
+  color: #0a1433;
+}
+
+/* 订单详情：标题在左，登记下一步在右（链接写成按钮）。 */
+.po-heading-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px 24px;
+}
+
+.btn.po-next {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+/* 登记成功的提示：按钮在文字下面。 */
+.notice.po-registered {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.notice.po-registered .notice-body {
+  flex: none;
+  align-self: stretch;
+}
+
+/* 动作只列能登记的：三栏，少于三个也一样宽。 */
+.register-action-grid.register-next-actions {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.register-next-action-error {
+  margin-top: 8px;
+}
+
+/* 桌面表格里的件数格：130px 宽，靠右。 */
+.register-next-table td {
+  vertical-align: top;
+}
+
+.field.register-next-input {
+  width: 130px;
+  margin-left: auto;
+  text-align: left;
+}
+
+.field.register-next-input input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 手机卡片里的件数格占满一行。 */
+.po-card.register-next-card {
+  gap: 4px;
+}
+
+.po-card.register-next-card > .field {
+  align-self: stretch;
+  margin-top: 8px;
+}
+
+/* 被拒或表单没有那一格时：重新读取订单与清空的说明一行。 */
+.register-reload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+@media (max-width: 640px) {
+  .po-heading-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .po-heading-row .btn.po-next,
+  .po-registered-next,
+  .po-registered-next .btn.po-next {
+    width: 100%;
+  }
+
+  .register-action-grid.register-next-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .register-reload {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .register-reload .btn {
+    width: 100%;
+  }
+}
