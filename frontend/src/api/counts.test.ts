@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
 
 import type { Answer, ApiError } from "../lib/request";
-import { abandon, canAbandon, open, receive, sameKeyRetryOnly, submit, type IdSource } from "../lib/submission";
+import { abandon, canAbandon, edit, open, receive, sameKeyRetryOnly, submit, type IdSource } from "../lib/submission";
 import type { Sku } from "./catalog";
+import { readLedgerQuery } from "./ledger";
 import {
+  CANCEL_DIALOG,
+  CANCEL_SUBMISSION,
+  CONFIRM_DIALOG,
+  CONFIRM_SUBMISSION,
   COUNTS_PATH,
   COUNT_PROBLEM,
+  EMPTY_CONFIRM_FORM,
+  NO_LINES_HINT,
+  NO_LINES_NOTICE,
+  STALE_MARK,
+  UNSUBMITTED_NOT_COUNTED,
   EMPTY_FORM_PROBLEM,
   INITIAL_COUNT_PAGE,
   INITIAL_COUNTS_LIST,
@@ -15,15 +25,29 @@ import {
   SUBMIT_SUBMISSION,
   SUBMIT_UNKNOWN_HINT,
   addRow,
+  belowCommitmentsNotice,
+  buildConfirmBody,
   buildOpenBody,
   buildSubmitBody,
   canAddRow,
   canRemoveRow,
+  checkConfirmForm,
   checkCountForm,
   checkOpenNote,
+  clearStale,
+  closeControls,
+  closeStep,
+  closeUnknownNotice,
+  confirmPreview,
+  confirmPreviewText,
+  confirmedNotice,
+  countCancelPath,
   countCodeProblemText,
+  countConfirmPath,
   countGate,
   countHref,
+  countLedgerLinks,
+  countMode,
   countNewHref,
   countPageReducer,
   countStatusLabel,
@@ -37,7 +61,12 @@ import {
   gateNotLive,
   gatePoolId,
   hasDifference,
+  hasUnsubmittedRows,
   inboxNotice,
+  noteRequired,
+  postCancelCount,
+  postConfirmCount,
+  staleNotice,
   isBlankRow,
   lineMarkText,
   lineSkuCell,
@@ -630,5 +659,430 @@ describe("重新点", () => {
     list = listArrived(list, 2, { kind: "ok", page: { items: [], next_cursor: null } });
     expect(list.view.kind).toBe("loading");
     expect(INITIAL_COUNTS_LIST.view.kind).toBe("loading");
+  });
+});
+
+// ======================================================================================
+// 确认与取消
+// ======================================================================================
+
+interface SentRequest {
+  readonly path: string;
+  readonly init: RequestInit;
+}
+
+/** 记下发出的请求，回答 200 与 `data`。 */
+function recordingFetch(sent: SentRequest[], data: unknown): typeof fetch {
+  const send = (path: string, init: RequestInit = {}) => {
+    sent.push({ path, init });
+    return Promise.resolve(new Response(JSON.stringify({ data, request_id: "req_1" }), { status: 200 }));
+  };
+  return send as unknown as typeof fetch;
+}
+
+function headerOf(init: RequestInit, name: string): string | undefined {
+  return (init.headers as Record<string, string>)[name];
+}
+
+const RAW_CONFIRMED = {
+  ...RAW_COUNT,
+  status: "confirmed",
+  confirmed_at: "2026-12-30T01:44:51.000000Z",
+  reason_code: "regular_count",
+  confirm_note: null,
+  lines: [{ ...RAW_LINE, entry_id: "ent_1" }],
+};
+
+const RAW_CANCELLED = { ...RAW_COUNT, status: "cancelled", cancelled_at: "2026-12-30T01:50:12.000000Z", lines: [] };
+
+function lineOf(skuId: string, dShelf: number, dU: number): CountLine {
+  return { skuId, shelfCount: 10, unsellableCount: 1, dShelf, dU, submittedAt: "2026-12-30T01:00:00Z" };
+}
+
+describe("确认与取消：路径与表示", () => {
+  it("两个路径都在 /api/v1/admin/counts/{count_id} 下", () => {
+    expect(countConfirmPath("cnt_1")).toBe("/api/v1/admin/counts/cnt_1/confirm");
+    expect(countCancelPath("cnt_1")).toBe("/api/v1/admin/counts/cnt_1/cancel");
+  });
+
+  it("读出确认的原因与备注；没有的为 null", () => {
+    const confirmed = readCount({ ...RAW_CONFIRMED, confirm_note: "架子 A" });
+    expect(confirmed?.reasonCode).toBe("regular_count");
+    expect(confirmed?.confirmNote).toBe("架子 A");
+    expect(countOf().reasonCode).toBeNull();
+    expect(countOf().confirmNote).toBeNull();
+    const withoutKey = Object.fromEntries(Object.entries(RAW_COUNT).filter(([key]) => key !== "reason_code"));
+    expect(readCount(withoutKey)?.reasonCode).toBeNull();
+    expect(readCount({ ...RAW_COUNT, reason_code: 3 })).toBeNull();
+  });
+
+  it("未确认、已确认、已取消三种显示；认不得的只读", () => {
+    expect(countMode(countOf())).toBe("open");
+    expect(countMode(countOf({ status: "confirmed" }))).toBe("confirmed");
+    expect(countMode(countOf({ status: "cancelled" }))).toBe("cancelled");
+    expect(countMode(countOf({ status: "weird" }))).toBe("other");
+  });
+});
+
+describe("确认的正文与取消", () => {
+  it("正文是 reason_code 与填了的 note；没填（或只有空白）的备注不带键", () => {
+    expect(buildConfirmBody({ reason: "regular_count", note: "" })).toEqual({ kind: "ready", body: { reason_code: "regular_count" } });
+    expect(buildConfirmBody({ reason: "numbers_wrong", note: "   " })).toEqual({ kind: "ready", body: { reason_code: "numbers_wrong" } });
+    expect(buildConfirmBody({ reason: "other", note: " 搬仓 " })).toEqual({
+      kind: "ready",
+      body: { reason_code: "other", note: "搬仓" },
+    });
+  });
+
+  it("没选原因、选其他没写备注、备注不合格都不拼正文", () => {
+    expect(buildConfirmBody(EMPTY_CONFIRM_FORM)).toEqual({ kind: "invalid", check: { reason: true, note: null, ok: false } });
+    expect(buildConfirmBody({ reason: "other", note: "  " })).toEqual({
+      kind: "invalid",
+      check: { reason: false, note: "otherNeedsNote", ok: false },
+    });
+    expect(checkConfirmForm({ reason: "damaged", note: "" }).reason).toBe(true);
+    expect(checkConfirmForm({ reason: "regular_count", note: "a\tb" }).note).toBe("control");
+    expect(checkConfirmForm({ reason: "regular_count", note: "x".repeat(501) }).note).toBe("tooLong");
+    expect(noteRequired({ reason: "other", note: "" })).toBe(true);
+    expect(noteRequired({ reason: "regular_count", note: "" })).toBe(false);
+  });
+
+  it("页面只在拼得出正文时才发：拼不出就没有请求", async () => {
+    const sent: SentRequest[] = [];
+    const fetchFn = recordingFetch(sent, RAW_CONFIRMED);
+    for (const form of [EMPTY_CONFIRM_FORM, { reason: "other", note: "" }]) {
+      const built = buildConfirmBody(form);
+      if (built.kind === "ready") await postConfirmCount("cnt_1", built.body, "adm:K", { fetch: fetchFn });
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  it("确认带正文与提交键；取消没有正文", async () => {
+    const sent: SentRequest[] = [];
+    await postConfirmCount("cnt_1", { reason_code: "regular_count" }, "adm:K1", { fetch: recordingFetch(sent, RAW_CONFIRMED) });
+    await postCancelCount("cnt_1", "adm:K2", { fetch: recordingFetch(sent, RAW_CANCELLED) });
+    const [confirm, cancel] = sent;
+    expect(confirm?.path).toBe("/api/v1/admin/counts/cnt_1/confirm");
+    expect(confirm?.init.method).toBe("POST");
+    expect(confirm?.init.body).toBe(JSON.stringify({ reason_code: "regular_count" }));
+    expect(confirm === undefined ? undefined : headerOf(confirm.init, "Idempotency-Key")).toBe("adm:K1");
+    expect(cancel?.path).toBe("/api/v1/admin/counts/cnt_1/cancel");
+    expect(cancel?.init.method).toBe("POST");
+    expect(cancel?.init.body).toBeUndefined();
+    expect(cancel === undefined ? undefined : headerOf(cancel.init, "Idempotency-Key")).toBe("adm:K2");
+  });
+});
+
+describe("确认前的对话框", () => {
+  it("会改几个、和账上一样几个、列出有差的；两个差正好抵消的也算会改", () => {
+    const count = countOf({ lines: [lineOf("a", -2, 2), lineOf("b", 0, 0), lineOf("c", -3, 0), lineOf("d", 1, -1)] });
+    const preview = confirmPreview(count);
+    expect(preview.changed.map((l) => l.skuId)).toEqual(["a", "c", "d"]);
+    expect(preview.same).toBe(1);
+    expect(confirmPreviewText(preview)).toEqual({
+      zh: "有 3 个 SKU 的账面会改，另外 1 个点到的和账上一样。",
+      en: "The book balance of 3 SKUs will change. The other 1 matches.",
+    });
+  });
+
+  it("全都没有差：写账面不会改，不列表", () => {
+    const preview = confirmPreview(countOf({ lines: [lineOf("a", 0, 0), lineOf("b", 0, 0)] }));
+    expect(preview).toEqual({ changed: [], same: 2 });
+    expect(confirmPreviewText(preview)).toEqual({
+      zh: "点到的和账上都一样，账面不会改。",
+      en: "Everything you counted matches the book. The book balance will not change.",
+    });
+  });
+
+  it("全都有差、只有一个：不写另外几个", () => {
+    const preview = confirmPreview(countOf({ lines: [lineOf("a", 2, -2)] }));
+    expect(preview.changed).toHaveLength(1);
+    expect(confirmPreviewText(preview)).toEqual({ zh: "有 1 个 SKU 的账面会改。", en: "The book balance of 1 SKU will change." });
+    expect(confirmPreviewText(confirmPreview(countOf({ lines: [lineOf("a", 1, 0), lineOf("b", 0, 0), lineOf("c", 0, 0)] }))).en).toBe(
+      "The book balance of 1 SKU will change. The other 2 match.",
+    );
+  });
+
+  it("有还没提交的行时两个对话框各多一句", () => {
+    expect(hasUnsubmittedRows(emptyCountForm())).toBe(false);
+    expect(hasUnsubmittedRows(formOf(row(1, "", "", ""), row(2, "DEMO-A", "", "")))).toBe(true);
+    expect(UNSUBMITTED_NOT_COUNTED).toEqual({
+      zh: "填了还没提交的不算。",
+      en: "Rows you filled in but did not submit are not included.",
+    });
+    expect(CONFIRM_DIALOG.title).toEqual({ zh: "确认这张盘点单？", en: "Confirm this count?" });
+    expect(CANCEL_DIALOG.body).toEqual({
+      zh: "已提交的点数会丢掉，账面不变。取消后不能恢复。",
+      en: "The submitted counts are lost and stock does not change. This cannot be undone.",
+    });
+  });
+});
+
+describe("确认与取消：回答", () => {
+  it("成功：用回答换掉这张单；带重放标记的另写之前已成功；读不出就重读", () => {
+    const done = closeStep("confirm", success(RAW_CONFIRMED));
+    expect(done.outcome).toEqual({ kind: "done", action: "confirm", replayed: false });
+    expect(done.count?.status).toBe("confirmed");
+    expect(done.reread).toBe(false);
+    expect(closeStep("cancel", success(RAW_CANCELLED, { replayed: true })).outcome).toEqual({
+      kind: "done",
+      action: "cancel",
+      replayed: true,
+    });
+    expect(closeStep("confirm", success({})).reread).toBe(true);
+  });
+
+  it("COUNT_STALE：按 details.sku_ids 写几个要重新点，标到表里", () => {
+    const step = closeStep("confirm", business(409, "COUNT_STALE", { sku_ids: ["sku_mug"] }));
+    expect(step.outcome).toEqual({ kind: "stale", skuIds: ["sku_mug"], requestId: "req_biz" });
+    expect(step.stale).toEqual(["sku_mug"]);
+    expect(staleNotice(1)).toEqual({
+      title: { zh: "没有确认：有 1 个 SKU 要重新点", en: "Not confirmed: 1 SKU must be counted again" },
+      detail: {
+        zh: "提交点数之后，它的账面被别的盘点或更正改过。只重新点标出的，别的不用动。",
+        en: "Another count or a correction changed its book balance after you submitted. Count only the marked SKU again. Leave the others.",
+      },
+    });
+    expect(staleNotice(2).title).toEqual({ zh: "没有确认：有 2 个 SKU 要重新点", en: "Not confirmed: 2 SKUs must be counted again" });
+    expect(staleNotice(2).detail.en).toContain("marked SKUs");
+    expect(STALE_MARK).toEqual({ zh: "要重新点", en: "Count again" });
+  });
+
+  it("COUNT_BELOW_COMMITMENTS：列出账面、已预留、不可售与还差几件，下一步是先处理订单再直接确认", () => {
+    const details = {
+      skus: [
+        { sku_id: "sku_mug", stock_balance: 2, reserved: 5, unavailable: 1, paid_pending_dispatch: 0, shortfall: 4 },
+        { sku_id: "bad" },
+      ],
+    };
+    const step = closeStep("confirm", business(409, "COUNT_BELOW_COMMITMENTS", details));
+    expect(step.outcome).toEqual({
+      kind: "belowCommitments",
+      skus: [{ skuId: "sku_mug", stockBalance: 2, reserved: 5, unavailable: 1, shortfall: 4 }],
+      requestId: "req_biz",
+    });
+    expect(step.reread).toBe(false);
+    expect(belowCommitmentsNotice(1)).toEqual({
+      title: {
+        zh: "没有确认：有 1 个 SKU 点到的不够已经卖出的",
+        en: "Not confirmed: for 1 SKU, you counted fewer than already sold",
+      },
+      detail: {
+        zh: "先处理缺货的订单，再直接点“确认盘点”，不用重新点数。",
+        en: "Deal with the orders you cannot fill, then choose “Confirm count”. You do not need to count again.",
+      },
+    });
+    expect(belowCommitmentsNotice(3).title.en).toBe("Not confirmed: for 3 SKUs, you counted fewer than already sold");
+  });
+
+  it("被 COUNT_BELOW_COMMITMENTS 拒绝后再确认是新的提交键（契约 §6.6）", () => {
+    const ids = counterIds();
+    const opened = open(CONFIRM_SUBMISSION, ids);
+    const rejected = receive(submit(opened), business(409, "COUNT_BELOW_COMMITMENTS", { skus: [] }), ids);
+    expect(rejected.phase).toBe("editing");
+    expect(rejected.key).not.toBe(opened.key);
+  });
+
+  it("422 count_has_no_lines：写还没有提交", () => {
+    const step = closeStep("confirm", business(422, "INVALID_REQUEST", { reason: "count_has_no_lines" }));
+    expect(step.outcome).toEqual({ kind: "noLines", requestId: "req_biz" });
+    expect(NO_LINES_NOTICE).toEqual({
+      title: { zh: "没有确认：还没有提交任何 SKU", en: "Not confirmed: no SKUs have been submitted yet" },
+      detail: { zh: "先提交点到的数，再确认。", en: "Submit counts first, then confirm." },
+    });
+    expect(NO_LINES_HINT).toEqual({
+      zh: "还没有提交任何 SKU，提交后才能确认。",
+      en: "No SKUs submitted yet. Submit counts before you confirm.",
+    });
+    const other422 = closeStep("confirm", business(422, "INVALID_REQUEST", { field: "reason_code" }));
+    expect(other422.outcome.kind === "rejected" && other422.outcome.detail?.zh).toContain("reason_code");
+  });
+
+  it("STATE_CONFLICT：自动重读，页面上方写别人刚确认或取消、你这次没有生效", () => {
+    for (const action of ["confirm", "cancel"] as const) {
+      const step = closeStep(action, business(409, "STATE_CONFLICT", { status: "confirmed" }));
+      expect(step.reread).toBe(true);
+      expect(step.conflict).toEqual({ requestId: "req_biz" });
+      expect(step.outcome).toEqual({ kind: "none" });
+    }
+    let state = countPageReducer(INITIAL_COUNT_PAGE, { type: "closeAnswered", step: closeStep("cancel", business(409, "STATE_CONFLICT")) });
+    expect(state.outcome).toEqual({ kind: "stateConflict", requestId: "req_biz" });
+    state = countPageReducer(state, { type: "read", seq: 2 });
+    state = countPageReducer(state, { type: "arrived", seq: 2, result: { kind: "ok", count: countOf({ status: "confirmed" }) } });
+    expect(state.outcome.kind).toBe("stateConflict");
+    expect(stateConflictNotice("confirmed").detail).toEqual({ zh: "你这次的操作没有生效。", en: "Your action did not go through." });
+  });
+
+  it("COUNT_NOT_FOUND 换成没有这张单；其余的码照 errorText，写没有确认或没有取消", () => {
+    const missing = closeStep("cancel", business(404, "COUNT_NOT_FOUND"));
+    expect(missing.notFound).toBe(true);
+    const state = countPageReducer(INITIAL_COUNT_PAGE, { type: "closeAnswered", step: missing });
+    expect(state.load).toEqual({ kind: "notFound" });
+
+    const other = closeStep("confirm", business(403, "FORBIDDEN_ROLE"));
+    expect(other.outcome.kind).toBe("rejected");
+    if (other.outcome.kind === "rejected") {
+      expect(other.outcome.title.zh).toContain("没有确认");
+      expect(other.outcome.title.en).toContain("The count was not confirmed.");
+    }
+    const cancelled = closeStep("cancel", business(409, "SOMETHING_NEW"));
+    if (cancelled.outcome.kind === "rejected") expect(cancelled.outcome.title.zh).toContain("没有取消");
+    expect(closeStep("confirm", UNKNOWN).outcome).toEqual({ kind: "none" });
+  });
+
+  it("被拒时填的原因与备注留着", () => {
+    let state = countPageReducer(INITIAL_COUNT_PAGE, { type: "confirmForm", form: { reason: "other", note: "搬仓" } });
+    state = countPageReducer(state, { type: "closeSent", action: "confirm", body: { reason_code: "other", note: "搬仓" } });
+    state = countPageReducer(state, { type: "closeAnswered", step: closeStep("confirm", business(409, "COUNT_BELOW_COMMITMENTS")) });
+    expect(state.confirmForm).toEqual({ reason: "other", note: "搬仓" });
+    expect(state.closeOutcome.kind).toBe("belowCommitments");
+  });
+});
+
+describe("要重新点的标记", () => {
+  const mug = lineSkuOf("sku_mug", "DEMO-MUG-WHT");
+
+  it("重新提交过的去掉标记，别的留着；都重新点过了，上面那句也去掉", () => {
+    expect(clearStale(["sku_mug", "sku_tee"], ["sku_mug"])).toEqual(["sku_tee"]);
+    const staleStep = closeStep("confirm", business(409, "COUNT_STALE", { sku_ids: ["sku_mug", "sku_tee"] }));
+    let state = countPageReducer(INITIAL_COUNT_PAGE, { type: "closeAnswered", step: staleStep });
+    expect(state.stale).toEqual(["sku_mug", "sku_tee"]);
+
+    const first = { skus: [{ sku_id: "sku_mug", shelf_count: 112, unsellable_count: 3 }] };
+    state = countPageReducer(state, { type: "sent", body: first });
+    state = countPageReducer(state, { type: "answered", step: submitStep(formOf(row(1, "DEMO-MUG-WHT", "112", "3", mug)), 1, success(RAW_COUNT)) });
+    expect(state.stale).toEqual(["sku_tee"]);
+    expect(state.closeOutcome.kind).toBe("stale");
+
+    const second = { skus: [{ sku_id: "sku_tee", shelf_count: 140, unsellable_count: 4 }] };
+    state = countPageReducer(state, { type: "sent", body: second });
+    state = countPageReducer(state, { type: "answered", step: submitStep(emptyCountForm(), 1, success(RAW_COUNT)) });
+    expect(state.stale).toEqual([]);
+    expect(state.closeOutcome.kind).toBe("none");
+  });
+
+  it("提交被拒时标记不动", () => {
+    const staleStep = closeStep("confirm", business(409, "COUNT_STALE", { sku_ids: ["sku_mug"] }));
+    let state = countPageReducer(INITIAL_COUNT_PAGE, { type: "closeAnswered", step: staleStep });
+    state = countPageReducer(state, { type: "sent", body: { skus: [{ sku_id: "sku_mug", shelf_count: 1, unsellable_count: 0 }] } });
+    state = countPageReducer(state, { type: "answered", step: submitStep(emptyCountForm(), 1, business(409, "INBOX_NOT_DRAINED")) });
+    expect(state.stale).toEqual(["sku_mug"]);
+  });
+});
+
+describe("三样操作互相挡；结果未知只能同键重试", () => {
+  const ids = counterIds();
+  const idle = open(CONFIRM_SUBMISSION, ids);
+  const idleCancel = open(CANCEL_SUBMISSION, ids);
+
+  it("一个 SKU 都没提交时确认不能点，取消照样可以", () => {
+    const controls = closeControls(countOf({ lines: [] }), false, idle, idleCancel);
+    expect(controls.noLines).toBe(true);
+    expect(controls.confirmDisabled).toBe(true);
+    expect(controls.cancelDisabled).toBe(false);
+    expect(closeControls(countOf(), false, idle, idleCancel)).toEqual({
+      confirmDisabled: false,
+      cancelDisabled: false,
+      fieldsLocked: false,
+      submitBlocked: false,
+      noLines: false,
+    });
+  });
+
+  it("提交点到的数在路上或结果未知：确认与取消都不能点", () => {
+    const controls = closeControls(countOf(), true, idle, idleCancel);
+    expect(controls.confirmDisabled).toBe(true);
+    expect(controls.cancelDisabled).toBe(true);
+    expect(controls.fieldsLocked).toBe(true);
+  });
+
+  it("确认在路上：确认、取消、提交都不能点；结果未知：只有同键重试", () => {
+    const sending = submit(idle);
+    const busy = closeControls(countOf(), false, sending, idleCancel);
+    expect(busy).toMatchObject({ confirmDisabled: true, cancelDisabled: true, submitBlocked: true, fieldsLocked: true });
+
+    const unknown = receive(sending, UNKNOWN, ids);
+    expect(sameKeyRetryOnly(unknown)).toBe(true);
+    expect(canAbandon(unknown)).toBe(false);
+    expect(() => abandon(unknown, ids)).toThrow();
+    expect(() => edit(unknown, ids)).toThrow();
+    const controls = closeControls(countOf(), false, unknown, idleCancel);
+    expect(controls).toMatchObject({ confirmDisabled: false, cancelDisabled: true, submitBlocked: true, fieldsLocked: true });
+    expect(submit(unknown).key).toBe(idle.key);
+    expect(closeUnknownNotice("confirm").title).toEqual({ zh: "不知道盘点单有没有确认", en: "We do not know if the count was confirmed" });
+  });
+
+  it("取消结果未知：只有同键重试，确认与提交不能点", () => {
+    const unknown = receive(submit(idleCancel), UNKNOWN, ids);
+    expect(sameKeyRetryOnly(unknown)).toBe(true);
+    expect(canAbandon(unknown)).toBe(false);
+    const controls = closeControls(countOf(), false, idle, unknown);
+    expect(controls).toMatchObject({ confirmDisabled: true, cancelDisabled: false, submitBlocked: true });
+    expect(submit(unknown).key).toBe(idleCancel.key);
+    expect(closeUnknownNotice("cancel").title.zh).toBe("不知道盘点单有没有取消");
+  });
+
+  it("重新读取：已确认或已取消就换成只读；还是未确认就留着原来那次提交", () => {
+    const unknown = receive(submit(idle), UNKNOWN, ids);
+    let state = countPageReducer(INITIAL_COUNT_PAGE, { type: "arrived", seq: 1, result: { kind: "ok", count: countOf() } });
+    state = countPageReducer(state, { type: "closeSent", action: "confirm", body: { reason_code: "regular_count" } });
+    state = countPageReducer(state, { type: "closeAnswered", step: closeStep("confirm", UNKNOWN) });
+
+    // 还是未确认：确认一块照旧，同一个键、同一份正文。
+    state = countPageReducer(state, { type: "read", seq: 2 });
+    state = countPageReducer(state, { type: "arrived", seq: 2, result: { kind: "ok", count: countOf() } });
+    expect(state.load.kind === "ok" && countMode(state.load.count)).toBe("open");
+    expect(state.sentConfirm).toEqual({ reason_code: "regular_count" });
+    expect(submit(unknown).key).toBe(idle.key);
+
+    // 已确认：只读，没有绿色提示（不是这一页刚确认的）。
+    state = countPageReducer(state, { type: "read", seq: 3 });
+    state = countPageReducer(state, { type: "arrived", seq: 3, result: readCountAnswer(success(RAW_CONFIRMED)) });
+    expect(state.load.kind === "ok" && countMode(state.load.count)).toBe("confirmed");
+    expect(state.closeOutcome.kind).toBe("none");
+
+    // 已取消：同样只读。
+    state = countPageReducer(state, { type: "read", seq: 4 });
+    state = countPageReducer(state, { type: "arrived", seq: 4, result: readCountAnswer(success(RAW_CANCELLED)) });
+    expect(state.load.kind === "ok" && countMode(state.load.count)).toBe("cancelled");
+  });
+});
+
+describe("确认之后", () => {
+  it("绿色提示写改了几个 SKU", () => {
+    expect(confirmedNotice(2)).toEqual({
+      title: { zh: "盘点已确认，账面已改", en: "Count confirmed. Stock updated" },
+      detail: {
+        zh: "改了 2 个 SKU。可用变少的，点开 SKU 看未分配有没有小于 0。",
+        en: "2 SKUs changed. If available stock went down, open the SKU and check that unallocated is not below 0.",
+      },
+    });
+    expect(confirmedNotice(0).title.zh).toBe("盘点已确认，账面没有改");
+  });
+
+  it("有差的 SKU 各一个看流水的链接：打开后已选好 SKU、最近 7 天；按表里的先后，最多 5 个", () => {
+    const lines = [lineOf("a", -2, 2), lineOf("b", 0, 0), lineOf("c", 1, -1), ...["d", "e", "f", "g"].map((id) => lineOf(id, 1, 0))];
+    const codes = { kind: "ok" as const, skus: new Map([["a", skuOf("a", "DEMO-MUG-WHT")]]) };
+    const links = countLedgerLinks(countOf({ status: "confirmed", lines }), codes);
+    expect(links.map((link) => link.skuId)).toEqual(["a", "c", "d", "e", "f"]);
+    const [first, second] = links;
+    expect(first?.href.startsWith("/admin/audit/ledger?")).toBe(true);
+    const href = first?.href ?? "";
+    expect(readLedgerQuery(href.slice(href.indexOf("?")))).toEqual({ skuId: "a", range: "7d", from: null, to: null });
+    expect(first?.text).toEqual({ zh: "看 DEMO-MUG-WHT 的流水", en: "View ledger of DEMO-MUG-WHT" });
+    // 编码没读到的写 ID。
+    expect(second?.text.en).toBe("View ledger of c");
+    expect(countLedgerLinks(countOf({ lines: [lineOf("a", 0, 0)] }), codes)).toEqual([]);
+  });
+
+  it("确认成功后页面换成回答里的单，标记清掉", () => {
+    let state = countPageReducer(INITIAL_COUNT_PAGE, {
+      type: "closeAnswered",
+      step: closeStep("confirm", business(409, "COUNT_STALE", { sku_ids: ["sku_mug"] })),
+    });
+    state = countPageReducer(state, { type: "closeAnswered", step: closeStep("confirm", success(RAW_CONFIRMED, { replayed: true })) });
+    expect(state.load.kind === "ok" && state.load.count.status).toBe("confirmed");
+    expect(state.stale).toEqual([]);
+    expect(state.closeOutcome).toEqual({ kind: "done", action: "confirm", replayed: true });
   });
 });

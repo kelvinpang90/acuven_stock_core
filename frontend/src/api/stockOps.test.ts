@@ -161,6 +161,8 @@ describe("原因", () => {
     ["wrong_quantity", "件数录错", "Wrong quantity"],
     ["wrong_sku", "选错了 SKU", "Wrong SKU"],
     ["recorded_twice", "重复录了", "Recorded twice"],
+    ["regular_count", "定期盘点", "Regular count"],
+    ["numbers_wrong", "发现数不对", "Numbers looked wrong"],
   ];
 
   it("每个代码的中英名称照视觉稿", () => {
@@ -174,10 +176,26 @@ describe("原因", () => {
       restore_available: ["checked_ok", "repaired", "marked_by_mistake", "other"],
       write_off: ["damaged", "expired", "lost", "other"],
       correction: ["wrong_quantity", "wrong_sku", "recorded_twice", "other"],
+      count: ["regular_count", "numbers_wrong", "other"],
     });
     const all = new Set(Object.values(REASON_CODES).flat());
     expect([...all].sort()).toEqual(expected.map(([code]) => code).sort());
     for (const code of all) expect(code).toMatch(REASON_CODE_PATTERN);
+  });
+
+  it("盘点确认的三个原因：代码与中英名称照 admin-counts-orders 视觉稿的表，按代码取得到", () => {
+    const count: [string, string, string][] = [
+      ["regular_count", "定期盘点", "Regular count"],
+      ["numbers_wrong", "发现数不对", "Numbers looked wrong"],
+      ["other", "其他", "Other"],
+    ];
+    expect(REASON_CODES.count).toEqual(count.map(([code]) => code));
+    for (const [code, zh, en] of count) {
+      expect(code).toMatch(REASON_CODE_PATTERN);
+      expect(reasonName(code)).toEqual({ zh, en });
+    }
+    expect(keepReason("count", "regular_count")).toBe("regular_count");
+    expect(keepReason("count", "damaged")).toBe("");
   });
 
   it("不认得的代码原样返回", () => {

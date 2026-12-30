@@ -1,10 +1,10 @@
 // 一张盘点单（/admin/counts/{count_id}；docs/ADMIN_FRONTEND.md 第 2.2 节“盘点”一行，第 4.2、4.3、5 节；契约 §6.6、§8.3）：
 // 标题旁写状态，下面是开单时间与备注；未确认时有停止交运的提示、填点到的数（每行 SkuPicker、架上件数、不可售件数，
 // 手机上每行一张卡片）与已提交的 SKU 表（每行可重新点）。分次提交，每批一个新键；结果未知只许同键重试。
-// 已确认、已取消的只读地显示同一张表；确认与取消由 CORE-TASK-177 做。池不是 live 时不显示表单。
+// 未确认时下面是确认盘点一块（CountConfirm.tsx，CORE-TASK-177）；已确认的换成只读的盘点结果（同一张表），已取消的不显示表。
+// 确认、取消与提交点到的数各一个提交键，一样在路上或结果未知时另两样都不能点。池不是 live 时不显示表单。
 // 检查、正文、回答与页面状态都在 api/counts.ts 的纯函数里，这里只接线。
-// 外观照 docs/design/admin-counts-orders/ 的 Count、CountPhone（确认盘点一块除外）与 CountStates 里提交与读取的几格；
-// 样式在 styles.css。
+// 外观照 docs/design/admin-counts-orders/ 的 Count、CountPhone 与 CountStates 里提交与读取的几格；样式在 styles.css。
 
 import {
   useEffect,
@@ -19,6 +19,8 @@ import {
 } from "react";
 
 import {
+  CANCEL_SUBMISSION,
+  CONFIRM_SUBMISSION,
   COUNT_NOT_FOUND_TEXT,
   COUNT_PROBLEM,
   EMPTY_FORM_PROBLEM,
@@ -27,28 +29,33 @@ import {
   NOT_LIVE_NOTICE,
   REPLAYED_NOTICE,
   SKU_NOT_FOUND_NOTICE,
+  STALE_MARK,
   SUBMIT_SUBMISSION,
   SUBMIT_UNKNOWN_HINT,
   addRow,
   applyRowLookups,
+  buildConfirmBody,
   buildSubmitBody,
   canAddRow,
   canRemoveRow,
   checkCountForm,
+  closeControls,
+  closeStep,
   countCodeProblemText,
   countGate,
+  countMode,
   countNewHref,
   countPageReducer,
   countSkuIds,
   countStatusLabel,
   countSummary,
-  diffText,
-  diffTone,
   fetchCount,
   gateNotLive,
+  hasUnsubmittedRows,
   inboxNotice,
   lineMarkText,
-  lineSkuCell,
+  postCancelCount,
+  postConfirmCount,
   postSubmitCount,
   recountSku,
   removeRow,
@@ -66,6 +73,9 @@ import {
   submittedNotice,
   summaryText,
   unsellableFigures,
+  type CloseAction,
+  type ConfirmBody,
+  type ConfirmForm,
   type CountForm,
   type CountGate,
   type CountLine,
@@ -82,9 +92,10 @@ import { enrichIds, lineSkuFromPicked, lookupFromAnswer, type LineLookup, type L
 import { Notice, TimeText } from "../../components/display";
 import { SkuPicker, SubmitButton, UNKNOWN_NOTICE, skuLookupPath, type PickedSku } from "../../components/form";
 import { useLang, type Text } from "../../lib/lang";
-import { request } from "../../lib/request";
+import { request, type Answer } from "../../lib/request";
 import { edit, isLocked, open, receive, submit, type SubmissionState } from "../../lib/submission";
 import { MYT_LABEL } from "../../lib/time";
+import { ClosedNotice, CountCancelled, CountConfirm, CountResult, Diff, SkuName } from "./CountConfirm";
 import { StopShippingNotice } from "./StopShippingNotice";
 
 export const COUNT_TITLE: Text = { zh: "盘点单", en: "Stock count" };
@@ -152,12 +163,6 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
-}
-
-function Diff({ value }: { readonly value: number }) {
-  const tone = diffTone(value);
-  if (tone === "zero") return <>{diffText(value)}</>;
-  return <b className={`count-diff count-diff-${tone}`}>{diffText(value)}</b>;
 }
 
 // --- 填点到的数 ---
@@ -341,31 +346,62 @@ function OutcomeNotice({ state, submission }: { readonly state: CountPageState; 
 
 // --- 已提交的 SKU ---
 
-interface SubmittedProps {
+interface LinesTableProps {
   readonly count: StockCount;
   readonly codes: SkuCodes;
   /** 未确认且表单可用时有重新点。 */
   readonly recount: boolean;
   readonly recountDisabled: boolean;
   readonly onRecount: (sku: LineSku) => void;
+  /** COUNT_STALE 标出的：SKU 下面写要重新点。 */
+  readonly stale: readonly string[];
+}
+
+interface SubmittedProps extends LinesTableProps {
   readonly onRetryCodes: () => void;
 }
 
-function SkuName({ skuId, codes }: { readonly skuId: string; readonly codes: SkuCodes }) {
-  const cell = lineSkuCell(skuId, codes);
-  if (cell.kind === "id") return <span className="import-code">{skuId}</span>;
-  return (
-    <>
-      <span className="count-sku-code">{cell.code}</span>
-      <span className="stock-sku-name">{cell.name}</span>
-    </>
-  );
+function CodesFailed({ codes, onRetry }: { readonly codes: SkuCodes; readonly onRetry: () => void }) {
+  const { t } = useLang();
+  if (codes.kind !== "failed") return null;
+  return <Notice kind="warning" title={t(CODES_NOT_LOADED)} requestId={codes.requestId} action={{ label: t(RETRY), onClick: onRetry }} />;
 }
 
-function SubmittedSkus({ count, codes, recount, recountDisabled, onRecount, onRetryCodes }: SubmittedProps) {
+function SubmittedSkus({ count, codes, recount, recountDisabled, onRecount, onRetryCodes, stale }: SubmittedProps) {
   const { t } = useLang();
   const summary = countSummary(count);
   const open = count.status === "open";
+  return (
+    <section className="sku-section">
+      <div className="sku-section-head">
+        <h2>{t(SUBMITTED_TITLE)}</h2>
+        {summary.skus > 0 && <span className="sku-status">{t(summaryText(summary.skus, summary.withDiff))}</span>}
+      </div>
+      <p className="count-hint">{t(open && recount ? SUBMITTED_HINT_OPEN : SUBMITTED_HINT_CLOSED)}</p>
+      <CodesFailed codes={codes} onRetry={onRetryCodes} />
+      {count.lines.length === 0 ? (
+        <div className="table-card">
+          <div className="table-message">{t(NO_LINES)}</div>
+        </div>
+      ) : (
+        <LinesTable count={count} codes={codes} recount={recount} recountDisabled={recountDisabled} onRecount={onRecount} stale={stale} />
+      )}
+    </section>
+  );
+}
+
+/** 桌面是表格；手机上每个 SKU 一张卡片。 */
+function LinesTable({ count, codes, recount, recountDisabled, onRecount, stale }: LinesTableProps) {
+  const { t } = useLang();
+
+  function skuCell(line: CountLine) {
+    return (
+      <>
+        <SkuName skuId={line.skuId} codes={codes} />
+        {stale.includes(line.skuId) && <span className="count-stale">{t(STALE_MARK)}</span>}
+      </>
+    );
+  }
 
   function recountButton(line: CountLine) {
     const sku = recountSku(line.skuId, codes);
@@ -391,111 +427,88 @@ function SubmittedSkus({ count, codes, recount, recountDisabled, onRecount, onRe
   ];
 
   return (
-    <section className="sku-section">
-      <div className="sku-section-head">
-        <h2>{t(SUBMITTED_TITLE)}</h2>
-        {summary.skus > 0 && <span className="sku-status">{t(summaryText(summary.skus, summary.withDiff))}</span>}
-      </div>
-      <p className="count-hint">{t(open && recount ? SUBMITTED_HINT_OPEN : SUBMITTED_HINT_CLOSED)}</p>
-      {codes.kind === "failed" && (
-        <Notice
-          kind="warning"
-          title={t(CODES_NOT_LOADED)}
-          requestId={codes.requestId}
-          action={{ label: t(RETRY), onClick: onRetryCodes }}
-        />
-      )}
-      {count.lines.length === 0 ? (
-        <div className="table-card">
-          <div className="table-message">{t(NO_LINES)}</div>
-        </div>
-      ) : (
-        <div className="table-card count-lines">
-          <div className="table-scroll count-lines-scroll">
-            <table className="sku-table count-submitted-table">
-              <caption className="visually-hidden">{t(SUBMITTED_TITLE)}</caption>
-              <thead>
-                <tr>
-                  <th scope="col" rowSpan={2} className="count-submitted-sku">
-                    {t(SKU)}
-                  </th>
-                  <th scope="colgroup" colSpan={3} className="group-start count-group">
-                    {t(ON_SHELF)}
-                  </th>
-                  <th scope="colgroup" colSpan={3} className="group-start count-group">
-                    {t(UNAVAILABLE)}
-                  </th>
-                  <th scope="col" rowSpan={2} className="group-start">
-                    {t(SUBMITTED_AT)}
-                    {t(MYT_LABEL)}
-                  </th>
-                  {recount && (
-                    <th scope="col" rowSpan={2}>
-                      {t(ACTIONS)}
-                    </th>
-                  )}
-                </tr>
-                <tr>
-                  {["shelf", "unsellable"].map((group) => (
-                    <SubHeads key={group} />
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {count.lines.map((line) => (
-                  <tr key={line.skuId}>
-                    <th scope="row" className="count-submitted-sku">
-                      <SkuName skuId={line.skuId} codes={codes} />
-                    </th>
-                    {groups(line).map(([name, figures]) => (
-                      <FigureCells key={name} figures={figures} />
-                    ))}
-                    <td className="group-start">
-                      <TimeText value={line.submittedAt} />
-                    </td>
-                    {recount && <td>{recountButton(line)}</td>}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <ul className="count-cards">
+    <div className="table-card count-lines">
+      <div className="table-scroll count-lines-scroll">
+        <table className="sku-table count-submitted-table">
+          <caption className="visually-hidden">{t(SUBMITTED_TITLE)}</caption>
+          <thead>
+            <tr>
+              <th scope="col" rowSpan={2} className="count-submitted-sku">
+                {t(SKU)}
+              </th>
+              <th scope="colgroup" colSpan={3} className="group-start count-group">
+                {t(ON_SHELF)}
+              </th>
+              <th scope="colgroup" colSpan={3} className="group-start count-group">
+                {t(UNAVAILABLE)}
+              </th>
+              <th scope="col" rowSpan={2} className="group-start">
+                {t(SUBMITTED_AT)}
+                {t(MYT_LABEL)}
+              </th>
+              {recount && (
+                <th scope="col" rowSpan={2}>
+                  {t(ACTIONS)}
+                </th>
+              )}
+            </tr>
+            <tr>
+              {["shelf", "unsellable"].map((group) => (
+                <SubHeads key={group} />
+              ))}
+            </tr>
+          </thead>
+          <tbody>
             {count.lines.map((line) => (
-              <li key={line.skuId} className="count-card">
-                <div className="count-card-head">
-                  <div className="count-card-sku">
-                    <SkuName skuId={line.skuId} codes={codes} />
-                  </div>
-                  {recount && recountButton(line)}
-                </div>
-                {groups(line).map(([name, figures, bookLabel, countedLabel]) => (
-                  <dl key={name} className="count-card-grid">
-                    <div>
-                      <dt>{t(bookLabel)}</dt>
-                      <dd>{figures.book}</dd>
-                    </div>
-                    <div>
-                      <dt>{t(countedLabel)}</dt>
-                      <dd>{figures.counted}</dd>
-                    </div>
-                    <div>
-                      <dt>{t(DIFF)}</dt>
-                      <dd>
-                        <Diff value={figures.diff} />
-                      </dd>
-                    </div>
-                  </dl>
+              <tr key={line.skuId}>
+                <th scope="row" className="count-submitted-sku">
+                  {skuCell(line)}
+                </th>
+                {groups(line).map(([name, figures]) => (
+                  <FigureCells key={name} figures={figures} />
                 ))}
-                <div className="count-card-time">
-                  {t(SUBMITTED_AT)}
-                  {t(MYT_LABEL)} <TimeText value={line.submittedAt} />
-                </div>
-              </li>
+                <td className="group-start">
+                  <TimeText value={line.submittedAt} />
+                </td>
+                {recount && <td>{recountButton(line)}</td>}
+              </tr>
             ))}
-          </ul>
-        </div>
-      )}
-    </section>
+          </tbody>
+        </table>
+      </div>
+      <ul className="count-cards">
+        {count.lines.map((line) => (
+          <li key={line.skuId} className="count-card">
+            <div className="count-card-head">
+              <div className="count-card-sku">{skuCell(line)}</div>
+              {recount && recountButton(line)}
+            </div>
+            {groups(line).map(([name, figures, bookLabel, countedLabel]) => (
+              <dl key={name} className="count-card-grid">
+                <div>
+                  <dt>{t(bookLabel)}</dt>
+                  <dd>{figures.book}</dd>
+                </div>
+                <div>
+                  <dt>{t(countedLabel)}</dt>
+                  <dd>{figures.counted}</dd>
+                </div>
+                <div>
+                  <dt>{t(DIFF)}</dt>
+                  <dd>
+                    <Diff value={figures.diff} />
+                  </dd>
+                </div>
+              </dl>
+            ))}
+            <div className="count-card-time">
+              {t(SUBMITTED_AT)}
+              {t(MYT_LABEL)} <TimeText value={line.submittedAt} />
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -541,6 +554,8 @@ export function CountPage({ countId, onNavigate }: CountPageProps) {
   const [state, dispatch] = useReducer(countPageReducer, INITIAL_COUNT_PAGE);
   const [gate, setGate] = useState<CountGate>({ kind: "loading" });
   const [submission, setSubmission] = useState<SubmissionState>(() => open(SUBMIT_SUBMISSION));
+  const [confirmSubmission, setConfirmSubmission] = useState<SubmissionState>(() => open(CONFIRM_SUBMISSION));
+  const [cancelSubmission, setCancelSubmission] = useState<SubmissionState>(() => open(CANCEL_SUBMISSION));
   // 提交前在查还没查到的编码：表单不能改。
   const [checking, setChecking] = useState(false);
   const alive = useRef(true);
@@ -614,7 +629,10 @@ export function CountPage({ countId, onNavigate }: CountPageProps) {
 
   const load = state.load;
   const count = load.kind === "ok" ? load.count : null;
-  const locked = isLocked(submission) || checking;
+  const submitLocked = isLocked(submission) || checking;
+  // 确认或取消在路上或结果未知：填点到的数也不能点。
+  const closeLocked = isLocked(confirmSubmission) || isLocked(cancelSubmission);
+  const locked = submitLocked || closeLocked;
   const form = state.form;
 
   function change(next: CountForm) {
@@ -645,53 +663,109 @@ export function CountPage({ countId, onNavigate }: CountPageProps) {
     dispatch({ type: "recount", sku });
   }
 
-  /** 发出一次提交（或同键重发），处理到得出这次的结果为止。 */
-  async function send(body: SubmitBody, from: SubmissionState, sentForm: CountForm) {
+  /**
+   * 发出一次（或同键重发），处理 csrf_failed 与 REQUEST_IN_PROGRESS，直到得出这次的结果；页面已离开或重载为 null。
+   * 提交、确认、取消三样各用自己的提交键状态。
+   */
+  async function run(
+    from: SubmissionState,
+    setState: (state: SubmissionState) => void,
+    call: (key: string) => Promise<Answer>,
+  ): Promise<Answer | null> {
     let current = submit(from);
-    setSubmission(current);
-    dispatch({ type: "sent", body });
+    setState(current);
     for (;;) {
-      let answer = await postSubmitCount(countId, body, current.key);
-      if (!alive.current) return;
+      let answer = await call(current.key);
+      if (!alive.current) return null;
       if (sessionRejection(answer) === "csrf") {
         const recovery = await recoverFromCsrfFailed();
         if (recovery.kind === "switched") {
           // 别的标签页换了账号：不以另一个人的身份重发，重载、丢弃表单（第 3.3 节）。
           window.location.reload();
-          return;
+          return null;
         }
-        if (!alive.current) return;
-        if (recovery.kind === "resend") answer = await postSubmitCount(countId, body, current.key);
-        if (!alive.current) return;
+        if (!alive.current) return null;
+        if (recovery.kind === "resend") answer = await call(current.key);
+        if (!alive.current) return null;
       }
       if (sessionRejection(answer) === "relogin") requestRelogin();
       current = receive(current, answer);
-      setSubmission(current);
+      setState(current);
       if (current.phase === "waiting") {
         await delay((current.retryAfterSeconds ?? 1) * 1000);
-        if (!alive.current) return;
+        if (!alive.current) return null;
         current = submit(current);
-        setSubmission(current);
+        setState(current);
         continue;
       }
-      const result = submitStep(sentForm, body.skus.length, answer);
-      dispatch({ type: "answered", step: result });
-      if (result.count !== null) {
-        // 在读的单作废，用回答换掉。
-        seq.current += 1;
-        loadCodes(result.count);
-      }
-      if (result.reread) reread();
-      if (result.notFound) seq.current += 1;
-      if (result.poolNotLive) setGate((old) => gateNotLive(old));
-      if (result.mergedTargets.length > 0) {
-        void fetchSkusByIds(result.mergedTargets).then((read) => {
-          if (!alive.current || read.kind !== "ok") return;
-          dispatch({ type: "mergedCodes", codes: new Map([...read.skus].map(([id, sku]) => [id, sku.skuCode])) });
-        });
-      }
-      return;
+      return answer;
     }
+  }
+
+  /** 发出一次提交（或同键重发），处理到得出这次的结果为止。 */
+  async function send(body: SubmitBody, from: SubmissionState, sentForm: CountForm) {
+    dispatch({ type: "sent", body });
+    const answer = await run(from, setSubmission, (key) => postSubmitCount(countId, body, key));
+    if (answer === null) return;
+    const result = submitStep(sentForm, body.skus.length, answer);
+    dispatch({ type: "answered", step: result });
+    if (result.count !== null) {
+      // 在读的单作废，用回答换掉。
+      seq.current += 1;
+      loadCodes(result.count);
+    }
+    if (result.reread) reread();
+    if (result.notFound) seq.current += 1;
+    if (result.poolNotLive) setGate((old) => gateNotLive(old));
+    if (result.mergedTargets.length > 0) {
+      void fetchSkusByIds(result.mergedTargets).then((read) => {
+        if (!alive.current || read.kind !== "ok") return;
+        dispatch({ type: "mergedCodes", codes: new Map([...read.skus].map(([id, sku]) => [id, sku.skuCode])) });
+      });
+    }
+  }
+
+  /** 确认（带正文）或取消（没有正文），处理到得出这次的结果为止。 */
+  async function close(action: CloseAction, body: ConfirmBody | null) {
+    dispatch({ type: "closeSent", action, body });
+    const answer =
+      action === "confirm" && body !== null
+        ? await run(confirmSubmission, setConfirmSubmission, (key) => postConfirmCount(countId, body, key))
+        : await run(cancelSubmission, setCancelSubmission, (key) => postCancelCount(countId, key));
+    if (answer === null) return;
+    const result = closeStep(action, answer);
+    dispatch({ type: "closeAnswered", step: result });
+    // 在读的单作废：用回答换掉，或换成没有这张单。
+    if (result.count !== null || result.notFound) seq.current += 1;
+    if (result.reread) reread();
+  }
+
+  function startConfirm(body: ConfirmBody) {
+    if (count === null || countMode(count) !== "open") return;
+    if (isLocked(confirmSubmission) || submitLocked || isLocked(cancelSubmission)) return;
+    void close("confirm", body);
+  }
+
+  /** 同一提交再发：用发出过的那份正文与同一个键（结果未知时只许这样）。 */
+  function resendConfirm() {
+    if (count === null || confirmSubmission.phase === "submitting" || confirmSubmission.phase === "waiting") return;
+    if (submitLocked || isLocked(cancelSubmission)) return;
+    const built = buildConfirmBody(state.confirmForm);
+    const body = state.sentConfirm ?? (built.kind === "ready" ? built.body : null);
+    if (body !== null) void close("confirm", body);
+  }
+
+  function startCancel() {
+    if (count === null || cancelSubmission.phase === "submitting" || cancelSubmission.phase === "waiting") return;
+    if (submitLocked || isLocked(confirmSubmission)) return;
+    void close("cancel", null);
+  }
+
+  function changeConfirm(next: ConfirmForm) {
+    if (locked) return;
+    // 键发出过（确定未生效、会话类拒绝之后）再改内容就换新键。
+    setConfirmSubmission((current) => (isLocked(current) ? current : edit(current)));
+    dispatch({ type: "confirmForm", form: next });
   }
 
   /** 提交前把还没查到的编码查一遍（一个一个查），这样没有这个编码与没读到分得开。 */
@@ -716,7 +790,7 @@ export function CountPage({ countId, onNavigate }: CountPageProps) {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (count === null || !showsSubmitForm(count, gate) || checking) return;
+    if (count === null || !showsSubmitForm(count, gate) || checking || closeLocked) return;
     if (submission.phase === "submitting" || submission.phase === "waiting") return;
     if (resendsSentBody(submission) && state.sentBody !== null) {
       void send(state.sentBody, submission, form);
@@ -846,7 +920,18 @@ export function CountPage({ countId, onNavigate }: CountPageProps) {
                 </button>
               </div>
               <div className="stock-ops-actions">
-                {checking ? <SubmitButton label={SUBMIT} busy /> : <SubmitButton label={SUBMIT} submission={submission} />}
+                {checking ? (
+                  <SubmitButton label={SUBMIT} busy />
+                ) : closeLocked ? (
+                  // 确认或取消在路上或结果未知：不能提交。
+                  <div className="button-row">
+                    <button type="submit" className="btn btn-primary" disabled>
+                      {t(SUBMIT)}
+                    </button>
+                  </div>
+                ) : (
+                  <SubmitButton label={SUBMIT} submission={submission} />
+                )}
                 <span className="count-submit-hint">{t(SUBMIT_HINT)}</span>
               </div>
               {submission.phase === "unknown" && <p className="import-hint">{t(SUBMIT_UNKNOWN_HINT)}</p>}
@@ -857,6 +942,16 @@ export function CountPage({ countId, onNavigate }: CountPageProps) {
     }
   }
 
+  const mode = countMode(count);
+  const tableProps = {
+    count,
+    codes: state.codes,
+    recount: formShown,
+    recountDisabled: locked,
+    onRecount: recount,
+    stale: state.stale,
+  };
+
   return (
     <>
       {backLink}
@@ -864,34 +959,64 @@ export function CountPage({ countId, onNavigate }: CountPageProps) {
         <h1 className="page-title">{t(COUNT_TITLE)}</h1>
         <span className={`badge badge-${status.tone}`}>{t(status.text)}</span>
       </div>
-      <dl className="count-meta">
-        <div>
-          <dt>
-            {t(OPENED_AT)}
-            {t(MYT_LABEL)}
-          </dt>
-          <dd>
-            <TimeText value={count.createdAt} />
-          </dd>
-        </div>
-        <div>
-          <dt>{t(NOTE)}</dt>
-          <dd>{count.note ?? DASH}</dd>
-        </div>
-      </dl>
+      <ClosedNotice outcome={state.closeOutcome} count={count} onLink={go} />
+      {mode !== "confirmed" && (
+        <dl className="count-meta">
+          <div>
+            <dt>
+              {t(OPENED_AT)}
+              {t(MYT_LABEL)}
+            </dt>
+            <dd>
+              <TimeText value={count.createdAt} />
+            </dd>
+          </div>
+          <div>
+            <dt>{t(NOTE)}</dt>
+            <dd>{count.note ?? DASH}</dd>
+          </div>
+        </dl>
+      )}
       {state.outcome.kind === "stateConflict" && (
         <StateConflictNotice status={count.status === "open" ? null : count.status} requestId={state.outcome.requestId} />
       )}
       {showsStopShipping(count) && <StopShippingNotice />}
       {formBlock}
-      <SubmittedSkus
-        count={count}
-        codes={state.codes}
-        recount={formShown}
-        recountDisabled={locked}
-        onRecount={recount}
-        onRetryCodes={() => loadCodes(count)}
-      />
+      {mode === "confirmed" && (
+        <CountResult
+          count={count}
+          codes={state.codes}
+          onLink={go}
+          table={
+            <>
+              <CodesFailed codes={state.codes} onRetry={() => loadCodes(count)} />
+              <LinesTable {...tableProps} recount={false} />
+            </>
+          }
+        />
+      )}
+      {mode === "cancelled" && <CountCancelled count={count} backHref={back} backLabel={BACK} onLink={go} />}
+      {(mode === "open" || mode === "other") && <SubmittedSkus {...tableProps} onRetryCodes={() => loadCodes(count)} />}
+      {mode === "open" && (
+        <CountConfirm
+          baseId={`${baseId}-close`}
+          count={count}
+          codes={state.codes}
+          form={state.confirmForm}
+          showErrors={state.confirmErrors}
+          outcome={state.closeOutcome}
+          controls={closeControls(count, submitLocked, confirmSubmission, cancelSubmission)}
+          confirm={confirmSubmission}
+          cancel={cancelSubmission}
+          unsubmitted={hasUnsubmittedRows(form)}
+          onChange={changeConfirm}
+          onInvalid={() => dispatch({ type: "confirmInvalid" })}
+          onConfirm={startConfirm}
+          onResendConfirm={resendConfirm}
+          onCancel={startCancel}
+          onReload={reread}
+        />
+      )}
     </>
   );
 }
