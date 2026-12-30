@@ -4679,3 +4679,119 @@ a:focus-visible {
     width: 100%;
   }
 }
+
+/* --- 人工核对（外观照 docs/design/admin-counts-orders/ 的 ManualChecks、ManualChecksPhone、ManualCheckStates）；
+   每栏沿用 sku-section，标题下面一句沿用 go-live-intro，两个链接沿用 stock-ops-links，有没有差异沿用 register-action --- */
+
+/* 每个平台入口一栏，桌面两栏并排。 */
+.check-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 20px;
+}
+
+.check-column {
+  min-width: 0;
+}
+
+.check-badge {
+  vertical-align: 2px;
+}
+
+.check-line {
+  margin: 0;
+  font-size: 14px;
+}
+
+.check-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* 从与核对到并排；填到现在在核对到下面。 */
+.check-times {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px 20px;
+}
+
+.check-times > .field {
+  min-width: 0;
+}
+
+.check-until {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.check-fill-now {
+  align-self: flex-start;
+}
+
+.check-recent {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.check-list {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid #d9deea;
+  font-size: 14px;
+  list-style: none;
+}
+
+.check-item {
+  padding: 10px 0;
+  border-bottom: 1px solid #d9deea;
+}
+
+.check-item-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.check-item-range {
+  font-variant-numeric: tabular-nums;
+}
+
+.check-item-flag {
+  flex: none;
+}
+
+.check-item-note {
+  color: #4c5672;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.check-empty {
+  padding: 32px 20px;
+}
+
+/* 手机：两栏上下排，各格上下排（ManualChecksPhone）。 */
+@media (max-width: 640px) {
+  .check-columns,
+  .check-times {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .check-columns {
+    gap: 16px;
+  }
+
+  .sku-section.check-column {
+    padding: 16px;
+  }
+
+  .register-choice-grid.check-choice-grid {
+    gap: 8px;
+  }
+}

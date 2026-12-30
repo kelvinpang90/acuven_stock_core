@@ -68,6 +68,7 @@ export const NAV: readonly NavGroup[] = [
       // 列表页；一张平台订单的页也标这一项。
       { page: "platformOrders", label: { zh: "平台订单", en: "Platform orders" } },
       { page: "platformOrderRegister", label: { zh: "人工登记", en: "Manual entry" } },
+      { page: "manualChecks", label: { zh: "人工核对", en: "Manual check" } },
     ],
   },
   {
