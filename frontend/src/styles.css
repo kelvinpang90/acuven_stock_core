@@ -3624,3 +3624,299 @@ a:focus-visible {
     width: 100%;
   }
 }
+
+/* --- 盘点（外观照 docs/design/admin-counts-orders/ 的 CountNew、CountNewPhone、Count、CountPhone、CountStates、
+   OtherLinks）；标题下面一句沿用 go-live-intro，填点到的数沿用收货的 stock-lines --- */
+
+/* 库存池已上线下面两个链接一行。 */
+.stock-ops-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+
+.count-open-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.count-open-note {
+  max-width: 560px;
+}
+
+.count-open-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.count-filter {
+  max-width: 200px;
+}
+
+.count-filter select {
+  padding: 0 8px;
+}
+
+/* 盘点单列表：桌面是表格，手机是卡片。 */
+.count-list-table tbody tr:last-child > th,
+.count-list-table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+.sku-table .count-list-note {
+  width: 45%;
+}
+
+.sku-table .count-list-status {
+  padding-left: 24px;
+}
+
+.count-list-link,
+.count-list-card-link {
+  color: #0843cc;
+  white-space: nowrap;
+}
+
+.count-list-cards,
+.count-cards {
+  display: none;
+}
+
+/* 一张盘点单：开单时间与备注两格。 */
+.count-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 32px;
+  margin: 0;
+}
+
+.count-meta dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.count-meta dd {
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.count-hint {
+  margin: 0;
+  font-size: 14px;
+}
+
+.count-submit-hint {
+  color: #4c5672;
+  font-size: 14px;
+}
+
+/* 平台订单还没处理完：提示条下面列出编码。 */
+.count-inbox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.count-inbox-skus {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 14px;
+}
+
+/* 已提交的 SKU：表头两行，架上与不可售各一组。 */
+.count-submitted-table thead .count-group {
+  text-align: center;
+}
+
+.count-submitted-table tbody tr:last-child > th,
+.count-submitted-table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+.sku-table .count-submitted-sku {
+  min-width: 180px;
+}
+
+.count-sku-code {
+  display: block;
+  font-weight: 700;
+}
+
+.count-diff {
+  white-space: nowrap;
+}
+
+.count-diff-negative {
+  color: #8f1d13;
+}
+
+.count-diff-positive {
+  color: #14532f;
+}
+
+.btn-link.count-again {
+  margin: -8px 0;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+/* 手机（断点同外壳）：开单与筛选占满一行；列表与已提交的 SKU 每条一张卡片；填点到的数每行一张卡片，
+   第几行与移除一行、编码一行、两个件数并排一行，标签在输入框上面，不左右滑。 */
+@media (max-width: 640px) {
+  .count-meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .count-open-note,
+  .count-filter {
+    max-width: none;
+  }
+
+  .count-open-actions .button-row,
+  .count-open-actions .btn {
+    width: 100%;
+  }
+
+  .count-list,
+  .count-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .count-list-table,
+  .count-lines-scroll {
+    display: none;
+  }
+
+  .count-list-cards,
+  .count-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .count-list-card,
+  .count-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 14px;
+    border: 1px solid #d9deea;
+    border-radius: 8px;
+    background: #ffffff;
+  }
+
+  .count-list-card-link {
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  .count-list-card-note {
+    color: #4c5672;
+    font-size: 13px;
+  }
+
+  .count-list-card-grid,
+  .count-card-grid {
+    display: grid;
+    gap: 2px 12px;
+    margin: 0;
+  }
+
+  .count-list-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .count-card-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .count-list-card-grid dt,
+  .count-card-grid dt {
+    color: #4c5672;
+    font-size: 12px;
+  }
+
+  .count-list-card-grid dd,
+  .count-card-grid dd {
+    margin: 0;
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .count-list .pager {
+    padding: 0;
+  }
+
+  .count-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .count-card-sku {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .count-card-time {
+    color: #4c5672;
+    font-size: 12px;
+  }
+
+  .stock-lines-table.count-lines-table tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      "no remove"
+      "sku sku"
+      "shelf unsellable";
+    align-items: start;
+  }
+
+  .sku-table .count-lines-shelf {
+    grid-area: shelf;
+  }
+
+  .sku-table .count-lines-unsellable {
+    grid-area: unsellable;
+  }
+
+  .sku-table.count-lines-table .stock-lines-qty {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .sku-table.count-lines-table .stock-lines-remove {
+    justify-self: end;
+  }
+
+  .count-lines-table .stock-lines-input {
+    width: 100%;
+  }
+
+  .count-lines-table .stock-lines-error {
+    text-align: left;
+  }
+
+  /* 提交按钮在上，“可以分几次提交”在下。 */
+  .stock-ops-actions .count-submit-hint {
+    order: -1;
+  }
+}

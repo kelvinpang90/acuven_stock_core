@@ -58,6 +58,8 @@ export const NAV: readonly NavGroup[] = [
       { page: "goLive", label: { zh: "期初与上线切换", en: "Opening and go-live" } },
       { page: "receiptNew", label: { zh: "收货", en: "Receiving" } },
       { page: "adjustmentNew", label: { zh: "不可售与报损", en: "Unavailable stock" } },
+      // 盘点首页；一张盘点单的页也标这一项。
+      { page: "countNew", label: { zh: "盘点", en: "Stock count" } },
     ],
   },
   {
