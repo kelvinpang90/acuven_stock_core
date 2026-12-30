@@ -31,6 +31,8 @@ import { LISTINGS_TITLE, ListingsPage } from "./pages/listings/ListingsPage";
 import { COUNT_TITLE, CountPage } from "./pages/counts/CountPage";
 import { COUNTS_TITLE, CountNewPage } from "./pages/counts/CountNewPage";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
+import { PLATFORM_ORDER_TITLE, PlatformOrderPage } from "./pages/platformOrders/PlatformOrderPage";
+import { PLATFORM_ORDERS_TITLE, PlatformOrdersPage } from "./pages/platformOrders/PlatformOrdersPage";
 import { SKU_ALLOCATION_TITLE, SkuAllocationPage } from "./pages/stock/SkuAllocationPage";
 import { STOCK_OVERVIEW_TITLE, StockOverviewPage } from "./pages/stock/StockOverviewPage";
 import { GO_LIVE_TITLE, GoLivePage } from "./pages/stockImports/GoLivePage";
@@ -169,6 +171,22 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
       const countId = params.count_id ?? "";
       // 换了盘点单就换一份页面状态（读到的内容、填的行与提交键）。
       return <CountPage key={countId} countId={countId} onNavigate={navigate} />;
+    },
+  },
+  platformOrders: {
+    title: PLATFORM_ORDERS_TITLE,
+    ownHeading: true,
+    // 换筛选不换页面状态：列表自己回到第一页（换 key）。
+    render: ({ search, navigate }) => <PlatformOrdersPage search={search} onNavigate={navigate} />,
+  },
+  platformOrder: {
+    title: PLATFORM_ORDER_TITLE,
+    ownHeading: true,
+    nav: "platformOrders",
+    render: ({ params, navigate }) => {
+      const rowId = params.platform_order_row_id ?? "";
+      // 换了订单就换一份页面状态（读到的内容与编码）。
+      return <PlatformOrderPage key={rowId} platformOrderRowId={rowId} onNavigate={navigate} />;
     },
   },
   auditLedger: {

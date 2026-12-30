@@ -2,7 +2,7 @@
 // （原因下拉、备注、确认盘点与取消这张盘点单，各先弹确认框）、确认后只读的盘点结果、已取消的提示。
 // 检查、正文、对话框里会改几个、回答与三样操作互相挡都在 api/counts.ts 的纯函数里，这里只接线；请求由 CountPage 发。
 // 外观照 docs/design/admin-counts-orders/ 的 CountConfirm、CountConfirmPhone、CountDone、CountDonePhone，Count、CountPhone 里的
-// 确认盘点一块与 CountStates 里确认与取消的几格；样式在 styles.css。
+// 确认盘点一块与 CountStates 里确认与取消的几格；样式在 styles.css。COUNT_BELOW_COMMITMENTS 下面有去平台订单的链接（CORE-TASK-141）。
 
 import { useState, type MouseEvent, type ReactNode } from "react";
 
@@ -35,6 +35,7 @@ import {
   type ConfirmForm,
   type StockCount,
 } from "../../api/counts";
+import { NO_FILTER, platformOrdersHref } from "../../api/platformOrders";
 import { resendsSentBody } from "../../api/stock";
 import type { SkuCodes } from "../../api/stockImports";
 import { REASON_CODES, REASON_PROBLEM, noteProblemText, reasonName } from "../../api/stockOps";
@@ -68,6 +69,8 @@ const UNAVAILABLE: Text = { zh: "不可售", en: "Unavailable" };
 const SHORT_BY: Text = { zh: "还差", en: "Short by" };
 
 const GO_OVERVIEW: Text = { zh: "去库存总览", en: "Go to stock overview" };
+/** 盘点被平台订单挡住时（INBOX_NOT_DRAINED、COUNT_BELOW_COMMITMENTS）到平台订单列表；CountPage 也用。 */
+export const GO_PLATFORM_ORDERS: Text = { zh: "去平台订单", en: "Go to platform orders" };
 const RESULT_TITLE: Text = { zh: "盘点结果", en: "Count result" };
 const OPENED_AT: Text = { zh: "开单时间", en: "Opened" };
 const CONFIRMED_AT: Text = { zh: "确认时间", en: "Confirmed" };
@@ -122,6 +125,8 @@ export interface CountConfirmProps {
   /** 对话框里点了取消盘点单，或同一提交再发一次。 */
   readonly onCancel: () => void;
   readonly onReload: () => void;
+  /** 提示里的站内链接（去平台订单）。 */
+  readonly onLink: LinkClick;
 }
 
 export function CountConfirm({
@@ -141,6 +146,7 @@ export function CountConfirm({
   onResendConfirm,
   onCancel,
   onReload,
+  onLink,
 }: CountConfirmProps) {
   const { t } = useLang();
   const [dialog, setDialog] = useState<"confirm" | "cancel" | null>(null);
@@ -186,7 +192,7 @@ export function CountConfirm({
     const text = closeUnknownNotice(unknownAction);
     notice = <Notice kind="warning" title={t(text.title)} detail={t(text.detail)} requestId={unknown.last?.requestId ?? null} />;
   } else {
-    notice = <CloseOutcomeNotice outcome={outcome} codes={codes} />;
+    notice = <CloseOutcomeNotice outcome={outcome} codes={codes} onLink={onLink} />;
   }
 
   return (
@@ -331,7 +337,15 @@ export function CountConfirm({
 }
 
 /** 被拒之后确认一块上面的提示；成功与没有结果时不显示。 */
-function CloseOutcomeNotice({ outcome, codes }: { readonly outcome: CloseOutcome; readonly codes: SkuCodes }) {
+function CloseOutcomeNotice({
+  outcome,
+  codes,
+  onLink,
+}: {
+  readonly outcome: CloseOutcome;
+  readonly codes: SkuCodes;
+  readonly onLink: LinkClick;
+}) {
   const { t } = useLang();
   switch (outcome.kind) {
     case "none":
@@ -342,8 +356,9 @@ function CloseOutcomeNotice({ outcome, codes }: { readonly outcome: CloseOutcome
       return <Notice kind="error" title={t(text.title)} detail={t(text.detail)} requestId={outcome.requestId} />;
     }
     case "belowCommitments": {
-      // 去平台订单的链接由 CORE-TASK-141 加。
+      // 到不带筛选的平台订单列表（CORE-TASK-141）。
       const text = belowCommitmentsNotice(outcome.skus.length);
+      const ordersHref = platformOrdersHref(NO_FILTER);
       return (
         <div className="count-below">
           <Notice kind="error" title={t(text.title)} detail={t(text.detail)} requestId={outcome.requestId} />
@@ -385,6 +400,11 @@ function CloseOutcomeNotice({ outcome, codes }: { readonly outcome: CloseOutcome
               </div>
             </div>
           )}
+          <div className="stock-ops-link">
+            <a href={ordersHref} onClick={(event) => onLink(event, ordersHref)}>
+              {t(GO_PLATFORM_ORDERS)}
+            </a>
+          </div>
         </div>
       );
     }

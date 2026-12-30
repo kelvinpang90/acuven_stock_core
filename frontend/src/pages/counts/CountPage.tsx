@@ -85,6 +85,7 @@ import {
   type SubmitBody,
 } from "../../api/counts";
 import { fetchSkusByIds } from "../../api/listings";
+import { NO_FILTER as NO_ORDER_FILTER, platformOrdersHref } from "../../api/platformOrders";
 import { recoverFromCsrfFailed, requestRelogin, sessionRejection } from "../../api/session";
 import { isPlainClick, resendsSentBody } from "../../api/stock";
 import { CODES_NOT_LOADED, NO_POOL, fetchCurrentPool, goLiveHref, type SkuCodes } from "../../api/stockImports";
@@ -95,7 +96,16 @@ import { useLang, type Text } from "../../lib/lang";
 import { request, type Answer } from "../../lib/request";
 import { edit, isLocked, open, receive, submit, type SubmissionState } from "../../lib/submission";
 import { MYT_LABEL } from "../../lib/time";
-import { ClosedNotice, CountCancelled, CountConfirm, CountResult, Diff, SkuName } from "./CountConfirm";
+import {
+  ClosedNotice,
+  CountCancelled,
+  CountConfirm,
+  CountResult,
+  Diff,
+  GO_PLATFORM_ORDERS,
+  SkuName,
+  type LinkClick,
+} from "./CountConfirm";
 import { StopShippingNotice } from "./StopShippingNotice";
 
 export const COUNT_TITLE: Text = { zh: "盘点单", en: "Stock count" };
@@ -290,7 +300,15 @@ function RowsTable({ baseId, state, locked, onCode, onShelf, onUnsellable, onPic
 
 // --- 提交之后的提示 ---
 
-function OutcomeNotice({ state, submission }: { readonly state: CountPageState; readonly submission: SubmissionState }) {
+function OutcomeNotice({
+  state,
+  submission,
+  onLink,
+}: {
+  readonly state: CountPageState;
+  readonly submission: SubmissionState;
+  readonly onLink: LinkClick;
+}) {
   const { t } = useLang();
   if (submission.phase === "unknown") {
     return (
@@ -319,8 +337,9 @@ function OutcomeNotice({ state, submission }: { readonly state: CountPageState; 
         </>
       );
     }
-    case "inbox":
-      // 去平台订单的链接由 CORE-TASK-141 加。
+    case "inbox": {
+      // 到不带筛选的平台订单列表（CORE-TASK-141）。
+      const ordersHref = platformOrdersHref(NO_ORDER_FILTER);
       return (
         <div className="count-inbox">
           {error(inboxNotice(outcome.skuIds.length), outcome.requestId)}
@@ -331,8 +350,14 @@ function OutcomeNotice({ state, submission }: { readonly state: CountPageState; 
               ))}
             </ul>
           )}
+          <div className="stock-ops-link">
+            <a href={ordersHref} onClick={(event) => onLink(event, ordersHref)}>
+              {t(GO_PLATFORM_ORDERS)}
+            </a>
+          </div>
         </div>
       );
+    }
     case "skuLimit":
       return error(skuLimitNotice(outcome.skuCount, outcome.limit), outcome.requestId);
     case "merged":
@@ -901,7 +926,7 @@ export function CountPage({ countId, onNavigate }: CountPageProps) {
               <h2>{t(FORM_TITLE)}</h2>
             </div>
             <p className="count-hint">{t(FORM_INTRO)}</p>
-            <OutcomeNotice state={state} submission={submission} />
+            <OutcomeNotice state={state} submission={submission} onLink={go} />
             <form className="stock-ops-form" noValidate onSubmit={(event) => void save(event)}>
               <RowsTable
                 baseId={baseId}
@@ -1015,6 +1040,7 @@ export function CountPage({ countId, onNavigate }: CountPageProps) {
           onResendConfirm={resendConfirm}
           onCancel={startCancel}
           onReload={reread}
+          onLink={go}
         />
       )}
     </>
