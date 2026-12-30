@@ -35,6 +35,8 @@ import { GO_LIVE_TITLE, GoLivePage } from "./pages/stockImports/GoLivePage";
 import { STOCK_IMPORT_TITLE, StockImportNewPage } from "./pages/stockImports/StockImportNewPage";
 import { StockImportPage } from "./pages/stockImports/StockImportPage";
 import { ADJUSTMENT_TITLE, AdjustmentPage } from "./pages/stockOps/AdjustmentPage";
+import { CORRECTION_TITLE, CorrectionPage } from "./pages/stockOps/CorrectionPage";
+import { LEDGER_TITLE, LedgerPage } from "./pages/stockOps/LedgerPage";
 import { RECEIPT_TITLE, ReceiptPage } from "./pages/stockOps/ReceiptPage";
 
 const CHECKING: Text = { zh: "正在确认登录状态…", en: "Checking your sign-in…" };
@@ -150,6 +152,19 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
     title: ADJUSTMENT_TITLE,
     ownHeading: true,
     render: ({ navigate }) => <AdjustmentPage onNavigate={navigate} />,
+  },
+  auditLedger: {
+    title: LEDGER_TITLE,
+    ownHeading: true,
+    // 换了筛选条件（含更正后回来）就换一份页面状态：不留旧内容，起点重新算。
+    render: ({ search, navigate }) => <LedgerPage key={search} search={search} onNavigate={navigate} />,
+  },
+  correctionNew: {
+    title: CORRECTION_TITLE,
+    ownHeading: true,
+    nav: "auditLedger",
+    // 换了要更正的那一条就换一份页面状态（表单与提交键）。
+    render: ({ search, navigate }) => <CorrectionPage key={search} search={search} onNavigate={navigate} />,
   },
 };
 

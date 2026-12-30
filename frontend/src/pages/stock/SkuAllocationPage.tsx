@@ -3,10 +3,12 @@
 // 正文、预览、冲突、提示与解析都在 api/stock.ts 的纯函数里，这里只接线。桌面的配额是表格，手机上同一张表由
 // styles.css 排成一条一条；下面两块桌面是表格、手机是列表。
 // 外观照 docs/design/admin-stock/ 的 SkuAllocation、SkuAllocationPhone、SkuConflict、SkuConflictPhone、SkuAllocationStates；
-// 样式在 styles.css。解除待核对与确认已生效（CORE-TASK-147）、平台读数（CORE-TASK-148）、流水入口（CORE-TASK-176）不在这里。
+// 样式在 styles.css。解除待核对与确认已生效（CORE-TASK-147）、平台读数（CORE-TASK-148）不在这里；右上角的看流水
+// 链到流水页（CORE-TASK-176，api/ledger.ts 拼网址）。
 
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 
+import { VIEW_LEDGER, skuLedgerHref } from "../../api/ledger";
 import {
   FIGURE_LABELS,
   INITIAL_SKU_PAGE,
@@ -844,6 +846,15 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
     onNavigate(HOME_PATH);
   }
 
+  // 右上角的看流水：打开后已选好这个 SKU（CORE-TASK-176）。
+  const ledgerHref = skuLedgerHref(skuId);
+
+  function goLedger(event: MouseEvent<HTMLAnchorElement>) {
+    if (!isPlainClick(event)) return;
+    event.preventDefault();
+    onNavigate(ledgerHref);
+  }
+
   const back = (
     <a className="back-link" href={HOME_PATH} onClick={goHome}>
       {t(BACK)}
@@ -920,6 +931,9 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
             {t(READ_AT)} <TimeText value={sku.asOf} />
             {t(MYT_LABEL)}
           </span>
+          <a className="sku-ledger-link" href={ledgerHref} onClick={goLedger}>
+            {t(VIEW_LEDGER)}
+          </a>
           <button type="button" className="btn" disabled={state.reading !== null} onClick={reloadAll}>
             {t(RELOAD)}
           </button>

@@ -3109,3 +3109,518 @@ a:focus-visible {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* --- 流水与更正（外观照 docs/design/admin-stock-ops/ 的 Ledger、LedgerPhone、LedgerStates、Correction、
+   CorrectionPhone、CorrectionStates）；更正页标题下面一句沿用 go-live-intro --- */
+
+/* 审计记录的标签栏：当前的蓝字加粗、下面一道蓝线。 */
+.audit-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid #d9deea;
+  overflow-x: auto;
+}
+
+.audit-tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  color: #0a1433;
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.audit-tab:hover {
+  color: #0843cc;
+}
+
+.audit-tab[aria-current="page"] {
+  color: #0843cc;
+  font-weight: 700;
+  box-shadow: inset 0 -3px 0 #0b57ff;
+}
+
+/* 筛选：SKU 编码、时间、（自己选起止时）从与到、查看流水一行；字段下有错误时按钮仍与输入框对齐。 */
+.ledger-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ledger-filters-title {
+  display: none;
+  margin: 0;
+  font-size: 18px;
+}
+
+.ledger-filters-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.ledger-filter-sku {
+  flex: 0 1 280px;
+  min-width: 0;
+}
+
+.ledger-filter-range {
+  flex: 0 0 160px;
+  min-width: 0;
+}
+
+.ledger-filter-range select {
+  padding: 0 8px;
+}
+
+.ledger-filter-time {
+  flex: 0 1 240px;
+  min-width: 0;
+}
+
+.ledger-filter-submit {
+  padding-top: 27px;
+}
+
+/* 自己选起止：起、止与按钮另起一行，时间框够宽，英文区域的 AM/PM 不被日历图标盖住。 */
+@media (min-width: 641px) {
+  /* 中间隔一条空行来换行，两个 8 合成一行的间距 16。 */
+  .ledger-filters-custom .ledger-filters-row {
+    row-gap: 8px;
+  }
+
+  .ledger-filters-custom .ledger-filters-row::before {
+    content: "";
+    flex-basis: 100%;
+    order: 1;
+  }
+
+  .ledger-filters-custom .ledger-filter-time,
+  .ledger-filters-custom .ledger-filter-submit {
+    order: 1;
+  }
+}
+
+/* 起、止与按钮放不进一行时，按钮自成一行，不留标签的空位。 */
+@media (min-width: 641px) and (max-width: 920px) {
+  .ledger-filters-custom .ledger-filter-submit {
+    flex-basis: 100%;
+    padding-top: 0;
+  }
+}
+
+/* SKU 编码与名称，右边看库存和配额。 */
+.ledger-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 16px;
+}
+
+.ledger-sku {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.ledger-sku-id {
+  font-size: 16px;
+}
+
+.ledger-head-link,
+.sku-ledger-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: -8px 0;
+  color: #0843cc;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.ledger-head-link:hover,
+.sku-ledger-link:hover {
+  color: #0a1433;
+}
+
+.ledger-caption {
+  margin: -8px 0 0;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.ledger-caption-phone {
+  display: none;
+}
+
+/* 每条一行：粗体是变动之后的数，变了的下面写增减；没变的灰字。 */
+.ledger-table tbody tr:last-child > th,
+.ledger-table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+.sku-table .ledger-desc {
+  /* 窗口不够宽时左右滑，不把说明压成一字一行。 */
+  min-width: 200px;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+
+.sku-table tbody .ledger-actions {
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+
+.ledger-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  margin: 0;
+  padding: 0 4px;
+  color: #0843cc;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.ledger-action:hover {
+  color: #0a1433;
+}
+
+.ledger-same {
+  color: #4c5672;
+}
+
+.ledger-after {
+  font-weight: 700;
+}
+
+.ledger-delta {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ledger-up {
+  color: #14532f;
+  font-weight: 600;
+}
+
+.ledger-down {
+  color: #8f1d13;
+  font-weight: 600;
+}
+
+.ledger-badge-row {
+  margin-top: 2px;
+}
+
+.ledger-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px solid #a9c2f7;
+  border-radius: 4px;
+  background: #e6eeff;
+  color: #0a3192;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  word-break: keep-all;
+}
+
+/* 详情：在这一条下面展开，三格一行。 */
+.sku-table tbody .ledger-details-row > td {
+  padding: 14px 16px;
+  background: #f8f9fc;
+}
+
+.ledger-details {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+
+.ledger-details > div {
+  min-width: 0;
+}
+
+.ledger-details dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.ledger-details dd {
+  margin: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 手机上的卡片；桌面不显示。 */
+.ledger-cards {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ledger-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px 6px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 14px;
+}
+
+.ledger-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.ledger-card-type {
+  font-size: 16px;
+}
+
+.ledger-card-type .ledger-badge-row {
+  display: inline-block;
+  margin: 0 0 0 6px;
+  vertical-align: 2px;
+}
+
+.ledger-card-time {
+  color: #4c5672;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.ledger-card-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ledger-card-label {
+  color: #4c5672;
+}
+
+.ledger-card-desc {
+  overflow-wrap: anywhere;
+}
+
+.ledger-card-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.ledger-card-actions .ledger-action {
+  min-height: 44px;
+  padding: 0;
+  font-size: 16px;
+}
+
+.ledger-card-details {
+  margin-bottom: 10px;
+  padding: 12px;
+  border-radius: 6px;
+  background: #f8f9fc;
+}
+
+/* 收货与不可售表单上每个 SKU 一个看流水的链接。 */
+.stock-ledger-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+
+/* 更正页：要更正的这一条三格一行。 */
+.correction-entry {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin: 0;
+}
+
+.correction-entry > div {
+  min-width: 0;
+}
+
+.correction-entry dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.correction-entry dd {
+  margin: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.correction-entry a {
+  color: #0843cc;
+}
+
+/* 左边原因与备注，右边现在与更正之后。 */
+.correction-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px 32px;
+}
+
+.correction-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.correction-form select {
+  padding: 0 8px;
+}
+
+.correction-form select:disabled {
+  background: #eef1f6;
+}
+
+.correction-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.correction-preview tbody tr:last-child > th,
+.correction-preview tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+/* 要压过 .sku-table tbody td 的常规字重。 */
+.sku-table tbody .correction-changed {
+  font-weight: 700;
+}
+
+/* 冲掉之后会不够：服务端给的冲掉之后的数。 */
+.correction-figures {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.correction-figures dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.correction-figures dd {
+  margin: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 手机（断点同外壳）：筛选收进一张卡片、字段与按钮各占一行；流水每条一张卡片，只写变了的量，不左右滑；
+   更正页一列，预览在原因上面。 */
+@media (max-width: 640px) {
+  .ledger-filters {
+    gap: 12px;
+    padding: 16px;
+    border: 1px solid #d9deea;
+    border-radius: 8px;
+    background: #ffffff;
+  }
+
+  .ledger-filters-title {
+    display: block;
+  }
+
+  .ledger-filters-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .ledger-filter-sku,
+  .ledger-filter-range,
+  .ledger-filter-time {
+    flex: none;
+  }
+
+  .ledger-filter-submit {
+    padding-top: 0;
+  }
+
+  .ledger-filter-submit .btn {
+    width: 100%;
+  }
+
+  .ledger-sku {
+    font-size: 18px;
+  }
+
+  .ledger-caption-desk {
+    display: none;
+  }
+
+  .ledger-caption-phone {
+    display: inline;
+  }
+
+  .ledger-frame {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .ledger-frame .ledger-table-scroll {
+    display: none;
+  }
+
+  .ledger-frame .ledger-cards {
+    display: flex;
+  }
+
+  .ledger-frame .pager {
+    padding: 0;
+  }
+
+  .ledger-details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .correction-entry,
+  .correction-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .correction-aside {
+    order: -1;
+  }
+
+  .correction-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .correction-actions .button-row,
+  .correction-actions .btn {
+    width: 100%;
+  }
+}
