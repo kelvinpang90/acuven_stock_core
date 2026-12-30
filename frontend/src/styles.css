@@ -3995,3 +3995,254 @@ a:focus-visible {
     width: 100%;
   }
 }
+
+/* --- 平台订单（外观照 docs/design/admin-counts-orders/ 的 PlatformOrders、PlatformOrdersPhone、PlatformOrder、
+   PlatformOrderPhone、PlatformOrderHeld、PlatformOrderHeldPhone 与 PlatformOrderStates）；标签沿用 audit-tabs，
+   筛选沿用 listing-filter，三块白底沿用 sku-section --- */
+
+/* 已取消的阶段与等待处理的结果：灰色。 */
+.badge-neutral {
+  border-color: #c5ccda;
+  background: #eef1f6;
+  color: #4c5672;
+}
+
+.po-intro {
+  margin: -8px 0 0;
+  font-size: 14px;
+}
+
+.audit-tabs.po-tabs {
+  gap: 0;
+}
+
+/* 平台、阶段、标记三个下拉一行。 */
+.po-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.po-filter select {
+  width: 180px;
+}
+
+.po-order-link {
+  color: #0843cc;
+  overflow-wrap: anywhere;
+}
+
+.po-order-link:hover {
+  color: #0a1433;
+}
+
+/* 标记：名字红字，后面附原码。 */
+.po-flag {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+}
+
+.po-flag-name {
+  color: #8f1d13;
+  font-weight: 600;
+}
+
+.po-code {
+  color: #4c5672;
+  font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.notice-title .po-code {
+  margin-left: 8px;
+}
+
+.po-table tbody tr:last-child > th,
+.po-table tbody tr:last-child > td,
+.po-detail-table tbody tr:last-child > th,
+.po-detail-table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+/* 手机的卡片；桌面不显示。 */
+.po-cards {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.po-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 12px 14px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 14px;
+}
+
+.po-card-head {
+  display: flex;
+  align-self: stretch;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.po-card-title {
+  min-width: 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.po-card-qty {
+  flex: none;
+}
+
+.po-card-sub {
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.po-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-self: stretch;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+
+.po-card-grid > div {
+  min-width: 0;
+}
+
+.po-card-grid dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.po-card-grid dd {
+  margin: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.po-card-details {
+  margin-top: 6px;
+}
+
+/* 详情：标题是平台订单号与阶段。 */
+.sku-heading.po-heading {
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.po-title {
+  overflow-wrap: anywhere;
+}
+
+/* 订单一块：五项三栏。 */
+.po-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+
+.po-facts > div {
+  min-width: 0;
+}
+
+.po-facts dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.po-facts dd {
+  margin: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 平台商品 ID 下面的规格、SKU 编码下面的名称。 */
+.po-sub {
+  display: block;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.po-not-linked {
+  color: #8f1d13;
+  font-weight: 600;
+}
+
+.sku-table .po-strong {
+  font-weight: 700;
+}
+
+.po-hint {
+  margin: 0;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.po-event-details {
+  overflow-wrap: anywhere;
+}
+
+/* 手机（断点同外壳）：筛选各占一行；列表、买了什么与经过每条一张卡片，不左右滑；订单五项各占一行。 */
+@media (max-width: 640px) {
+  .po-filters {
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .po-filter select {
+    width: 100%;
+    height: 48px;
+    font-size: 16px;
+  }
+
+  .po-frame {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .po-frame .po-table-scroll,
+  .po-block .po-lines-table-card {
+    display: none;
+  }
+
+  .po-cards {
+    display: flex;
+  }
+
+  .po-frame .table-message {
+    border: 1px solid #d9deea;
+    border-radius: 8px;
+    background: #ffffff;
+  }
+
+  .po-frame .pager {
+    padding: 0;
+  }
+
+  .po-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
