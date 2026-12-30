@@ -125,6 +125,34 @@ type Outcome =
 
 const NO_OUTCOME: Outcome = { kind: "none" };
 
+/** 读池、读一次流水找这条；期初另读池的状态。只答结果，不改页面状态。 */
+async function loadEntry(target: CorrectionQuery): Promise<Load> {
+  const pool = await fetchPoolId(entryNotLoadedText);
+  if (pool.kind !== "ok") return pool;
+  const result = ledgerResult(await request(correctionLookupPath(pool.poolId, target)), entryNotLoadedText);
+  if (result.kind === "skuNotFound") return { kind: "notFound" };
+  if (result.kind === "failed") return result;
+  const entries = result.page.entries;
+  let found = correctionTarget(target, entries, null);
+  if (found.kind === "needPool") {
+    // 原流水是期初：池的状态没读到时照读失败给重试。
+    const read = await fetchPool(pool.poolId);
+    if (read.kind !== "ok") return read;
+    found = correctionTarget(target, entries, read.pool.status);
+  }
+  switch (found.kind) {
+    case "notFound":
+      return { kind: "notFound" };
+    case "blocked":
+      return { kind: "blocked", reason: found.reason, entry: found.entry };
+    case "needPool":
+      // 带着池的状态再判不会再要读池；万一出现照读失败给重试。
+      return { kind: "failed", text: entryNotLoadedText(SERVICE_UNAVAILABLE), requestId: null };
+    case "ready":
+      return { kind: "ready", entry: found.entry, poolId: pool.poolId };
+  }
+}
+
 // --- 要更正的这一条 ---
 
 function EntryCard({
@@ -279,65 +307,18 @@ export function CorrectionPage({ search, onNavigate }: CorrectionPageProps) {
     void fetchBalanceInto(poolId, skuId);
   }
 
-  /** 读池、读一次流水找这条；期初另读池的状态。找到能更正的那条时答它的池与 SKU，好接着读余额。 */
-  async function readEntry(target: CorrectionQuery, seq: number): Promise<{ poolId: string; skuId: string } | null> {
-    // 每处都直接读 ref 判断是否过时，与流水页的写法一样。
-    const pool = await fetchPoolId(entryNotLoadedText);
-    if (!alive.current || loadSeq.current !== seq) return null;
-    if (pool.kind !== "ok") {
-      setLoad(pool);
-      return null;
-    }
-    const answer = await request(correctionLookupPath(pool.poolId, target));
-    if (!alive.current || loadSeq.current !== seq) return null;
-    const result = ledgerResult(answer, entryNotLoadedText);
-    if (result.kind === "skuNotFound") {
-      setLoad({ kind: "notFound" });
-      return null;
-    }
-    if (result.kind === "failed") {
+  /** 读这条，回答到了再改状态；找到能更正的那条时接着读余额（余额的初始状态就是读取中）。 */
+  function readAll(target: CorrectionQuery, seq: number) {
+    void loadEntry(target).then((result) => {
+      if (!alive.current || loadSeq.current !== seq) return;
       setLoad(result);
-      return null;
-    }
-    const entries = result.page.entries;
-    let found = correctionTarget(target, entries, null);
-    if (found.kind === "needPool") {
-      // 原流水是期初：池的状态没读到时照读失败给重试。
-      const read = await fetchPool(pool.poolId);
-      if (!alive.current || loadSeq.current !== seq) return null;
-      if (read.kind !== "ok") {
-        setLoad(read);
-        return null;
-      }
-      found = correctionTarget(target, entries, read.pool.status);
-    }
-    switch (found.kind) {
-      case "notFound":
-        setLoad({ kind: "notFound" });
-        return null;
-      case "blocked":
-        setLoad({ kind: "blocked", reason: found.reason, entry: found.entry });
-        return null;
-      case "needPool":
-        // 带着池的状态再判不会再要读池；万一出现照读失败给重试。
-        setLoad({ kind: "failed", text: entryNotLoadedText(SERVICE_UNAVAILABLE), requestId: null });
-        return null;
-      case "ready":
-        setLoad({ kind: "ready", entry: found.entry, poolId: pool.poolId });
-        return { poolId: pool.poolId, skuId: found.entry.skuId };
-    }
-  }
-
-  /** 读这条，找到了再读余额（余额的初始状态就是读取中）。 */
-  async function readAll(target: CorrectionQuery, seq: number) {
-    const ready = await readEntry(target, seq);
-    if (!alive.current || ready === null) return;
-    await fetchBalanceInto(ready.poolId, ready.skuId);
+      if (result.kind === "ready") void fetchBalanceInto(result.poolId, result.entry.skuId);
+    });
   }
 
   const onOpen = useEffectEvent(() => {
     if (query === null) return;
-    void readAll(query, 1);
+    readAll(query, 1);
     void fetchSkusByIds([query.skuId]).then((result) => {
       if (alive.current && result.kind === "ok") setSkuCode(result.skus.get(query.skuId)?.skuCode ?? null);
     });
@@ -357,7 +338,7 @@ export function CorrectionPage({ search, onNavigate }: CorrectionPageProps) {
     loadSeq.current += 1;
     setLoad({ kind: "loading" });
     setBalance({ kind: "loading", seq: balanceSeq.current + 1 });
-    void readAll(query, loadSeq.current);
+    readAll(query, loadSeq.current);
   }
 
   function go(event: MouseEvent<HTMLAnchorElement>, href: string) {
