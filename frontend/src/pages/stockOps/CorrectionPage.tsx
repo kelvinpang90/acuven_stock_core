@@ -3,7 +3,8 @@
 // 左边原因与备注，右边现在与更正之后；成功后把提示放进 api/ledger.ts 的模块变量，回到从原流水起的流水。
 // 找这条、能不能更正、正文、预览、回答与被拒的文字都在 api/ledger.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-stock-ops/ 的 Correction、CorrectionPhone、CorrectionStates；样式在 styles.css。
-// 去盘点的链接由 CORE-TASK-140 接上，这里只写说明。
+// 三处不能更正（superseded、pool_live、CORRECTION_BREAKS_INVARIANTS）下面是去盘点（CORE-TASK-140，照
+// docs/design/admin-counts-orders/ 的 OtherLinks）。
 
 import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 
@@ -43,6 +44,7 @@ import {
   type LedgerEntry,
   type OpenBlock,
 } from "../../api/ledger";
+import { countNewHref } from "../../api/counts";
 import { fetchSkusByIds } from "../../api/listings";
 import { SERVICE_UNAVAILABLE, recoverFromCsrfFailed, requestRelogin, sessionRejection } from "../../api/session";
 import { isPlainClick, resendsSentBody, type ReadFailure } from "../../api/stock";
@@ -70,6 +72,7 @@ const INTRO: Text = {
 };
 const BACK: Text = { zh: "返回流水", en: "Back to ledger" };
 const GO_LEDGER: Text = { zh: "去流水", en: "Go to ledger" };
+const GO_COUNT: Text = { zh: "去盘点", en: "Go to stock count" };
 const LOADING: Text = { zh: "正在读取…", en: "Loading…" };
 const RETRY: Text = { zh: "重试", en: "Retry" };
 
@@ -262,6 +265,13 @@ function BlockView({
         <div className="stock-ops-link">
           <a href={ledger} onClick={(event) => onGo(event, ledger)}>
             {t(next.label)}
+          </a>
+        </div>
+      )}
+      {next.kind === "count" && (
+        <div className="stock-ops-link">
+          <a href={countNewHref()} onClick={(event) => onGo(event, countNewHref())}>
+            {t(GO_COUNT)}
           </a>
         </div>
       )}
