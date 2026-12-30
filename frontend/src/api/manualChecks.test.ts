@@ -521,6 +521,21 @@ describe("结果未知与放弃", () => {
     expect(abandoned.form).toEqual(GOOD_FORM);
     expect(formLocked(abandoned)).toBe(false);
   });
+
+  it("用缺省的从、只改别的字段：放弃后重读到更新的第一页，填的内容不变", () => {
+    const ids = counterIds();
+    const prefilled = prefillFrom(openCheckForm(ids), { overdue: true, lastUntil: "2026-12-29T13:10:00Z" });
+    expect(prefilled.form.from).toBe(GOOD_FORM.from);
+    const edited = editCheckForm(prefilled, { ...GOOD_FORM, note: "对过" }, ids);
+    expect(edited.fromAuto).toBe(true);
+
+    const { state } = sent(edited);
+    const unknown = checkAnswered(state, UNKNOWN, NAME, ids).state;
+    const abandoned = abandonCheck(unknown, ids);
+    // 那次提交其实已在服务端生效：第一页的头一条是这次核对到的时间。
+    const reloaded = prefillFrom(abandoned, { overdue: false, lastUntil: "2026-12-30T01:58:00Z" });
+    expect(reloaded.form).toEqual({ ...GOOD_FORM, note: "对过" });
+  });
 });
 
 // --- 两栏互不影响 ---

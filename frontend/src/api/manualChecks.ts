@@ -648,10 +648,18 @@ export function startCheckSubmit(state: CheckFormState, channelId: string): Subm
     if (result.kind === "invalid") return { kind: "invalid", state: { ...state, showErrors: true } };
     body = result.body;
   }
+  // 发出过就不再自动换“从”：放弃或被拒之后重读第一页，填的内容原样留着。
   return {
     kind: "send",
     body,
-    state: { ...state, showErrors: false, submission: submit(state.submission), sentBody: body, outcome: NO_CHECK_OUTCOME },
+    state: {
+      ...state,
+      fromAuto: false,
+      showErrors: false,
+      submission: submit(state.submission),
+      sentBody: body,
+      outcome: NO_CHECK_OUTCOME,
+    },
   };
 }
 
@@ -701,7 +709,13 @@ export function checkAnswered(
 /** 结果未知后放弃：解锁、换新键，填的内容留着；页面接着重读这一栏的第一页。 */
 export function abandonCheck(state: CheckFormState, ids: IdSource = defaultIds): CheckFormState {
   if (!canAbandon(state.submission)) return state;
-  return { ...state, submission: abandon(state.submission, ids), sentBody: null, outcome: NO_CHECK_OUTCOME };
+  return {
+    ...state,
+    fromAuto: false,
+    submission: abandon(state.submission, ids),
+    sentBody: null,
+    outcome: NO_CHECK_OUTCOME,
+  };
 }
 
 /** 提交中、等着重发或结果未知：这一栏的表单锁着（只锁这一栏）。 */
