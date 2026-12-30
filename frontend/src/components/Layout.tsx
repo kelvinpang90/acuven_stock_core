@@ -56,7 +56,14 @@ export const NAV: readonly NavGroup[] = [
     items: [
       // 上线切换页；导入期初的选文件页与一次导入的页也标这一项。
       { page: "goLive", label: { zh: "期初与上线切换", en: "Opening and go-live" } },
+      { page: "receiptNew", label: { zh: "收货", en: "Receiving" } },
+      { page: "adjustmentNew", label: { zh: "不可售与报损", en: "Unavailable stock" } },
     ],
+  },
+  {
+    label: { zh: "审计", en: "Audit" },
+    // 流水页；更正页也标这一项。
+    items: [{ page: "auditLedger", label: { zh: "审计记录", en: "Audit log" } }],
   },
 ];
 
