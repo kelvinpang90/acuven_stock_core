@@ -6199,7 +6199,7 @@ tasks:
       二，切到自动的对话框列两件事逐项勾选（已经停止人工登记，录到一半的都提交或放弃了；停止登记之后又做了一次人工核对），给去人工登记与去人工核对，两项都勾上并填了原因才能提交。写明切换后要马上发起一次对账、对账跑完之前不往这个平台写库存。
       三，切到人工的对话框不用勾选，写后果：订单不再自动进来，库存不再自动写过去，各 SKU 以前确认过的配额都清掉、要逐个重新确认。
       四，正文是 mode（manual 或 auto）与 reason。原因必填，规则用 api/stock.ts 的 reasonProblem（去首尾空白后 1 到 500 个字符、没有控制字符），填错在浏览器里标出、不发请求。
-      五，成功后用回答里的连接换掉这一张卡片。切到自动的提示写平台、从接管点 takeover_at 起订单自动进来、现在去发起一次对账（去对账的链接由 CORE-TASK-182 加，本任务只写文字）；切到人工的写已切到人工模式、从现在起照卖家后台登记。
+      五，成功后用回答里的连接换掉这一张卡片，提示写在 pages/connections/ConnectionsPage.tsx 的卡片上面。切到自动的提示写平台、从接管点 takeover_at 起订单自动进来、现在去发起一次对账（去对账的链接由 CORE-TASK-182 加，本任务只写文字）；切到人工的写已切到人工模式、从现在起照卖家后台登记。
       六，被拒：MANUAL_CHECK_OVERDUE 写人工核对已逾期、先做一次核对再回来；STATE_CONFLICT 按 reason 分，manual_events_after_check 写上次核对之后又登记过订单、先停止登记再核对，这两种都给去人工核对；not_connected 写还没有连接、先授权；capability_missing 写平台还没给读平台订单的权限；mode_unchanged 写已经是这个模式了；后三种都重新读取。422 带 channel_id 的写这个平台入口已停用。其余的码用 errorText.ts，填的内容保留。写操作结果未知时可用同一提交重试，也可放弃；放弃后填的内容还在，并重新读取。带重放标记的另写这次提交之前已成功。
       styles.css 补样式，组件里不写 style 属性。
       明确不做：替管理员判断两件事做没做完（服务端只能查核对时间）；切换后自动发起对账。
@@ -6240,9 +6240,9 @@ tasks:
       一，新页面 pages/alerts/AlertsPage.tsx（/admin/alerts）：未确认（缺省）与已确认两个标签，放进查询串 acked，用 Pager 翻页，最新的在最上面。每条写告警的名称与说明、平台、SKU 或订单、发生时间、提醒过几次（notify_count）；escalated_at 不为空的标超时没处理。已确认的最后一列换成确认的时间与人。
       二，八种 kind 的名称与说明照视觉稿 AlertStates 的表，认不出的照原文。说明用 detail：core_rejected 写 result_code 的意思并附原码，inbox_stuck 写几条通知（event_count）或几张新订单（order_count），publish_failed 写平台拒绝或不知道写成没有并附 error_code，readback_mismatch 写配额与平台上的数，over_allocated 写未分配，reconcile_discrepancy 按 code 写四种差异，invariant_violation 写几处。detail 为空或缺键时只写名称。
       三，平台取 platform；它为空而 order_ref 不为空的，按 order_ref 的开头认（shp 是 Shopee，tts 是 TikTok Shop），都没有写减号。订单写 order_ref 里最后一段。
-      四，点进去的地方按这一条有什么决定：有 platform_order_row_id 的去这张平台订单，有 sku_id 的去这个 SKU 的配额页，auth_failed 与只有入口的 inbox_stuck 去连接页，invariant_violation 先只写文字（去自查页的链接由 CORE-TASK-182 加）。SKU 编码没读到时显示 ID。
-      五，确认：每行一个按钮，不弹框，正文是空对象。成功写已确认、不再提醒，问题还没处理的点 SKU 或订单进去处理，并重新读取这一页；STATE_CONFLICT 的 already_acked 当作成功，写这条已经有人确认过了。一行提交中或结果未知时，别的行照常。
-      六，页面下方的 pages/alerts/IncidentDecisionForm.tsx：决定二选一（继续卖 continue_selling、先停售 stop_selling，不预先选好）、哪个平台（两个平台都算时正文不带 channel_id；平台取 GET pools 的 platform 入口）、原因。原因必填，规则用 api/stock.ts 的 reasonProblem（去首尾空白后 1 到 500 个字符、没有控制字符），填错在浏览器里标出、不发请求。写明这里只记下决定，不会真的停售，要停自己去卖家后台下架或把配额改成 0。成功写已记下的决定与平台、记在平台运营日志里、没有替你停售，并清空表单。
+      四，点进去的地方按这一条有什么决定：有 platform_order_row_id 的去这张平台订单，有 sku_id 的去这个 SKU 的配额页，auth_failed 与只有入口的 inbox_stuck 去连接页，invariant_violation 先只写文字（去自查页的链接由 CORE-TASK-182 加）。SKU 编码没读到时显示 ID。认不出的 kind 有订单或 SKU 的照样去，只有入口的不给链接。
+      五，确认：每行一个按钮，不弹框，正文是空对象。成功写已确认、不再提醒，问题还没处理的点 SKU 或订单进去处理，并重新读取这一页；STATE_CONFLICT 的 already_acked 当作成功，写这条已经有人确认过了。一行提交中或结果未知时，别的行照常；这样的行在重新读取之后即使不在这一页了也留在表里，直到有结果或放弃。
+      六，页面下方的 pages/alerts/IncidentDecisionForm.tsx：决定二选一（继续卖 continue_selling、先停售 stop_selling，不预先选好）、哪个平台（两个平台都算时正文不带 channel_id；平台取 GET pools 的 platform 入口）、原因。原因必填，规则用 api/stock.ts 的 reasonProblem（去首尾空白后 1 到 500 个字符、没有控制字符），填错在浏览器里标出、不发请求。写明这里只记下决定，不会真的停售，要停自己去卖家后台下架或把配额改成 0。成功写已记下的决定与平台、记在平台运营日志里、没有替你停售，并清空表单。结果未知后放弃的，写可能已经记下，在平台运营日志里能看到，多记一条不影响库存；这页没有决定的列表，不用重新读取。
       写操作结果未知时可用同一提交重试，也可放弃；放弃后填的内容还在，并重新读取。带重放标记的另写这次提交之前已成功。读失败给重试；没有告警时按标签写没有未确认的告警，或还没有确认过的告警。
       src/App.tsx 的路由表与 src/components/Layout.tsx 的导航（平台一组）各加一项。styles.css 补样式，组件里不写 style 属性。
       明确不做：一次确认全部（接口没有）；真的停售；按种类筛（接口没有）。
@@ -6284,10 +6284,10 @@ tasks:
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.10（Kelvin 2026-12-30 随视觉稿批准） 第 2.2 节对账、不变量自查两行，PLATFORM_CHANNELS 第 7 节，契约 4.4。从 CORE-TASK-145 拆出。调 CORE-TASK-125 的 GET 与 POST reconciliations，CORE-TASK-104 的 GET ops/invariants；SKU 编码用 GET skus 带 ids 换（都在 /api/v1/admin 下）。
       外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-platforms/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 Reconciliations、ReconciliationsPhone、Invariants、InvariantsPhone，AlertStates 里对账与自查的几格。
-      一，新页面 pages/alerts/ReconciliationsPage.tsx（/admin/reconciliations）：每次对账一行，写开始时间、怎么发起的（trigger 为 manual 写人工并写账号 actor_ref，scheduled 写每天自动，认不出的照原文）、结束时间（没有的写正在跑）、差异几处，用 Pager 翻页。写明这里只记几处，每一处是什么去告警里看，链到告警页。
+      一，新页面 pages/alerts/ReconciliationsPage.tsx（/admin/reconciliations）：每次对账一行，写开始时间、怎么发起的（trigger 为 manual 写人工并写账号 actor_ref，scheduled 写每天自动，认不出的照原文）、结束时间（没有的写还没结束，并在表下写明超过 15 分钟还没结束的多半是中途出错，可以再发起一次；不用浏览器时钟判断）、差异几处，用 Pager 翻页。写明这里只记几处，每一处是什么去告警里看，链到告警页。
       二，马上对账：不弹框，正文是空对象。202 后写已发起、一分钟内开始，给重新读取，不轮询。STATE_CONFLICT 的 reconcile_pending 写 15 分钟内刚发起过一次、等它跑完或过一会儿再发起；INVALID_REQUEST 写还没有平台入口、不能对账（只有这一种情形会得到 422），带请求编号。写操作结果未知时可用同一提交重试，也可放弃；放弃后填的内容还在，并重新读取。带重放标记的另写这次提交之前已成功。
       三，新页面 pages/alerts/InvariantsPage.tsx（/admin/invariants）：打开就查一次，再查一次重新读取，写检查时间 checked_at。全部一致写六项都一致；有对不上的写几处，提醒这是程序的问题、先别用盘点或更正去凑数、截图发给开发。
-      四，违反项列成表：哪一项、SKU 或订单、平台、应该是、现在是。ledger_totals 的 expected 与 actual 是对象，只列不相等的那几个量，条数与版本对不上的写流水条数、版本；order_commit_state 与 merged_sku_lines 没有应该是与现在是，写订单引用、预留状态与 line_refs；channel_pending_vs_orders 写平台（按 GET pools 换名字）。认不出的 check 与别的键照原文按键值对显示，不丢。
+      四，违反项列成表：哪一项、SKU 或订单、平台、应该是、现在是。ledger_totals 的 expected 与 actual 是对象，四个量各比各的，expected 的 entry_count（写流水条数）与 max_balance_version_after（写最后一条流水的版本）都和 actual 的 balance_version（写余额版本）比，不相等的每个各占一行；order_commit_state 与 merged_sku_lines 没有应该是与现在是，写订单引用、预留状态与 line_refs；channel_pending_vs_orders 写平台（按 GET pools 换名字）。认不出的 check 与别的键照原文按键值对显示，不丢。
       五，下面列六项各查什么，写一致或对不上。violation_count 大于列出的条数时写只列出前几处，这时没列到的那几项写没列全，不写一致。
       六，接上前面留的链接：CORE-TASK-181 切到自动之后的去对账（pages/connections/ConnectionsPage.tsx），CORE-TASK-145 里 invariant_violation 的去自查页（api/alerts.ts 的去处）。
       两页读失败都给重试，不留旧数据。src/App.tsx 的路由表与 src/components/Layout.tsx 的导航（平台一组）各加两项。styles.css 补样式，组件里不写 style 属性。
@@ -6301,8 +6301,8 @@ tasks:
       - CORE-TASK-104
       - CORE-TASK-125
     acceptance_criteria:
-      - api/platformChecks.ts 的测试：对账记录解析（进行中、人工、定时），自查响应解析
-      - 六种 check 的违反项各变成一行有测试；ledger_totals 只列不相等的量；认不出的 check 与键照原文显示
+      - api/platformChecks.ts 的测试：对账记录解析（还没结束、人工、定时），自查响应解析
+      - 六种 check 的违反项各变成一行有测试；ledger_totals 不相等的每个各一行，只有条数或只有版本不等时也对；认不出的 check 与键照原文显示
       - 六项的一致、对不上、没列全三种写法是纯函数并有测试：总数大于列出的条数时没列到的不写一致
       - reconcile_pending 与 422 的中英文字有测试；发起后不轮询
       - 两处接上的链接地址有测试
@@ -6333,10 +6333,10 @@ tasks:
       外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-platforms/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 CatalogChanges、CatalogChangesPhone、AllocationChanges、AllocationChangesPhone、AuditStates。
       一，CORE-TASK-176 的 pages/audit/AuditTabs.tsx 加目录变更、配额变更两个标签，流水页随之有三个标签（平台运营日志由 CORE-TASK-166 加）。
       二，新页面 pages/audit/CatalogChangesPage.tsx（/admin/audit/catalog-changes）：时间、做了什么、哪一个、改动、原因，最新的在最上面，用 Pager。event_type 十二种的写法照视觉稿 AuditStates 的表，认不出的照原文；import_id 不为空的另写批量导入。哪一个：SKU 写编码（按 object_id 换，没读到写 ID），商品与平台商品写 ID（记录里没有名称）。
-      三，changes 是字段到 before 与 after 的对象，逐个字段写成前改为后，为空写无；认得的字段有中英名称，认不出的写原字段名；不是这个形状的按键值对逐层展开，照原文。sku_id 的值换成编码。
+      三，changes 是字段到 before 与 after 的对象，逐个字段写成前改为后，为空写无。认得的字段有中英名称：name、sku_code、barcode、reference_price、status、product_id、sku_id、merged_into_sku_id、channel_id、platform_item_id、platform_model_id；其余写原字段名、值照原文。reference_price 是 amount_minor 与 currency，写成币种、空格、金额，用 api/catalog.ts 已有的写法；channel_id 换成平台名；不是这个形状的按键值对逐层展开，照原文。sku_id 与 merged_into_sku_id 的值换成编码，没读到写 ID。
       四，新页面 pages/audit/AllocationChangesPage.tsx（/admin/audit/allocation-changes）：时间、SKU、改动、原因。改动的解析用 api/stock.ts 已有的 changeLines，平台名取 GET pools；池取第一个。
       五，两页每行的详情展开后写操作人（账号 ID）、操作时的角色、请求编号；目录变更另写对象 ID 与对象版本。actor_role 写中英名称，认不出的照原文。
-      六，筛选：目录变更一格可填 SKU 编码、商品 ID 或平台商品记录 ID，配额变更一格填 SKU 编码。编码先换成 SKU 的 ID；查询串只放 ID（object_id 或 sku_id），刷新后还在，输入框里能换回编码的写编码。找不到编码、ID 不合格式各写一句，不发列表请求。筛选后没有给看全部。
+      六，筛选：目录变更一格可填 SKU 编码、商品 ID 或平台商品记录 ID，配额变更一格填 SKU 编码。目录变更的一格先看是不是完整的 ID（sku_、prd_、lst_ 开头且形状对），是就直接用，不是就当编码去换 SKU 的 ID；查询串只放 ID（object_id 或 sku_id），刷新后还在，输入框里能换回编码的写编码。找不到时目录变更写没有 SKU 现在用这个编码、也不是完整的 ID，配额变更写没有 SKU 现在用这个编码，都不发列表请求。筛选后没有给看全部。
       读失败给重试，不留旧数据。src/App.tsx 的路由表加两项，导航都标审计记录。styles.css 补样式，组件里不写 style 属性。
       明确不做：导出；按时间或操作人筛（接口没有）；平台运营日志（CORE-TASK-166）。
       上线后人工点检（不挡合并）：两个标签页能打开、能翻页，按一个 SKU 编码能筛出来。
@@ -6352,7 +6352,7 @@ tasks:
       - api/audit.ts 的测试：两种记录的解析，游标原样传，形状不对当作读失败
       - 十二种 event_type 与认不出的各有写法，有测试
       - changes 展开有测试：前后值、为空、认不出的字段、不是前后值形状的嵌套对象
-      - 筛选只放 ID 进查询串，编码换 ID、找不到、ID 不合格式，有测试；编码不出现在网址里
+      - 筛选只放 ID 进查询串，三种 ID 与编码各怎么认、找不到，有测试；编码不出现在网址里
       - 流水页的标签栏随之有三个标签，流水原有的测试照过
       - 输入框、单选与勾选都有关联的 label，没有 style 属性，不开新窗口
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
@@ -6375,7 +6375,7 @@ tasks:
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.10（Kelvin 2026-12-30 随视觉稿批准） 第 2.1 节横幅区、第 2.2 节连接一行，PLATFORM_CHANNELS 第 5 节。调 CORE-TASK-151 的 GET write-pause、POST write-pause/set 与 clear；横幅另读 CORE-TASK-125 的 GET alerts、CORE-TASK-116 的 GET connections、CORE-TASK-109 的 GET manual-checks（都在 /api/v1/admin 下）。订单与配额页的运营按钮拆成 CORE-TASK-183、184。
       外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-platforms/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 Connections、ConnectionsPhone 最下面的自动写平台一块，ConnectionStates 里自动写平台与暂停、恢复的几格，AlertStates 的别的页面顶上的横条。
-      一，连接页最下面加 pages/ops/WritePauseCard.tsx：没暂停写照常，只给暂停；已暂停写现在不往平台写库存，读平台、收订单、人工登记照常，并写 set_at、set_actor_ref、set_reason，只给恢复。它自己读、自己重试，读失败不影响上面的连接卡片，也不写成照常。
+      一，连接页最下面加 pages/ops/WritePauseCard.tsx：没暂停写照常，只给暂停；已暂停写现在不往平台写库存，读平台、收订单、人工登记照常，并写 set_at、set_actor_ref（为空写系统账号）、set_reason，只给恢复。它自己读、自己重试，读失败不影响上面的连接卡片，也不写成照常。一个平台入口都没有时不显示这一块；提交时得到 INVALID_REQUEST 写还没有平台入口、不能暂停。
       二，暂停与恢复都弹对话框填原因，正文只有 reason。原因必填，规则用 api/stock.ts 的 reasonProblem（去首尾空白后 1 到 500 个字符、没有控制字符），填错在浏览器里标出、不发请求。恢复的对话框提醒先发起一次对账、等它跑完并处理完差异，系统不会替你检查，给去对账。already_paused 与 not_paused 当作已经达到目的，写可能是别人刚做的，重新读取。写操作结果未知时可用同一提交重试，也可放弃；放弃后填的内容还在，并重新读取。带重放标记的另写这次提交之前已成功。
       三，页面顶上的横条写成 components/Banners.tsx，由 src/App.tsx 传给 Layout 已有的 banners，用 Layout 已有的 Banner。打开与切换页面时读一次，不轮询；只换查询串不重读。三条：有未确认的告警（GET alerts 的 acked 为 false、limit 为 1 有没有项），去告警页；哪个平台的人工核对已逾期（只看 GET connections 里 mode 为 manual 且 channel_status 为 active 的入口，各读一次 GET manual-checks 的 overdue），去人工核对页；自动写平台已暂停，去连接页。
       四，横条指向的那一页自己不显示这一条（告警页、人工核对页、连接页各少一条），免得刚处理完还挂着旧的。
@@ -6427,8 +6427,8 @@ tasks:
       外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-platforms/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 OrderFlag、OrderFlagPhone，OpsStates 里清除标记与记已知差异的几格。
       一，已确认（committed）且有标记的订单，CORE-TASK-141 的提示换成 pages/platformOrders/OrderFlagPanel.tsx：标记的名称沿用 api/platformOrders.ts，写先照卖家后台核对下面的经过、处理好了再清除标记，给清除标记。别的阶段不给这个按钮。
       二，清除标记弹对话框写只把标记去掉、不改库存，清除之后这一步不能再改正，填原因。原因必填，规则用 api/stock.ts 的 reasonProblem（去首尾空白后 1 到 500 个字符、没有控制字符），填错在浏览器里标出、不发请求。成功后重读订单，写标记已清除。no_attention 当作已经达到目的，写可能是别人刚清的。
-      三，已确认的订单每一行：还没记过的给记已知差异，记过的照旧标已知差异、没有按钮。订单有没有标记都给。对话框写用在查清楚了但改不平的差异，记下之后对账会跳过这整张订单、不只这一行，记了不能撤；说明必填，去首尾空白后 1 到 500 个字符、不能只有空白，不写个人资料。正文是 platform_line_id 与 note。
-      四，成功后重读订单，写已记下第几行的已知差异；already_marked 写这一行已经记过了；404 写没有这一行；都重新读取。not_committed 写订单不是已确认了，两种操作都一样，重新读取。
+      三，已确认的订单每一行：还没记过的给记已知差异，记过的照旧标已知差异、没有按钮。订单有没有标记都给。对话框写用在查清楚了但改不平的差异，记下之后对账会跳过这整张订单、不只这一行，记了不能撤；说明必填，规则同原因（也用 reasonProblem，文字写说明），不写个人资料。正文是 platform_line_id 与 note。
+      四，成功后重读订单，写已记下第几行的已知差异；already_marked 写这一行已经记过了；404 的 NOT_FOUND 写没有这一行；都重新读取。PLATFORM_ORDER_NOT_FOUND 照订单详情已有的写没有这张订单。放弃后说明只留给原来那一行；重读后那一行已经记过了就丢掉说明，写这一行已经记过了。not_committed 写订单不是已确认了，两种操作都一样，重新读取。
       五，两种操作在路上或结果未知时，这张订单别的写操作都不能点（含登记下一步）。写操作结果未知时可用同一提交重试，也可放弃；放弃后填的内容还在，并重新读取。带重放标记的另写这次提交之前已成功。
       styles.css 补样式，组件里不写 style 属性。
       明确不做：显示已记的说明文字（接口不给）；撤销已知差异（接口没有）；改正事件（CORE-TASK-164）。
@@ -6469,7 +6469,7 @@ tasks:
       按 docs/ADMIN_FRONTEND.md 0.10（Kelvin 2026-12-30 随视觉稿批准） 第 2.2 节 SKU 详情与配额一行，契约 3.2 的人工确认与读回待核对，PLATFORM_CHANNELS 第 4 节、第 5 节与第 6.2 节第 4 条。从 CORE-TASK-147、148 拆出。调 CORE-TASK-154 的 POST channel-allocations/confirm-manual-quota 与 CORE-TASK-152 的 clear-review-hold，读 CORE-TASK-150 在总览 channels 每项加的 last_publish、last_read 与已有的 manual_confirmed_quota、manual_confirmed_at、review_since（都在 /api/v1/admin 下）。
       外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-platforms/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 SkuPlatform、SkuPlatformPhone，OpsStates 里解除待核对、确认已生效、最近写过去的五种结果、还没有写过与已经确认过的几格。
       一，api/stock.ts 的入口一格加上 last_publish（target_quantity、platform_quantity、result、error_code、published_at）、last_read（platform_quantity、target_quantity、result、read_at）与 manual_confirmed_at，没有记录时为空。
-      二，配额页在改配额与平台商品之间加 pages/stock/SkuPlatformPanel.tsx，每个平台入口一栏。人工模式写配额、上次确认的数与时间，最近读到写人工模式不读；自动模式写配额、最近写过去（目标数、时间、结果）、最近读到（数、时间）。没有写过、没有读过写减号与还没写过、还没读过。没有连接的入口不给确认已生效，写还没有连接。
+      二，配额页在改配额与平台商品之间加 pages/stock/SkuPlatformPanel.tsx，每个平台入口一栏。人工模式写配额、上次确认的数与时间，最近读到写人工模式不读；自动模式写配额、最近写过去（目标数、时间、结果）、最近读到（数、时间）。没有写过、没有读过写减号与还没写过、还没读过。是哪种模式只看 GET pools 的 connection_mode，不看授权没有：没授权过的平台就是人工模式，照样显示、照样能确认已生效。connection_mode 为空时写还没有连接、不给按钮。断开之后仍是自动模式的照写最近的数。
       三，result 五种的写法照视觉稿 OpsStates 的表，failed 附 error_code，认不出的照原文。最近读到的数与现在的配额不等时标和配额不一样，用页面上现在的 quota 比，不用 last_read 的 target_quantity。
       四，确认已生效：人工模式且待生效时写先去卖家后台把库存改成多少再在这里确认，数量缺省是现在的配额，0 到配额的整数，超过的在浏览器里标出。没有原因一栏。正文是 channel_id、sku_id、manual_confirmed_quota（整数）。成功写已记下哪个平台、卖家后台是多少，重读。exceeds_quota 写配额刚被改成多少（details.quota）、这次没有记下；not_manual 写这个平台不是人工模式、不用确认；no_allocation 写还没有分过配额；都重读。
       五，解除待核对：review_hold 为真时写从什么时候起不再往这个平台写这个 SKU，给按钮，弹对话框写解除后恢复写入、那边的数会被改成现在的配额（有 last_read 时写出它的数），填原因。原因必填，规则用 api/stock.ts 的 reasonProblem（去首尾空白后 1 到 500 个字符、没有控制字符），填错在浏览器里标出、不发请求。正文是 channel_id、sku_id、expected_review_since（review_since 的服务端原文）与 reason。review_changed 写刚刚又对不上了一次与新的时间，not_on_hold 写已经不是待核对了，都重读。人工模式的入口也可能待核对，同样给，只是不写会恢复写入。
@@ -6489,7 +6489,7 @@ tasks:
     acceptance_criteria:
       - api/stock.ts 的测试补：last_publish、last_read、manual_confirmed_at 的解析，没有记录时为空，原有的测试照过
       - 五种 result 与认不出的各有中英文字；读到的数与现在的配额比，有测试
-      - 每种情形显示什么、给哪个按钮写成纯函数并有测试：人工待生效、人工已确认、自动正常、自动待核对、没有连接、没写过没读过
+      - 每种情形显示什么、给哪个按钮写成纯函数并有测试：人工待生效、人工已确认、自动正常、自动待核对、人工待核对、connection_mode 为空、没写过没读过
       - 两种正文有测试：确认的数是 0 到配额的整数，expected_review_since 原样带回服务端给的文本
       - exceeds_quota、not_manual、no_allocation、review_changed、not_on_hold 各有中英文字，有测试
       - 重读不冲掉改配额表单里没保存的内容，有测试；两处写操作互相挡住
@@ -6514,10 +6514,10 @@ tasks:
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.10（Kelvin 2026-12-30 随视觉稿批准） 第 2.2 节库存总览一行、第 5.3 节。用 CORE-TASK-184 在 api/stock.ts 解析好的 last_publish 与 last_read，不改接口。
       外观照 Kelvin 2026-12-30 确认的视觉稿 docs/design/admin-platforms/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 StockOverviewReads、StockOverviewReadsPhone，OpsStates 的这次接上的旧链接；链接的样子照 docs/design/admin-stock/ 的 StockOverviewStates、SkuAllocation、SkuAllocationPhone、SkuAllocationStates。
-      一，pages/stock/StockOverviewPage.tsx 每个平台入口在已售未扣后面加平台上一列：最近读到的数，下面写读到的时间（时与分，不是读取时间那一天的写月日与时分，按马来西亚时间；悬停是原文）。人工模式、没有连接与没读过的写减号。
-      二，标签：读到的数与现在的配额不等的标不一样；最近一次写平台不是 confirmed 的标没写成（unknown 也算，点开 SKU 看原因）；人工模式的两个都不标。两个都有时都标。表下面的说明加这两条与平台上的意思。手机上每个平台一块里加这一项。写过去的目标数、结果与时间不在总览写，在配额页看。
+      一，pages/stock/StockOverviewPage.tsx 每个平台入口在已售未扣后面加平台上一列：最近读到的数，下面写读到的时间（时与分，不是读取时间那一天的写月日与时分，按马来西亚时间；悬停是原文）。人工模式（看 connection_mode，不看授权没有）、connection_mode 为空与没读过的写减号。短的时间用 components/display.tsx 的 timeTextView 自己拼 time 元素，不改 TimeText。
+      二，标签：读到的数与现在的配额不等的标不一样；最近一次写平台不是 confirmed 的标没写成（unknown 也算，点开 SKU 看原因）；人工模式与 connection_mode 为空的两个都不标；断开之后仍是自动模式的照标。两个都有时都标。表下面的说明加这两条与平台上的意思。手机上每个平台一块里加这一项。写过去的目标数、结果与时间不在总览写，在配额页看。
       三，桌面 1280 宽放得下、最后一列不被裁；更窄时表格自己横向滚动，页面不滚。
-      四，接上以前留的链接：总览没有余额行时去做期初导入；配额页平台商品一块的右上角与空状态去平台商品页（按这个 SKU 过滤）；NO_ACTIVE_LISTING 去平台商品页（按这个 SKU 过滤）；MANUAL_CHECK_OVERDUE 去人工核对页。地址用 api/listings.ts 与 lib/router.ts 已有的函数生成。
+      四，接上以前留的链接：总览没有余额行时去做期初导入；配额页平台商品一块的右上角与空状态去平台商品页（按这个 SKU 过滤）；NO_ACTIVE_LISTING 去平台商品页（按 details 的 channel_id 与这个 SKU 过滤）；三处都不按状态过滤，也不直接打开挂上的表单；MANUAL_CHECK_OVERDUE 去人工核对页。地址用 api/listings.ts 的 listingsHref 与 lib/router.ts 的 pathFor 生成。
       styles.css 补样式，组件里不写 style 属性。
       明确不做：总览里直接确认或解除（在配额页）；按标签筛选。
       上线后人工点检（不挡合并）：总览多出平台上一列，人工模式写减号；四处链接都能点到对应的页面。
@@ -6532,7 +6532,7 @@ tasks:
       - CORE-TASK-137
       - CORE-TASK-143
     acceptance_criteria:
-      - 平台上一格显示什么、标哪几个标签写成纯函数并有测试：人工模式、没有连接、没读过、相等、不等、没写成、结果未知、两个都有
+      - 平台上一格显示什么、标哪几个标签写成纯函数并有测试：人工模式、connection_mode 为空、没读过、相等、不等、没写成、结果未知、两个都有
       - 读到的时间当天与隔天两种写法按马来西亚时间，有测试
       - 期初导入、平台商品（按 SKU 过滤）、人工核对的地址由纯函数生成并有测试；视觉稿里的五处链接都接上
       - 总览原有的筛选、翻页与标签照旧，原有的测试照过
