@@ -4305,3 +4305,195 @@ a:focus-visible {
     width: 100%;
   }
 }
+
+/* --- 人工登记（外观照 docs/design/admin-counts-orders/ 的 Register、RegisterPhone、RegisterReview、RegisterReviewPhone、
+   RegisterForms、RegisterStates 与 OtherLinks 第三格）；两块白底沿用 sku-section，复核的四项沿用 po-facts，
+   各行沿用 po-detail-table 与 po-cards --- */
+
+/* 平台订单列表右上角的人工登记：链接写成主按钮。 */
+.po-head {
+  align-items: center;
+}
+
+.btn.po-register {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+/* 哪张单：平台 240px，订单号占余下。 */
+.register-order {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  align-items: start;
+  gap: 16px 20px;
+}
+
+.register-order > .field {
+  min-width: 0;
+}
+
+/* 发生了什么：每个动作一张可点的卡片；本任务两个，取消、交运与退货验收由 CORE-TASK-179 加。 */
+.register-actions {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.register-actions legend {
+  padding: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.register-action-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.register-action {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 1px;
+  padding: 10px 12px;
+  border: 1px solid #7d879f;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.register-action input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: #0b57ff;
+}
+
+.register-action-checked {
+  margin: 0;
+  border: 2px solid #0b57ff;
+  background: #e6eeff;
+}
+
+.register-action-name {
+  display: block;
+}
+
+.register-action-hint {
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.register-action-checked .register-action-hint {
+  color: #0a1433;
+}
+
+.register-text {
+  margin: 0;
+  font-size: 14px;
+}
+
+/* 新订单的行：每行一张卡片。 */
+.register-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.register-line {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+}
+
+.register-line-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: -4px 0 4px;
+  font-size: 14px;
+}
+
+.register-line-head .btn-link {
+  margin: 0 -4px 0 0;
+  padding: 0 4px;
+}
+
+.register-line-grid {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr) 120px;
+  align-items: start;
+  gap: 12px 16px;
+}
+
+/* 平台商品不在列表里：多出平台商品 ID 与规格 ID 两格。 */
+.register-line-grid-own {
+  grid-template-columns: 140px minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) 90px;
+}
+
+.register-line-grid > .field {
+  min-width: 0;
+}
+
+.register-time {
+  max-width: 400px;
+}
+
+.register-buttons {
+  align-items: center;
+}
+
+.btn-link.register-discard {
+  margin: 0;
+  padding: 0 16px;
+}
+
+.register-totals {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+/* 复核的手机卡片：三项一行。 */
+.register-card-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* 手机（断点同外壳）：各格上下排、按钮占满一行（RegisterPhone、RegisterReviewPhone）。 */
+@media (max-width: 640px) {
+  .register-order,
+  .register-line-grid,
+  .register-line-grid-own {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .register-action-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .register-time {
+    max-width: none;
+  }
+
+  .register-buttons {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .register-buttons .btn,
+  .register-buttons .btn-link {
+    width: 100%;
+  }
+}

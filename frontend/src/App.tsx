@@ -16,10 +16,12 @@ import {
   type Session,
   type SessionCheck,
 } from "./api/session";
+import { clearLeaveGuard, currentLeaveGuard, leaveDialogText, type LeaveAsk } from "./api/manualEvents";
 import { clearStockOpsDrafts } from "./api/stockOps";
 import { Layout, type SignOutError } from "./components/Layout";
 import { ReloginDialog } from "./components/ReloginDialog";
 import { Notice } from "./components/display";
+import { ConfirmDialog } from "./components/form";
 import { LangProvider, useLang, type Text } from "./lib/lang";
 import { HOME_PATH, createAppHistory, loginHref, resolve, type PageName } from "./lib/router";
 import { IMPORT_TITLE, CatalogImportNewPage } from "./pages/catalog/CatalogImportNewPage";
@@ -33,6 +35,7 @@ import { COUNTS_TITLE, CountNewPage } from "./pages/counts/CountNewPage";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
 import { PLATFORM_ORDER_TITLE, PlatformOrderPage } from "./pages/platformOrders/PlatformOrderPage";
 import { PLATFORM_ORDERS_TITLE, PlatformOrdersPage } from "./pages/platformOrders/PlatformOrdersPage";
+import { REGISTER_TITLE, RegisterPage } from "./pages/platformOrders/RegisterPage";
 import { SKU_ALLOCATION_TITLE, SkuAllocationPage } from "./pages/stock/SkuAllocationPage";
 import { STOCK_OVERVIEW_TITLE, StockOverviewPage } from "./pages/stock/StockOverviewPage";
 import { GO_LIVE_TITLE, GoLivePage } from "./pages/stockImports/GoLivePage";
@@ -179,6 +182,12 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
     // 换筛选不换页面状态：列表自己回到第一页（换 key）。
     render: ({ search, navigate }) => <PlatformOrdersPage search={search} onNavigate={navigate} />,
   },
+  platformOrderRegister: {
+    title: REGISTER_TITLE,
+    ownHeading: true,
+    // 草稿只在这一份页面状态里：离开（含浏览器后退）就丢掉。
+    render: ({ navigate }) => <RegisterPage onNavigate={navigate} />,
+  },
   platformOrder: {
     title: PLATFORM_ORDER_TITLE,
     ownHeading: true,
@@ -262,6 +271,8 @@ function Root() {
   const [check, setCheck] = useState<CheckState>({ kind: "checking" });
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<SignOutError | null>(null);
+  // 人工登记没登记完时点了站内跳转：先问离开这一页。
+  const [leaving, setLeaving] = useState<{ readonly to: string; readonly ask: LeaveAsk } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -286,9 +297,27 @@ function Root() {
     void checkSession().then((result) => setCheck(checkState(result)));
   }
 
-  function navigate(to: string) {
+  function go(to: string) {
     setSignOutError(null);
     appHistory.navigate(to);
+  }
+
+  /** 站内跳转：人工登记页记着要问时先弹离开这一页（api/manualEvents.ts）。 */
+  function navigate(to: string) {
+    const ask = currentLeaveGuard();
+    if (ask !== null) {
+      setLeaving({ to, ask });
+      return;
+    }
+    go(to);
+  }
+
+  function leave() {
+    if (leaving === null) return;
+    const { to } = leaving;
+    setLeaving(null);
+    clearLeaveGuard();
+    go(to);
   }
 
   async function signOut() {
@@ -302,8 +331,12 @@ function Root() {
         // 内存已清空：路由随之去登录页，页面数据随页面一起卸掉；收货与不可售与报损留下的表单也清掉。
         clearStockOpsDrafts();
         dismissRelogin();
+        // 退出登录不问离开这一页；人工登记页卸载时自己清掉标记。
+        setLeaving(null);
         return;
       case "switched":
+        // 重载丢弃表单：不再弹关闭、刷新前的提示。
+        clearLeaveGuard();
         window.location.reload();
         return;
       case "failed":
@@ -317,6 +350,7 @@ function Root() {
       dismissRelogin();
     } else {
       // 换了别的账号：重载当前路径、丢弃表单，不以另一个人的身份重发。
+      clearLeaveGuard();
       window.location.reload();
     }
   }
@@ -348,7 +382,8 @@ function Root() {
       const next = view.next;
       return <LoginPage onSignedIn={() => appHistory.navigate(next, { replace: true })} />;
     }
-    case "page":
+    case "page": {
+      const leaveText = leaving === null ? null : leaveDialogText(leaving.ask);
       return (
         <>
           <Layout
@@ -369,8 +404,18 @@ function Root() {
             onSignedIn={reloginDone}
             onDismiss={dismissRelogin}
           />
+          <ConfirmDialog
+            open={leaveText !== null}
+            title={leaveText === null ? "" : t(leaveText.title)}
+            body={leaveText === null ? undefined : <p>{t(leaveText.body)}</p>}
+            confirmLabel={leaveText === null ? "" : t(leaveText.leave)}
+            cancelLabel={leaveText === null ? "" : t(leaveText.stay)}
+            onConfirm={leave}
+            onCancel={() => setLeaving(null)}
+          />
         </>
       );
+    }
   }
 }
 

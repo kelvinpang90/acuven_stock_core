@@ -2,7 +2,7 @@
 // 外观照 docs/design/admin-login-shell/ 的 Shell、ShellPhone、MenuPhone、Expiring、ExpiringPhone，导航分组与横幅照 ShellFull；
 // 样式在 styles.css。
 
-import { useId, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { createContext, useContext, useId, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 
 import { SIGN_OUT_FAILED_DETAIL, expiryText, expiryWarning, isExpiring, type Session } from "../api/session";
 import { otherLang, useLang, type Lang, type Text } from "../lib/lang";
@@ -64,8 +64,11 @@ export const NAV: readonly NavGroup[] = [
   },
   {
     label: { zh: "平台订单", en: "Platform orders" },
-    // 列表页；一张平台订单的页也标这一项。
-    items: [{ page: "platformOrders", label: { zh: "平台订单", en: "Platform orders" } }],
+    items: [
+      // 列表页；一张平台订单的页也标这一项。
+      { page: "platformOrders", label: { zh: "平台订单", en: "Platform orders" } },
+      { page: "platformOrderRegister", label: { zh: "人工登记", en: "Manual entry" } },
+    ],
   },
   {
     label: { zh: "审计", en: "Audit" },
@@ -73,6 +76,20 @@ export const NAV: readonly NavGroup[] = [
     items: [{ page: "auditLedger", label: { zh: "审计记录", en: "Audit log" } }],
   },
 ];
+
+const NavigateContext = createContext<((to: string) => void) | null>(null);
+
+/**
+ * 外壳里的站内跳转（同 Layout 的 `onNavigate`，人工登记没登记完时先问）：给不经页面传 `onNavigate` 的小组件用，
+ * 例如盘点页上点数之前的提示。外壳之外用为页面缺陷，直接抛出。
+ */
+export function useShellNavigate(): (to: string) => void {
+  const navigate = useContext(NavigateContext);
+  if (navigate === null) {
+    throw new Error("useShellNavigate 要在 Layout 里面用");
+  }
+  return navigate;
+}
 
 const MAIN_NAV: Text = { zh: "主导航", en: "Main navigation" };
 const MENU: Text = { zh: "菜单", en: "Menu" };
@@ -274,7 +291,7 @@ export function Layout({
           )}
           {banners !== undefined && banners !== null && <div className="banner-area">{banners}</div>}
           {ownHeading !== true && <h1 className="page-title">{title}</h1>}
-          {children}
+          <NavigateContext value={onNavigate}>{children}</NavigateContext>
         </main>
       </div>
     </div>
