@@ -226,7 +226,13 @@ export const PLATFORM_TIME_MIN_YEAR = 2000;
 export const PLATFORM_TIME_MAX_YEAR = 9998;
 
 // Cc 类：C0、DEL 与 C1（同 app/domain/platform_events.py）。
-const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+function hasControlChar(text: string): boolean {
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
 
 export type IdProblem = "required" | "tooLong" | "control";
 
@@ -235,7 +241,7 @@ export function idProblem(rawValue: string): IdProblem | null {
   const text = rawValue.trim();
   if (text === "") return "required";
   if ([...text].length > ID_MAX_LENGTH) return "tooLong";
-  if (CONTROL.test(text)) return "control";
+  if (hasControlChar(text)) return "control";
   return null;
 }
 
@@ -247,13 +253,18 @@ export function parseRegisterQuantity(rawValue: string): number | null {
   return value >= 1 && value <= QUANTITY_MAX ? value : null;
 }
 
-/** 发生时间换成带 Z 的 UTC 文本；没填为 null，换算后不在 2000 到 9998 年之间或格式不对为 "invalid"。 */
-export function platformTimeUtc(rawValue: string): string | null | "invalid" {
-  if (rawValue.trim() === "") return null;
+export type PlatformTime =
+  | { readonly kind: "empty" }
+  | { readonly kind: "ok"; readonly utc: string }
+  | { readonly kind: "invalid" };
+
+/** 发生时间换成带 Z 的 UTC 文本；没填为 empty，换算后不在 2000 到 9998 年之间或格式不对为 invalid。 */
+export function platformTimeUtc(rawValue: string): PlatformTime {
+  if (rawValue.trim() === "") return { kind: "empty" };
   const utc = localInputToUtc(rawValue.trim());
-  if (utc === null) return "invalid";
+  if (utc === null) return { kind: "invalid" };
   const year = Number(utc.slice(0, 4));
-  return year >= PLATFORM_TIME_MIN_YEAR && year <= PLATFORM_TIME_MAX_YEAR ? utc : "invalid";
+  return year >= PLATFORM_TIME_MIN_YEAR && year <= PLATFORM_TIME_MAX_YEAR ? { kind: "ok", utc } : { kind: "invalid" };
 }
 
 const CONTROL_TEXT: Text = {
@@ -349,7 +360,7 @@ export function draftErrors(
   return {
     channel: channelOk ? null : CHANNEL_REQUIRED,
     orderId: idError(idProblem(draft.orderId), ORDER_ID_REQUIRED),
-    platformTime: platformTimeUtc(draft.platformTime) === "invalid" ? PLATFORM_TIME_RANGE : null,
+    platformTime: platformTimeUtc(draft.platformTime).kind === "invalid" ?PLATFORM_TIME_RANGE : null,
     lines,
   };
 }
@@ -414,7 +425,7 @@ export function prepareDraft(
   const errors = draftErrors(draft, channels, choices);
   if (hasDraftErrors(errors)) return { kind: "invalid", errors };
   const time = platformTimeUtc(draft.platformTime);
-  const timeKey = time === null || time === "invalid" ? {} : { platform_time: time };
+  const timeKey = time.kind === "ok" ? { platform_time: time.utc } : {};
   const lines: ReviewLine[] = [];
   if (draft.action === "created") {
     for (const line of draft.lines) {
