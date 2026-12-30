@@ -10,7 +10,10 @@ import {
   ACTION_REQUIRED,
   NEXT_CHANNEL_INACTIVE,
   NO_LINE_FILLED,
+  answeredNext,
   editNext,
+  nextFieldProblem,
+  shownNextDocumentErrors,
   loadNext,
   nextActions,
   nextButton,
@@ -1319,6 +1322,20 @@ describe("登记下一步：带出各行，只填这一步", () => {
     expect(nextBody(state, o).payload).toEqual({});
   });
 
+  it("提交时订单已经变了、回答是 ignored 的：照成功处理，提示写之前已经做过", () => {
+    const o = order("committed", { readyAt: READY_AT });
+    const body = nextBody(nextOf(o, "shipped", counter(), both(setLine(1, { quantity: "1" }), docId("PKG1"))), o);
+    const data = {
+      event_row_id: "evt_1",
+      result: "ignored",
+      result_code: null,
+      platform_order: { platform_order_row_id: ROW_ID, stage: "cancelled" },
+    };
+    const done = registerSuccess(success(data), body);
+    expect(done?.kind).toBe("order");
+    if (done?.kind === "order") expect(done.notice.title.zh).toBe("这一步之前已经做过，没有再改一遍");
+  });
+
   it("离开前要不要问：带出的行与选的动作不算填了", () => {
     const o = order("committed", { readyAt: READY_AT });
     const fresh = nextOf(o, "shipped", counter());
@@ -1326,5 +1343,78 @@ describe("登记下一步：带出各行，只填这一步", () => {
     const filled = nextOf(o, "shipped", counter(), setLine(1, { quantity: "1" }));
     expect(nextLeaveAsk(filled, false)).toBe("draft");
     expect(nextLeaveAsk(filled, true)).toBeNull();
+  });
+});
+
+describe("登记下一步：422 按这张表单归类", () => {
+  const o = order("committed", { readyAt: READY_AT });
+
+  /** 只填第 2 行的交运，进复核、发出去。 */
+  function sentNext(ids: IdSource): NextState {
+    const state = nextToReview(nextOf(o, "shipped", ids, both(setLine(2, { quantity: "1" }), docId("PKG1"))), o, true);
+    expect(state.reg.stage).toBe("review");
+    return { ...state, reg: sent(state.reg) };
+  }
+
+  function invalid(details: unknown) {
+    const answer = business(422, "INVALID_REQUEST", details);
+    if (answer.kind !== "business") throw new Error("样例应当是被拒");
+    return answer.error;
+  }
+
+  it("payload.lines[i] 按正文里填了的行换回带出的那一行", () => {
+    const back = answeredNext(sentNext(counter()), business(422, "INVALID_REQUEST", { field: "payload.lines[0].quantity" }), counter());
+    expect(back.reg.stage).toBe("form");
+    expect(back.reg.formProblem).toEqual({ kind: "line", index: 1, cell: "quantity", text: QUANTITY_FORMAT, requestId: "req_b" });
+    const shown = shownNextDocumentErrors(back, nextErrors(back, o, true));
+    expect(shown?.lines[0]?.quantity).toBeNull();
+    expect(shown?.lines[1]?.quantity).toEqual(QUANTITY_FORMAT);
+  });
+
+  it("改了表单：标在行上的那一处清掉", () => {
+    const ids = counter();
+    const back = answeredNext(sentNext(ids), business(422, "INVALID_REQUEST", { field: "payload.lines[0].quantity" }), ids);
+    const edited = editNext(back, setLine(2, { quantity: "2" }), ids);
+    expect(edited.reg.formProblem).toBeNull();
+  });
+
+  it("表单没有的一格（平台、订单号、平台行 ID、这一步不填的件数、多出来的行、认不得的）：订单刚有变化", () => {
+    const draft = sentNext(counter()).reg.draft;
+    for (const field of [
+      "channel_id",
+      "platform_order_id",
+      "payload",
+      "lines",
+      "action",
+      "payload.lines[0].platform_line_id",
+      "payload.lines[0].cancelled_total",
+      "payload.lines[1].quantity",
+      "something_else",
+    ]) {
+      expect(nextFieldProblem(invalid({ field }), draft, "req_b")).toEqual({ kind: "mismatch", requestId: "req_b" });
+    }
+    const back = answeredNext(sentNext(counter()), business(422, "INVALID_REQUEST", { field: "platform_order_id" }), counter());
+    expect(back.reg.stage).toBe("form");
+    expect(back.reg.formProblem?.kind).toBe("mismatch");
+  });
+
+  it("单据 ID：表单有那一格标在那一格，没有那一格是订单刚有变化", () => {
+    const draft = sentNext(counter()).reg.draft;
+    expect(nextFieldProblem(invalid({ field: "package_id" }), draft, "req_b")).toEqual({
+      kind: "field",
+      field: "documentId",
+      text: documentIdRequired("shipped", false),
+      requestId: "req_b",
+    });
+    expect(nextFieldProblem(invalid({ field: "refund_id" }), draft, "req_b")).toEqual({ kind: "mismatch", requestId: "req_b" });
+  });
+
+  it("入口已停用与没有 details.field 的留在复核页，照那里的文字写", () => {
+    const stopped = answeredNext(sentNext(counter()), business(422, "INVALID_REQUEST", { channel_id: SHOPEE }), counter());
+    expect(stopped.reg.stage).toBe("review");
+    expect(stopped.reg.formProblem).toBeNull();
+    expect(stopped.reg.rejection?.title).toEqual(CHANNEL_INACTIVE_TEXT);
+    const draft = sentNext(counter()).reg.draft;
+    expect(nextFieldProblem(invalid({ errors: [] }), draft, "req_b")).toBeNull();
   });
 });

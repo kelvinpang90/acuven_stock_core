@@ -16,7 +16,7 @@ import {
   ACTION_HINTS,
   ORDER_CHANGED_TEXT,
   RELOAD_CLEARS,
-  answered,
+  answeredNext,
   backToForm,
   checkDuplicate,
   clearLeaveGuard,
@@ -26,6 +26,7 @@ import {
   isDocumentAction,
   keepRegistered,
   loadNext,
+  nextCountCells,
   nextErrors,
   nextLeaveAsk,
   nextToReview,
@@ -43,6 +44,7 @@ import {
   type DocumentDraft,
   type DocumentErrors,
   type NextAction,
+  type NextCountCell,
   type NextLoad,
   type NextState,
 } from "../../api/manualEvents";
@@ -125,22 +127,17 @@ function delay(ms: number): Promise<void> {
 
 // --- 各行：带出的行，只填这一步的件数 ---
 
-type CountKey = "quantity" | "cancelledTotal" | "sellable" | "unsellable";
+type CountKey = NextCountCell;
 
-/** 这个动作每行填的件数格子：已确认的取消两格，未付款与待处理的只取消几件一格（累计已取消）。 */
+/** 这个动作每行填的件数格子（nextCountCells）与各格的名字；交运的件数是这个包裹里的。 */
 function countFields(action: DocumentAction, doc: DocumentDraft): readonly { readonly key: CountKey; readonly label: Text }[] {
-  if (action === "shipped") return [{ key: "quantity", label: PACKAGE_QUANTITY }];
-  if (action === "return_received") {
-    return [
-      { key: "sellable", label: SELLABLE },
-      { key: "unsellable", label: UNSELLABLE },
-    ];
-  }
-  if (doc.cancelStage === "notDeducted") return [{ key: "cancelledTotal", label: CANCELLED_TOTAL }];
-  return [
-    { key: "quantity", label: CANCEL_QUANTITY },
-    { key: "cancelledTotal", label: CANCELLED_TOTAL },
-  ];
+  const labels: Readonly<Record<CountKey, Text>> = {
+    quantity: action === "shipped" ? PACKAGE_QUANTITY : CANCEL_QUANTITY,
+    cancelledTotal: CANCELLED_TOTAL,
+    sellable: SELLABLE,
+    unsellable: UNSELLABLE,
+  };
+  return nextCountCells(action, doc).map((key) => ({ key, label: labels[key] }));
 }
 
 function countPatch(key: CountKey, value: string): Partial<Omit<DocLine, "key">> {
@@ -410,7 +407,7 @@ function NextForm({ state, load, actions, onPick, onChange, onNext, onDiscard, o
           action={{ label: t(RELOAD_ORDER), onClick: onReload }}
         />
       )}
-      {problem?.kind === "field" && (
+      {problem !== null && problem.kind !== "mismatch" && (
         <div className="register-reload">
           <button type="button" className="btn" onClick={onReload}>
             {t(RELOAD_ORDER)}
@@ -594,7 +591,9 @@ function NextFlow({ load, actions, backLink, onNavigate, onReload }: FlowProps) 
         onNavigate(done.kind === "order" ? done.href : orderHref);
         return;
       }
-      current = answered(current, answer);
+      // 422 按这张表单归类：指到表单没有的一格写订单刚有变化，件数格换回填了的那一行。
+      const next = answeredNext({ ...state, reg: current }, answer);
+      current = next.reg;
       setReg(current);
       if (current.submission.phase !== "waiting") return;
       await delay((current.submission.retryAfterSeconds ?? 1) * 1000);
@@ -735,6 +734,7 @@ export function RegisterNextPage({ platformOrderRowId, onNavigate }: RegisterNex
     // 订单没读到：不显示表单。
     return (
       <>
+        {backToOrder}
         {title}
         <Notice kind="error" title={t(load.text)} requestId={load.requestId} action={{ label: t(RETRY), onClick: reload }} />
         {linkBelow(ordersHref, BACK_TO_ORDERS)}
@@ -744,6 +744,7 @@ export function RegisterNextPage({ platformOrderRowId, onNavigate }: RegisterNex
   if (load.kind === "notFound") {
     return (
       <>
+        {backToOrder}
         {title}
         <Notice kind="error" title={t(NOT_FOUND)} />
         {linkBelow(ordersHref, BACK_TO_ORDERS)}

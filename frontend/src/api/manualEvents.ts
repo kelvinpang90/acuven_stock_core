@@ -977,12 +977,22 @@ export type RegisterStage = "form" | "review";
 /** 服务端 422 的 details.field 落在表单的哪一格（取消、交运与退货验收的单据 ID 或平台没有给 ID）。 */
 export type DocumentField = "documentId" | "noPlatformId";
 
+/** 登记下一步每行填的件数格子。 */
+export type NextCountCell = "quantity" | "cancelledTotal" | "sellable" | "unsellable";
+
 /**
- * 422 回到表单：`field` 标在那一格；`mismatch` 是表单没有那一格（订单的状态和选的不一样），写在表单上面，
- * 不替管理员改选择。
+ * 422 回到表单：`field` 标在那一格；`line` 标在登记下一步的某一行的件数格（`index` 按 `draft.doc.lines`）；
+ * `mismatch` 是表单没有那一格（订单的状态和选的不一样），写在表单上面，不替管理员改选择。
  */
 export type FormProblem =
   | { readonly kind: "field"; readonly field: DocumentField; readonly text: Text; readonly requestId: string | null }
+  | {
+      readonly kind: "line";
+      readonly index: number;
+      readonly cell: NextCountCell;
+      readonly text: Text;
+      readonly requestId: string | null;
+    }
   | { readonly kind: "mismatch"; readonly requestId: string | null };
 
 /** POSSIBLE_DUPLICATE 的 details.events 里的一次。 */
@@ -1973,11 +1983,104 @@ export function hasNextErrors(errors: NextErrors): boolean {
   return hasDocumentErrors(errors.document);
 }
 
+/** 这个动作每行填的件数格子：已确认的取消两格，未付款与待处理的只取消几件一格（累计已取消）；整张单取消没有。 */
+export function nextCountCells(action: DocumentAction, doc: DocumentDraft): readonly NextCountCell[] {
+  if (!hasDocLines(action, doc)) return [];
+  if (action === "shipped") return ["quantity"];
+  if (action === "return_received") return ["sellable", "unsellable"];
+  return doc.cancelStage === "notDeducted" ? ["cancelledTotal"] : ["quantity", "cancelledTotal"];
+}
+
+function cellError(cell: NextCountCell, text: Text): Partial<DocLineErrors> {
+  switch (cell) {
+    case "quantity":
+      return { quantity: text };
+    case "cancelledTotal":
+      return { cancelledTotal: text };
+    case "sellable":
+      return { sellable: text };
+    case "unsellable":
+      return { unsellable: text };
+  }
+}
+
 /** 表单上显示的单据字段错误：浏览器里的检查（点过下一步之后）加上 422 标在格子上的那一处。 */
 export function shownNextDocumentErrors(state: NextState, errors: NextErrors | null): DocumentErrors | null {
+  const problem = state.reg.formProblem;
+  if (problem?.kind === "line") {
+    const base = errors?.document ?? NO_DOCUMENT_ERRORS;
+    const lines = state.reg.draft.doc.lines.map((_, i) => {
+      const own = base.lines[i] ?? NO_DOC_LINE_ERRORS;
+      return i === problem.index ? withExtra(own, cellError(problem.cell, problem.text)) : own;
+    });
+    return { ...base, lines };
+  }
   const asDraft: DraftErrors | null =
     errors === null ? null : { channel: null, orderId: null, platformTime: null, lines: [], document: errors.document };
   return shownDocumentErrors(state.reg, asDraft);
+}
+
+/** 正文里各行的键对应的件数格。 */
+const SERVER_LINE_CELLS: Readonly<Record<string, NextCountCell>> = {
+  quantity: "quantity",
+  cancelled_total: "cancelledTotal",
+  sellable_quantity: "sellable",
+  unsellable_quantity: "unsellable",
+};
+
+const LINE_CELL_FORMAT: Readonly<Record<NextCountCell, Text>> = {
+  quantity: QUANTITY_FORMAT,
+  cancelledTotal: QUANTITY_FORMAT,
+  sellable: RETURN_QUANTITY_FORMAT,
+  unsellable: RETURN_QUANTITY_FORMAT,
+};
+
+/** 单据 ID 与平台没有给 ID：表单上有这几格（有没有那一格由 documentFieldProblem 判）。 */
+const NEXT_DOCUMENT_FIELDS: ReadonlySet<string> = new Set(["refund_id", "package_id", "return_id", "no_platform_id"]);
+
+/**
+ * 登记下一步的 422 回到表单的哪里（平台、订单号与平台行 ID 都是带出的，不能改）：
+ * - 只带 channel_id 的（入口已停用）与没有 details.field 的为 null，留在复核页照那里的文字写；
+ * - 单据 ID 与平台没有给 ID 照 documentFieldProblem；
+ * - `payload.lines[i].<件数>`：i 按正文里的行（只有填了的行），换回 `draft.doc.lines` 里第 i 个填了的行，这张表单有那一格才标在那一格；
+ * - 别的（channel_id、platform_order_id、平台行 ID、payload、lines 与认不得的）都是这张表单没有的一格：订单刚有变化。
+ */
+export function nextFieldProblem(error: ApiError, draft: Draft, requestId: string | null): FormProblem | null {
+  if (error.code !== "INVALID_REQUEST" || !isRecord(error.details) || isChannelInactive(error)) return null;
+  const field = error.details.field;
+  if (!isText(field)) return null;
+  if (NEXT_DOCUMENT_FIELDS.has(field)) return documentFieldProblem(error, draft, requestId);
+  const mismatch: FormProblem = { kind: "mismatch", requestId };
+  const match = /^payload\.lines\[(\d+)\]\.([a-z_]+)$/.exec(field);
+  if (match === null || !isDocumentAction(draft.action)) return mismatch;
+  const key = match[2] ?? "";
+  const cell = Object.hasOwn(SERVER_LINE_CELLS, key) ? SERVER_LINE_CELLS[key] : undefined;
+  if (cell === undefined || !nextCountCells(draft.action, draft.doc).includes(cell)) return mismatch;
+  const filled = draft.doc.lines.flatMap((line, index) => (nextLineFilled(line) ? [index] : []));
+  const index = filled[Number(match[1])];
+  if (index === undefined) return mismatch;
+  return { kind: "line", index, cell, text: LINE_CELL_FORMAT[cell], requestId };
+}
+
+/** 登记下一步得到一次回答：422 先按这张表单归类（nextFieldProblem），回到表单；别的同 answered。 */
+export function answeredNext(state: NextState, answer: Answer, ids: IdSource = defaultIds): NextState {
+  const reg = state.reg;
+  const problem = answer.kind === "business" ? nextFieldProblem(answer.error, reg.draft, answer.requestId) : null;
+  if (problem === null) return { ...state, reg: answered(reg, answer, ids) };
+  return {
+    ...state,
+    reg: {
+      ...reg,
+      submission: receive(reg.submission, answer, ids),
+      stage: "form",
+      showErrors: true,
+      prepared: null,
+      rejection: null,
+      formProblem: problem,
+      duplicate: null,
+      duplicateChecked: false,
+    },
+  };
 }
 
 export type NextPrepareResult =
