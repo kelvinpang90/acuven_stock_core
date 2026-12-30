@@ -1,9 +1,12 @@
 // 人工登记（docs/ADMIN_FRONTEND.md 第 2.4 节；PLATFORM_CHANNELS 第 6.2 节第 2、4 条；契约 §5.10 后台的人工操作）：
 // 一次登记一个动作，先复核再提交（CORE-TASK-106 的 POST platform-orders/events）。平台取 GET pools 里启用中的 platform 入口，
-// 平台商品取 GET listings?channel_id=&status=active（全部读完），SKU 编码按 ids 读。本任务只有新订单与待发货两个动作，
-// 取消、交运与退货验收由 CORE-TASK-179 加，从订单详情进来的登记下一步由 CORE-TASK-180 加。
-// 草稿、浏览器里的检查、正文（payload 照 app/domain/platform_events.py 的 parse_payload）、复核与提交键、回答的归类、
-// 登记成功后带到订单详情的提示、离开前要不要问都是导出的纯函数或模块变量（manualEvents.test.ts），页面只接线。
+// 平台商品取 GET listings?channel_id=&status=active（全部读完），SKU 编码按 ids 读。五个动作：新订单、待发货（CORE-TASK-142），
+// 取消、交运与退货验收（CORE-TASK-179；单据 ID 与“平台没有给 ID”照契约 §5.10 的引用格式，只在 connection_mode 为 manual
+// 的平台能勾）；从订单详情进来的登记下一步由 CORE-TASK-180 加。
+// 草稿、浏览器里的检查、正文（payload 照 app/domain/platform_events.py 的 parse_payload）、复核与提交键、回答的归类
+// （422 的 details.field 回到表单、POSSIBLE_DUPLICATE 核对后再交）、登记成功后带到订单详情的提示、离开前要不要问
+// 都是导出的纯函数或模块变量（manualEvents.test.ts），页面只接线。取消、交运与退货验收的字段与拼法（DocumentDraft）
+// 不依赖页面，CORE-TASK-180 与 CORE-TASK-164 用同一套。
 // 平台订单号与各种 ID 只在正文里，不进路径与查询串；草稿只在页面内存里。
 
 import { errorText } from "../lib/errorText";
@@ -45,7 +48,7 @@ import {
   resultCodeView,
 } from "./platformOrders";
 import { currentSession, requestRelogin, sessionRejection, type CallOptions } from "./session";
-import { POOLS_PATH, baseFailure, readPools, type ReadFailure } from "./stock";
+import { POOLS_PATH, baseFailure, readPools, type PoolInfo, type ReadFailure } from "./stock";
 
 export const EVENTS_PATH = `${PLATFORM_ORDERS_PATH}/events`;
 
@@ -82,17 +85,135 @@ function lineCount(n: number): Text {
 // 动作与草稿
 // ======================================================================================
 
-/** 本任务的两个动作；另三个由 CORE-TASK-179 加。 */
-export const REGISTER_ACTIONS = ["created", "ready_to_ship"] as const;
+/** 五个动作，照视觉稿 Register 的顺序。 */
+export const REGISTER_ACTIONS = ["created", "ready_to_ship", "cancelled", "shipped", "return_received"] as const;
 export type RegisterAction = (typeof REGISTER_ACTIONS)[number];
+
+/** 带单据的三个动作：取消、交运与退货验收。 */
+export type DocumentAction = "cancelled" | "shipped" | "return_received";
 
 export const ACTION_HINTS: Readonly<Record<RegisterAction, Text>> = {
   created: { zh: "平台上刚出现的单", en: "Just placed on the platform" },
   ready_to_ship: { zh: "已付款，要扣库存", en: "Paid. Deducts stock" },
+  cancelled: { zh: "整单或部分取消", en: "All or part of the order" },
+  shipped: { zh: "交给快递了", en: "Handed to the courier" },
+  return_received: { zh: "退回来的货点过了", en: "Returned units counted" },
 };
 
 export function isRegisterAction(value: string): value is RegisterAction {
   return (REGISTER_ACTIONS as readonly string[]).includes(value);
+}
+
+export function isDocumentAction(action: string): action is DocumentAction {
+  return action === "cancelled" || action === "shipped" || action === "return_received";
+}
+
+// ======================================================================================
+// 取消、交运与退货验收的字段（DocumentFields.tsx；CORE-TASK-180、164 用同一套）
+// ======================================================================================
+
+/** 取消时订单现在：还没扣库存（没付款或在待处理）与已扣库存、还没寄。 */
+export type CancelStage = "notDeducted" | "deducted";
+/** 还没扣库存的取消：整张单或只取消几件。 */
+export type CancelScope = "whole" | "some";
+
+export interface DocLine {
+  /** 页面上区分各行用，不提交。 */
+  readonly key: number;
+  readonly lineId: string;
+  /** 已扣库存的取消是这次取消，交运是这个包裹里的件数。 */
+  readonly quantity: string;
+  /** 取消：这一行累计已取消（已扣库存的含这次）。 */
+  readonly cancelledTotal: string;
+  /** 退货验收：还能卖的件数与不能卖的件数。 */
+  readonly sellable: string;
+  readonly unsellable: string;
+}
+
+export interface DocumentDraft {
+  readonly cancelStage: CancelStage;
+  readonly cancelScope: CancelScope;
+  /** 退款、包裹或退货 ID；勾了平台没有给 ID 时清空、锁住。 */
+  readonly documentId: string;
+  readonly noPlatformId: boolean;
+  readonly lines: readonly DocLine[];
+}
+
+export function emptyDocLine(key: number): DocLine {
+  return { key, lineId: "", quantity: "", cancelledTotal: "", sellable: "", unsellable: "" };
+}
+
+/** 订单现在预选还没扣库存、取消多少预选整张单。 */
+export function emptyDocument(): DocumentDraft {
+  return { cancelStage: "notDeducted", cancelScope: "whole", documentId: "", noPlatformId: false, lines: [emptyDocLine(1)] };
+}
+
+/** 换订单现在：勾过的平台没有给 ID 清掉（还没扣库存的取消不能勾）。 */
+export function withCancelStage(doc: DocumentDraft, cancelStage: CancelStage): DocumentDraft {
+  if (cancelStage === doc.cancelStage) return doc;
+  return { ...doc, cancelStage, noPlatformId: false };
+}
+
+export function withCancelScope(doc: DocumentDraft, cancelScope: CancelScope): DocumentDraft {
+  return cancelScope === doc.cancelScope ? doc : { ...doc, cancelScope };
+}
+
+/** 勾了平台没有给 ID：单据 ID 清空（那一格锁住）。 */
+export function withNoPlatformId(doc: DocumentDraft, noPlatformId: boolean): DocumentDraft {
+  return noPlatformId ? { ...doc, noPlatformId, documentId: "" } : { ...doc, noPlatformId };
+}
+
+export function addDocLine(doc: DocumentDraft): DocumentDraft {
+  if (doc.lines.length >= LINES_MAX) return doc;
+  const key = doc.lines.reduce((max, line) => Math.max(max, line.key), 0) + 1;
+  return { ...doc, lines: [...doc.lines, emptyDocLine(key)] };
+}
+
+/** 至少留一行。 */
+export function removeDocLine(doc: DocumentDraft, key: number): DocumentDraft {
+  if (doc.lines.length <= 1) return doc;
+  return { ...doc, lines: doc.lines.filter((line) => line.key !== key) };
+}
+
+export function updateDocLine(doc: DocumentDraft, key: number, change: Partial<Omit<DocLine, "key">>): DocumentDraft {
+  return { ...doc, lines: doc.lines.map((line) => (line.key === key ? { ...line, ...change } : line)) };
+}
+
+/** 这个动作（与订单现在）有没有单据 ID 那一格：交运、退货验收与已扣库存的取消。 */
+export function hasDocumentId(action: DocumentAction, doc: DocumentDraft): boolean {
+  return action !== "cancelled" || doc.cancelStage === "deducted";
+}
+
+/** 这个动作要不要填行：还没扣库存的整张单取消不用。 */
+export function hasDocLines(action: DocumentAction, doc: DocumentDraft): boolean {
+  return action !== "cancelled" || doc.cancelStage === "deducted" || doc.cancelScope === "some";
+}
+
+export const MANUAL_MODE = "manual";
+
+/** GET pools 里 connection_mode 为 manual 的 platform 入口。 */
+export function manualChannelIds(pools: readonly PoolInfo[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const pool of pools) {
+    for (const channel of pool.channels) {
+      if (channel.kind === "platform" && channel.connectionMode === MANUAL_MODE) ids.add(channel.channelId);
+    }
+  }
+  return ids;
+}
+
+/** 平台没有给 ID 能不能勾：只在人工模式、且这一格有单据 ID 时（别的模式不显示这一项）。 */
+export function noPlatformIdAllowed(action: DocumentAction, doc: DocumentDraft, manualMode: boolean): boolean {
+  return manualMode && hasDocumentId(action, doc);
+}
+
+function docLineFilled(line: DocLine): boolean {
+  return [line.lineId, line.quantity, line.cancelledTotal, line.sellable, line.unsellable].some((value) => value.trim() !== "");
+}
+
+/** 填了内容：单据 ID、勾了平台没有给 ID 或任何一行有东西。订单现在与取消多少是预选的，不算。 */
+export function documentFilled(doc: DocumentDraft): boolean {
+  return doc.documentId.trim() !== "" || doc.noPlatformId || doc.lines.some(docLineFilled);
 }
 
 /** 下拉里“没挂上 SKU，自己填 ID”那一项的值（平台商品的 listing_id 不会是它）。 */
@@ -114,13 +235,15 @@ export interface Draft {
   readonly channelId: string;
   readonly orderId: string;
   readonly action: RegisterAction;
-  /** 新订单的行；待发货不用。 */
+  /** 新订单的行；别的动作不用。 */
   readonly lines: readonly DraftLine[];
+  /** 取消、交运与退货验收的字段；别的动作不用。 */
+  readonly doc: DocumentDraft;
   /** `datetime-local` 的值（按 UTC+8 理解）；没填为空串。 */
   readonly platformTime: string;
 }
 
-/** 新订单一次最多 100 行。 */
+/** 新订单与取消、交运、退货验收一次最多 100 行。 */
 export const LINES_MAX = 100;
 
 export function emptyLine(key: number): DraftLine {
@@ -134,6 +257,7 @@ export function emptyDraft(channels: readonly PlatformChannel[]): Draft {
     orderId: "",
     action: "created",
     lines: [emptyLine(1)],
+    doc: emptyDocument(),
     platformTime: "",
   };
 }
@@ -141,16 +265,23 @@ export function emptyDraft(channels: readonly PlatformChannel[]): Draft {
 /** 换动作：保留平台与订单号，别的清空。 */
 export function withAction(draft: Draft, action: RegisterAction): Draft {
   if (action === draft.action) return draft;
-  return { channelId: draft.channelId, orderId: draft.orderId, action, lines: [emptyLine(1)], platformTime: "" };
+  return {
+    channelId: draft.channelId,
+    orderId: draft.orderId,
+    action,
+    lines: [emptyLine(1)],
+    doc: emptyDocument(),
+    platformTime: "",
+  };
 }
 
-/** 换平台：清空选好的平台商品（自己填的 ID 留着）。 */
+/** 换平台：清空选好的平台商品（自己填的 ID 留着）；勾过的平台没有给 ID 清掉（换过去的平台不一定是人工模式）。 */
 export function withChannel(draft: Draft, channelId: string): Draft {
   if (channelId === draft.channelId) return draft;
   const lines = draft.lines.map((line) =>
     line.listing === "" || line.listing === OWN_IDS ? line : { ...line, listing: "" },
   );
-  return { ...draft, channelId, lines };
+  return { ...draft, channelId, lines, doc: { ...draft.doc, noPlatformId: false } };
 }
 
 export function addLine(draft: Draft): Draft {
@@ -173,9 +304,10 @@ function lineFilled(line: DraftLine): boolean {
   return [line.lineId, line.listing, line.itemId, line.modelId, line.quantity].some((value) => value.trim() !== "");
 }
 
-/** 填了内容：订单号、发生时间或任何一行有东西。平台与动作是预选的，不算。 */
+/** 填了内容：订单号、发生时间或任何一行有东西（取消、交运与退货验收另算单据 ID 与勾选）。平台与动作是预选的，不算。 */
 export function draftFilled(draft: Draft): boolean {
   if (draft.orderId.trim() !== "" || draft.platformTime.trim() !== "") return true;
+  if (isDocumentAction(draft.action)) return documentFilled(draft.doc);
   return draft.action === "created" && draft.lines.some(lineFilled);
 }
 
@@ -253,6 +385,14 @@ export function parseRegisterQuantity(rawValue: string): number | null {
   return value >= 1 && value <= QUANTITY_MAX ? value : null;
 }
 
+/** 退货验收的件数：0 到 1000000 的整数；不合格为 null。 */
+export function parseReturnQuantity(rawValue: string): number | null {
+  const text = rawValue.trim();
+  if (!/^\d{1,7}$/.test(text)) return null;
+  const value = Number(text);
+  return value <= QUANTITY_MAX ? value : null;
+}
+
 export type PlatformTime =
   | { readonly kind: "empty" }
   | { readonly kind: "ok"; readonly utc: string }
@@ -313,12 +453,109 @@ export interface LineErrors {
   readonly quantity: Text | null;
 }
 
+export const RETURN_QUANTITY_FORMAT: Text = { zh: "填 0 到 1000000 的整数", en: "Enter a whole number from 0 to 1000000" };
+export const CANCELLED_TOTAL_TOO_SMALL: Text = {
+  zh: "累计已取消含这次，不能小于这次取消",
+  en: "The total includes this time, so it cannot be less than cancelled this time",
+};
+export const RETURN_BOTH_ZERO: Text = {
+  zh: "还能卖与不能卖不能都是 0",
+  en: "Sellable and unsellable units cannot both be 0",
+};
+
+const DOCUMENT_NAMES: Readonly<Record<DocumentAction, Text>> = {
+  cancelled: { zh: "退款 ID", en: "refund ID" },
+  shipped: { zh: "包裹 ID", en: "package ID" },
+  return_received: { zh: "退货 ID", en: "return ID" },
+};
+
+/** 没填单据 ID：能勾平台没有给 ID 时另写可以勾。 */
+export function documentIdRequired(action: DocumentAction, allowed: boolean): Text {
+  const name = DOCUMENT_NAMES[action];
+  return allowed
+    ? { zh: `请填${name.zh}，或勾选“平台没有给 ID”`, en: `Enter the ${name.en}, or tick “The platform gave no ID”` }
+    : { zh: `请填${name.zh}，最多 128 个字符`, en: `Enter the ${name.en}, up to 128 characters` };
+}
+
+export interface DocLineErrors {
+  readonly lineId: Text | null;
+  readonly quantity: Text | null;
+  readonly cancelledTotal: Text | null;
+  readonly sellable: Text | null;
+  readonly unsellable: Text | null;
+}
+
+export interface DocumentErrors {
+  readonly documentId: Text | null;
+  readonly noPlatformId: Text | null;
+  /** 按 `doc.lines` 的顺序；整张单取消为空。 */
+  readonly lines: readonly DocLineErrors[];
+}
+
+const NO_DOC_LINE_ERRORS: DocLineErrors = { lineId: null, quantity: null, cancelledTotal: null, sellable: null, unsellable: null };
+
+function docLineErrors(action: DocumentAction, doc: DocumentDraft, line: DocLine, index: number): DocLineErrors {
+  let lineId = idError(idProblem(line.lineId), LINE_ID_REQUIRED);
+  if (lineId === null) {
+    const id = line.lineId.trim();
+    const other = doc.lines.findIndex((candidate, i) => i !== index && candidate.lineId.trim() === id);
+    if (other >= 0) lineId = duplicateText(other + 1);
+  }
+  const errors = { ...NO_DOC_LINE_ERRORS, lineId };
+  if (action === "shipped") {
+    return { ...errors, quantity: parseRegisterQuantity(line.quantity) === null ? QUANTITY_FORMAT : null };
+  }
+  if (action === "return_received") {
+    const sellable = parseReturnQuantity(line.sellable);
+    const unsellable = parseReturnQuantity(line.unsellable);
+    const bothZero = sellable === 0 && unsellable === 0;
+    return {
+      ...errors,
+      sellable: sellable === null ? RETURN_QUANTITY_FORMAT : bothZero ? RETURN_BOTH_ZERO : null,
+      unsellable: unsellable === null ? RETURN_QUANTITY_FORMAT : bothZero ? RETURN_BOTH_ZERO : null,
+    };
+  }
+  // 取消：累计已取消 1 到 1000000（填 0 服务端会不声不响地略过这一行，所以这里挡下）。
+  const total = parseRegisterQuantity(line.cancelledTotal);
+  if (doc.cancelStage === "notDeducted") {
+    return { ...errors, cancelledTotal: total === null ? QUANTITY_FORMAT : null };
+  }
+  const quantity = parseRegisterQuantity(line.quantity);
+  const tooSmall = total !== null && quantity !== null && total < quantity;
+  return {
+    ...errors,
+    quantity: quantity === null ? QUANTITY_FORMAT : null,
+    cancelledTotal: total === null ? QUANTITY_FORMAT : tooSmall ? CANCELLED_TOTAL_TOO_SMALL : null,
+  };
+}
+
+/** 取消、交运与退货验收全查一遍。`manualMode`：这个平台是人工模式（才能勾平台没有给 ID）。 */
+export function documentErrors(action: DocumentAction, doc: DocumentDraft, manualMode: boolean): DocumentErrors {
+  const allowed = noPlatformIdAllowed(action, doc, manualMode);
+  const noId = doc.noPlatformId && allowed;
+  const documentId =
+    hasDocumentId(action, doc) && !noId ? idError(idProblem(doc.documentId), documentIdRequired(action, allowed)) : null;
+  const lines = hasDocLines(action, doc) ? doc.lines.map((line, i) => docLineErrors(action, doc, line, i)) : [];
+  return { documentId, noPlatformId: null, lines };
+}
+
+export function hasDocumentErrors(errors: DocumentErrors): boolean {
+  if (errors.documentId !== null || errors.noPlatformId !== null) return true;
+  return errors.lines.some((line) => Object.values(line).some((error) => error !== null));
+}
+
+export function docLineErrorsAt(errors: DocumentErrors | null, index: number): DocLineErrors {
+  return errors?.lines[index] ?? NO_DOC_LINE_ERRORS;
+}
+
 export interface DraftErrors {
   readonly channel: Text | null;
   readonly orderId: Text | null;
   readonly platformTime: Text | null;
-  /** 按 `draft.lines` 的顺序；待发货为空。 */
+  /** 按 `draft.lines` 的顺序；新订单以外为空。 */
   readonly lines: readonly LineErrors[];
+  /** 取消、交运与退货验收的字段；别的动作为 null。 */
+  readonly document: DocumentErrors | null;
 }
 
 const NO_LINE_ERRORS: LineErrors = { lineId: null, listing: null, itemId: null, modelId: null, quantity: null };
@@ -348,25 +585,33 @@ function lineErrors(
   return { lineId, listing, itemId, modelId, quantity };
 }
 
-/** 全查一遍：每一处的错误都标出来。`choices` 是这个平台的下拉。 */
+const NO_MANUAL: ReadonlySet<string> = new Set();
+
+/** 全查一遍：每一处的错误都标出来。`choices` 是这个平台的下拉；`manual` 是人工模式的入口。 */
 export function draftErrors(
   draft: Draft,
   channels: readonly PlatformChannel[],
   choices: readonly ListingChoice[],
+  manual: ReadonlySet<string> = NO_MANUAL,
 ): DraftErrors {
   const channelOk = linkableChannels(channels).some((channel) => channel.channelId === draft.channelId);
   const lines =
     draft.action === "created" ? draft.lines.map((line, i) => lineErrors(line, i, draft.lines, choices)) : [];
+  const document = isDocumentAction(draft.action)
+    ? documentErrors(draft.action, draft.doc, manual.has(draft.channelId))
+    : null;
   return {
     channel: channelOk ? null : CHANNEL_REQUIRED,
     orderId: idError(idProblem(draft.orderId), ORDER_ID_REQUIRED),
     platformTime: platformTimeUtc(draft.platformTime).kind === "invalid" ?PLATFORM_TIME_RANGE : null,
     lines,
+    document,
   };
 }
 
 export function hasDraftErrors(errors: DraftErrors): boolean {
   if (errors.channel !== null || errors.orderId !== null || errors.platformTime !== null) return true;
+  if (errors.document !== null && hasDocumentErrors(errors.document)) return true;
   return errors.lines.some((line) => Object.values(line).some((error) => error !== null));
 }
 
@@ -385,16 +630,149 @@ export interface CreatedLinePayload {
   readonly quantity: number;
 }
 
-/** 新订单：`lines` 必填、`platform_time` 可选；待发货只有可选的 `platform_time`。没填的不带键。 */
+/** 还没扣库存的只取消几件不带 `quantity`；已扣库存的带这次取消的 `quantity`。 */
+export interface CancelledLinePayload {
+  readonly platform_line_id: string;
+  readonly cancelled_total: number;
+  readonly quantity?: number;
+}
+
+export interface ShippedLinePayload {
+  readonly platform_line_id: string;
+  readonly quantity: number;
+}
+
+export interface ReturnLinePayload {
+  readonly platform_line_id: string;
+  readonly sellable_quantity: number;
+  readonly unsellable_quantity: number;
+}
+
+export interface CreatedPayload {
+  readonly lines: readonly CreatedLinePayload[];
+  readonly platform_time?: string;
+}
+
+/** 整张单取消不带 `lines`；已扣库存的带 `refund_id`（平台没有给 ID 时不带）。 */
+export interface CancelledPayload {
+  readonly lines?: readonly CancelledLinePayload[];
+  readonly refund_id?: string;
+  readonly platform_time?: string;
+}
+
+export interface ShippedPayload {
+  readonly lines: readonly ShippedLinePayload[];
+  readonly package_id?: string;
+  readonly platform_time?: string;
+}
+
+export interface ReturnReceivedPayload {
+  readonly lines: readonly ReturnLinePayload[];
+  readonly return_id?: string;
+  readonly platform_time?: string;
+}
+
+/** 新订单：`lines` 必填、`platform_time` 可选；待发货只有可选的 `platform_time`；另三种见上。没填的不带键。 */
 export type RegisterPayload =
-  | { readonly lines: readonly CreatedLinePayload[]; readonly platform_time?: string }
-  | { readonly platform_time?: string };
+  | CreatedPayload
+  | { readonly platform_time?: string }
+  | CancelledPayload
+  | ShippedPayload
+  | ReturnReceivedPayload;
 
 export interface RegisterBody {
   readonly channel_id: string;
   readonly platform_order_id: string;
   readonly action: RegisterAction;
   readonly payload: RegisterPayload;
+  /** 勾了平台没有给 ID 才带（为真）。 */
+  readonly no_platform_id?: true;
+  /** POSSIBLE_DUPLICATE 后核对过再交才带（为真）。 */
+  readonly confirm_possible_duplicate?: true;
+}
+
+/** 复核页上取消、交运与退货验收的一行；这个动作不填的件数为 null。 */
+export interface DocReviewLine {
+  readonly lineId: string;
+  readonly quantity: number | null;
+  readonly cancelledTotal: number | null;
+  readonly sellable: number | null;
+  readonly unsellable: number | null;
+}
+
+export interface DocReview {
+  readonly action: DocumentAction;
+  /** 只有取消有。 */
+  readonly cancelStage: CancelStage | null;
+  /** 只有还没扣库存的取消有。 */
+  readonly cancelScope: CancelScope | null;
+  /** 有单据 ID 那一格时：填的 ID；勾了平台没有给 ID 为 null。没有那一格也为 null。 */
+  readonly documentId: string | null;
+  readonly hasDocumentId: boolean;
+  readonly noPlatformId: boolean;
+  readonly lines: readonly DocReviewLine[];
+}
+
+export interface DocumentPrepared {
+  readonly payload: CancelledPayload | ShippedPayload | ReturnReceivedPayload;
+  readonly noPlatformId: boolean;
+  readonly review: DocReview;
+}
+
+function docReviewLine(action: DocumentAction, doc: DocumentDraft, line: DocLine): DocReviewLine {
+  const lineId = line.lineId.trim();
+  const none = { lineId, quantity: null, cancelledTotal: null, sellable: null, unsellable: null };
+  if (action === "shipped") return { ...none, quantity: parseRegisterQuantity(line.quantity) };
+  if (action === "return_received") {
+    return { ...none, sellable: parseReturnQuantity(line.sellable), unsellable: parseReturnQuantity(line.unsellable) };
+  }
+  const cancelledTotal = parseRegisterQuantity(line.cancelledTotal);
+  if (doc.cancelStage === "notDeducted") return { ...none, cancelledTotal };
+  return { ...none, quantity: parseRegisterQuantity(line.quantity), cancelledTotal };
+}
+
+/**
+ * 取消、交运与退货验收的 payload（检查通过之后调；`platform_time` 由调用方加）：ID 去首尾空白；
+ * 平台没有给 ID（只在 `manualMode` 且这一格有单据 ID 时算）不带单据 ID 键。
+ */
+export function documentPayload(action: DocumentAction, doc: DocumentDraft, manualMode: boolean): DocumentPrepared {
+  const withId = hasDocumentId(action, doc);
+  const noPlatformId = doc.noPlatformId && noPlatformIdAllowed(action, doc, manualMode);
+  const documentId = withId && !noPlatformId ? doc.documentId.trim() : null;
+  const lines = hasDocLines(action, doc) ? doc.lines.map((line) => docReviewLine(action, doc, line)) : [];
+  const review: DocReview = {
+    action,
+    cancelStage: action === "cancelled" ? doc.cancelStage : null,
+    cancelScope: action === "cancelled" && doc.cancelStage === "notDeducted" ? doc.cancelScope : null,
+    documentId,
+    hasDocumentId: withId,
+    noPlatformId,
+    lines,
+  };
+  let payload: DocumentPrepared["payload"];
+  if (action === "shipped") {
+    const shipped = lines.map((line) => ({ platform_line_id: line.lineId, quantity: line.quantity ?? 0 }));
+    payload = documentId === null ? { lines: shipped } : { lines: shipped, package_id: documentId };
+  } else if (action === "return_received") {
+    const returned = lines.map((line) => ({
+      platform_line_id: line.lineId,
+      sellable_quantity: line.sellable ?? 0,
+      unsellable_quantity: line.unsellable ?? 0,
+    }));
+    payload = documentId === null ? { lines: returned } : { lines: returned, return_id: documentId };
+  } else if (doc.cancelStage === "deducted") {
+    const cancelled = lines.map((line) => ({
+      platform_line_id: line.lineId,
+      quantity: line.quantity ?? 0,
+      cancelled_total: line.cancelledTotal ?? 0,
+    }));
+    payload = documentId === null ? { lines: cancelled } : { lines: cancelled, refund_id: documentId };
+  } else if (doc.cancelScope === "some") {
+    payload = { lines: lines.map((line) => ({ platform_line_id: line.lineId, cancelled_total: line.cancelledTotal ?? 0 })) };
+  } else {
+    payload = {};
+  }
+  return { payload, noPlatformId, review };
 }
 
 /** 复核页上的一行。 */
@@ -409,7 +787,10 @@ export interface ReviewLine {
 
 export interface Prepared {
   readonly body: RegisterBody;
+  /** 新订单的行；别的动作为空。 */
   readonly lines: readonly ReviewLine[];
+  /** 取消、交运与退货验收；别的动作为 null。 */
+  readonly doc: DocReview | null;
 }
 
 export type PrepareResult =
@@ -421,11 +802,23 @@ export function prepareDraft(
   draft: Draft,
   channels: readonly PlatformChannel[],
   choices: readonly ListingChoice[],
+  manual: ReadonlySet<string> = NO_MANUAL,
 ): PrepareResult {
-  const errors = draftErrors(draft, channels, choices);
+  const errors = draftErrors(draft, channels, choices, manual);
   if (hasDraftErrors(errors)) return { kind: "invalid", errors };
   const time = platformTimeUtc(draft.platformTime);
   const timeKey = time.kind === "ok" ? { platform_time: time.utc } : {};
+  const base = { channel_id: draft.channelId, platform_order_id: draft.orderId.trim() };
+  if (isDocumentAction(draft.action)) {
+    const doc = documentPayload(draft.action, draft.doc, manual.has(draft.channelId));
+    const body: RegisterBody = {
+      ...base,
+      action: draft.action,
+      payload: { ...doc.payload, ...timeKey },
+      ...(doc.noPlatformId ? { no_platform_id: true as const } : {}),
+    };
+    return { kind: "ready", prepared: { body, lines: [], doc: doc.review } };
+  }
   const lines: ReviewLine[] = [];
   if (draft.action === "created") {
     for (const line of draft.lines) {
@@ -453,13 +846,7 @@ export function prepareDraft(
           ...timeKey,
         }
       : { ...timeKey };
-  return {
-    kind: "ready",
-    prepared: {
-      body: { channel_id: draft.channelId, platform_order_id: draft.orderId.trim(), action: draft.action, payload },
-      lines,
-    },
-  };
+  return { kind: "ready", prepared: { body: { ...base, action: draft.action, payload }, lines, doc: null } };
 }
 
 export function payloadTime(payload: RegisterPayload): string | null {
@@ -478,6 +865,30 @@ export function reviewTime(body: RegisterBody): Text {
 export function totalsText(lines: readonly ReviewLine[]): Text {
   const count = lineCount(lines.length);
   const qty = units(lines.reduce((sum, line) => sum + line.quantity, 0));
+  return { zh: `${count.zh}，共 ${qty.zh}`, en: `${count.en}, ${qty.en}` };
+}
+
+function sum(values: readonly (number | null)[]): number {
+  return values.reduce<number>((total, value) => total + (value ?? 0), 0);
+}
+
+/** 取消、交运与退货验收的复核：整张单；几行；几行共几件；退货另写还能卖与不能卖各几件。 */
+export function docTotalsText(doc: DocReview): Text {
+  if (doc.lines.length === 0) return { zh: "整张单", en: "Whole order" };
+  const count = lineCount(doc.lines.length);
+  if (doc.action === "return_received") {
+    const sellable = units(sum(doc.lines.map((line) => line.sellable)));
+    const unsellable = units(sum(doc.lines.map((line) => line.unsellable)));
+    return {
+      zh: `${count.zh}，还能卖 ${sellable.zh}，不能卖 ${unsellable.zh}`,
+      en: `${count.en}, ${sellable.en} sellable, ${unsellable.en} unsellable`,
+    };
+  }
+  if (doc.action === "cancelled" && doc.cancelStage === "notDeducted") return count;
+  const qty = units(sum(doc.lines.map((line) => line.quantity)));
+  if (doc.action === "cancelled") {
+    return { zh: `${count.zh}，这次取消共 ${qty.zh}`, en: `${count.en}, ${qty.en} cancelled this time` };
+  }
   return { zh: `${count.zh}，共 ${qty.zh}`, en: `${count.en}, ${qty.en}` };
 }
 
@@ -512,6 +923,8 @@ export type RegisterLoad =
       readonly listings: readonly Listing[];
       /** SKU 编码；读失败时下拉先写 ID。 */
       readonly codes: SkusResult;
+      /** connection_mode 为 manual 的入口（能勾平台没有给 ID）。 */
+      readonly manual: ReadonlySet<string>;
     }
   | ReadFailure;
 
@@ -541,7 +954,7 @@ export async function loadRegister(options: CallOptions = {}): Promise<RegisterL
     }
   }
   const codes = await fetchSkusByIds([...new Set(listings.map((listing) => listing.skuId))], options);
-  return { kind: "ok", channels, listings, codes };
+  return { kind: "ok", channels, listings, codes, manual: manualChannelIds(pools) };
 }
 
 // ======================================================================================
@@ -553,6 +966,24 @@ export const REGISTER_SUBMISSION: SubmissionConfig = { refKind: null, sameKeyOnl
 
 export type RegisterStage = "form" | "review";
 
+/** 服务端 422 的 details.field 落在表单的哪一格（取消、交运与退货验收的单据 ID 或平台没有给 ID）。 */
+export type DocumentField = "documentId" | "noPlatformId";
+
+/**
+ * 422 回到表单：`field` 标在那一格；`mismatch` 是表单没有那一格（订单的状态和选的不一样），写在表单上面，
+ * 不替管理员改选择。
+ */
+export type FormProblem =
+  | { readonly kind: "field"; readonly field: DocumentField; readonly text: Text; readonly requestId: string | null }
+  | { readonly kind: "mismatch"; readonly requestId: string | null };
+
+/** POSSIBLE_DUPLICATE 的 details.events 里的一次。 */
+export interface DuplicateEvent {
+  readonly eventRowId: string;
+  /** 服务端原文（带 Z 的 UTC）；页面用 TimeText 按 UTC+8 显示。 */
+  readonly platformTime: string;
+}
+
 export interface RegisterState {
   readonly draft: Draft;
   readonly stage: RegisterStage;
@@ -563,6 +994,12 @@ export interface RegisterState {
   readonly submission: SubmissionState;
   /** 被拒或没有生效的那一句；留在复核页。 */
   readonly rejection: Rejection | null;
+  /** 422 带回表单的一处；没有为 null。 */
+  readonly formProblem: FormProblem | null;
+  /** POSSIBLE_DUPLICATE 列出的已登记的那几次；没有为 null。 */
+  readonly duplicate: readonly DuplicateEvent[] | null;
+  /** 勾了已核对、不是重复。 */
+  readonly duplicateChecked: boolean;
 }
 
 export function openRegister(channels: readonly PlatformChannel[], ids: IdSource = defaultIds): RegisterState {
@@ -573,13 +1010,17 @@ export function openRegister(channels: readonly PlatformChannel[], ids: IdSource
     prepared: null,
     submission: open(REGISTER_SUBMISSION, ids),
     rejection: null,
+    formProblem: null,
+    duplicate: null,
+    duplicateChecked: false,
   };
 }
 
-/** 改了表单：只在表单上能改；键发出过（确定没有生效、会话类拒绝之后）换新键。 */
+/** 改了表单：只在表单上能改；键发出过（确定没有生效、会话类拒绝之后）换新键。标在格子上的 422 清掉，表单上面那句留着。 */
 export function editDraft(state: RegisterState, draft: Draft, ids: IdSource = defaultIds): RegisterState {
   if (state.stage !== "form" || isLocked(state.submission)) return state;
-  return { ...state, draft, submission: edit(state.submission, ids), rejection: null };
+  const formProblem = state.formProblem?.kind === "mismatch" ? state.formProblem : null;
+  return { ...state, draft, submission: edit(state.submission, ids), rejection: null, formProblem };
 }
 
 /** 点下一步：有一处不对就留在表单上、全部标出来；都对才进复核。 */
@@ -587,11 +1028,29 @@ export function toReview(
   state: RegisterState,
   channels: readonly PlatformChannel[],
   choices: readonly ListingChoice[],
+  manual: ReadonlySet<string> = NO_MANUAL,
 ): RegisterState {
   if (state.stage !== "form") return state;
-  const result = prepareDraft(state.draft, channels, choices);
+  const result = prepareDraft(state.draft, channels, choices, manual);
   if (result.kind === "invalid") return { ...state, showErrors: true };
-  return { ...state, stage: "review", prepared: result.prepared, rejection: null };
+  return {
+    ...state,
+    stage: "review",
+    prepared: result.prepared,
+    rejection: null,
+    formProblem: null,
+    duplicate: null,
+    duplicateChecked: false,
+  };
+}
+
+/** 表单上显示的单据字段错误：浏览器里的检查（点过下一步之后）加上 422 标在格子上的那一处。 */
+export function shownDocumentErrors(state: RegisterState, errors: DraftErrors | null): DocumentErrors | null {
+  const base = errors?.document ?? null;
+  const problem = state.formProblem;
+  if (problem?.kind !== "field") return base;
+  const merged: DocumentErrors = base ?? { documentId: null, noPlatformId: null, lines: [] };
+  return problem.field === "documentId" ? { ...merged, documentId: problem.text } : { ...merged, noPlatformId: problem.text };
 }
 
 export interface ReviewControls {
@@ -620,10 +1079,21 @@ export function reviewControls(state: RegisterState): ReviewControls {
   };
 }
 
-/** 返回修改：提交键不变；在路上与结果未知时不动。 */
+/** 返回修改：提交键不变；可能重复的勾选清掉；在路上与结果未知时不动。 */
 export function backToForm(state: RegisterState): RegisterState {
   if (state.stage !== "review" || isLocked(state.submission)) return state;
-  return { ...state, stage: "form", prepared: null, rejection: null };
+  return { ...state, stage: "form", prepared: null, rejection: null, duplicate: null, duplicateChecked: false };
+}
+
+/** 勾或不勾已核对、不是重复：只在列出可能重复、没有在路上时。 */
+export function checkDuplicate(state: RegisterState, checked: boolean): RegisterState {
+  if (state.duplicate === null || isLocked(state.submission)) return state;
+  return { ...state, duplicateChecked: checked };
+}
+
+/** 列出了可能重复、还没勾已核对：仍然登记不能点。 */
+export function duplicateBlocked(state: RegisterState): boolean {
+  return state.duplicate !== null && !state.duplicateChecked;
 }
 
 /** 作废（已经过了对话框）：清空草稿、换新键；在路上与结果未知时不动。 */
@@ -636,19 +1106,131 @@ export function discardDraft(
   return openRegister(channels, ids);
 }
 
-/** 发出（或同键重发）这次提交；请求用 `submission.key`，正文用 `prepared.body`。不能发为 null。 */
+/**
+ * 发出（或同键重发）这次提交；请求用 `submission.key`，正文用 `prepared.body`。不能发为 null。
+ * 列出了可能重复时要先勾已核对；再交的正文带 `confirm_possible_duplicate` 为真。POSSIBLE_DUPLICATE 是确定的业务结果，
+ * 那时已换了新键，所以再交是新的一次提交、新键。
+ */
 export function startSubmit(state: RegisterState): RegisterState | null {
   const phase = state.submission.phase;
   if (state.stage !== "review" || state.prepared === null || phase === "submitting") return null;
-  return { ...state, submission: submit(state.submission), rejection: null };
+  if (duplicateBlocked(state)) return null;
+  const prepared: Prepared =
+    state.duplicate === null
+      ? state.prepared
+      : { ...state.prepared, body: { ...state.prepared.body, confirm_possible_duplicate: true } };
+  return {
+    ...state,
+    prepared,
+    submission: submit(state.submission),
+    rejection: null,
+    duplicate: null,
+    duplicateChecked: false,
+  };
 }
 
-/** 得到一次回答：成功与确定的业务结果换新键（lib/submission.ts）；被拒的写一句，内容不丢。 */
+/**
+ * 得到一次回答：成功与确定的业务结果换新键（lib/submission.ts）。422 的 details.field 是单据 ID 或平台没有给 ID 的
+ * 回到表单；POSSIBLE_DUPLICATE 列出已登记的那几次；别的被拒写一句，内容不丢。
+ */
 export function answered(state: RegisterState, answer: Answer, ids: IdSource = defaultIds): RegisterState {
   const submission = receive(state.submission, answer, ids);
+  if (answer.kind === "business") {
+    const problem = documentFieldProblem(answer.error, state.draft, answer.requestId);
+    if (problem !== null) {
+      return {
+        ...state,
+        submission,
+        stage: "form",
+        showErrors: true,
+        prepared: null,
+        rejection: null,
+        formProblem: problem,
+        duplicate: null,
+        duplicateChecked: false,
+      };
+    }
+  }
   const action = state.prepared?.body.action ?? state.draft.action;
-  return { ...state, submission, rejection: registerRejection(answer, action) };
+  return {
+    ...state,
+    submission,
+    rejection: registerRejection(answer, action),
+    duplicate: possibleDuplicates(answer),
+    duplicateChecked: false,
+  };
 }
+
+const SERVER_FIELDS: Readonly<Record<string, DocumentAction>> = {
+  refund_id: "cancelled",
+  package_id: "shipped",
+  return_id: "return_received",
+};
+
+const NO_ID_REFUSED: Readonly<Record<DocumentAction, Text>> = {
+  cancelled: {
+    zh: "这张单现在不能勾“平台没有给 ID”。请到平台订单里核对是不是已扣库存，也核对这个平台是不是人工模式",
+    en: "You cannot tick “The platform gave no ID” for this order now. Check in Platform orders whether stock was deducted, and whether this platform is in manual mode",
+  },
+  shipped: {
+    zh: "这个平台现在不是人工模式，不能勾“平台没有给 ID”",
+    en: "This platform is not in manual mode now, so you cannot tick “The platform gave no ID”",
+  },
+  return_received: {
+    zh: "这个平台现在不是人工模式，不能勾“平台没有给 ID”",
+    en: "This platform is not in manual mode now, so you cannot tick “The platform gave no ID”",
+  },
+};
+
+/**
+ * 422 的 details.field 为 refund_id、package_id、return_id、no_platform_id 时回到表单的哪里；别的为 null（留在复核页写一句）。
+ * 表单上有那一格就标在那一格；没有那一格（例如选了还没扣库存、服务端却要退款 ID）写在表单上面。
+ */
+export function documentFieldProblem(error: ApiError, draft: Draft, requestId: string | null): FormProblem | null {
+  if (error.code !== "INVALID_REQUEST" || !isRecord(error.details)) return null;
+  const field = error.details.field;
+  if (!isText(field) || !isDocumentAction(draft.action)) return null;
+  const action = draft.action;
+  const doc = draft.doc;
+  if (field === "no_platform_id") {
+    if (!doc.noPlatformId) return null;
+    return { kind: "field", field: "noPlatformId", text: NO_ID_REFUSED[action], requestId };
+  }
+  const wanted = Object.hasOwn(SERVER_FIELDS, field) ? SERVER_FIELDS[field] : undefined;
+  if (wanted === undefined) return null;
+  if (wanted !== action) return { kind: "mismatch", requestId };
+  if (!hasDocumentId(action, doc)) return { kind: "mismatch", requestId };
+  // 勾了平台没有给 ID 时那一格锁着、没有提交 ID：服务端却说这一格不对，留在复核页附原文。
+  if (doc.noPlatformId) return null;
+  return { kind: "field", field: "documentId", text: documentIdRequired(action, false), requestId };
+}
+
+/** POSSIBLE_DUPLICATE 的 details.events；别的回答为 null。形状不对的几项略过（仍要核对、勾选）。 */
+export function possibleDuplicates(answer: Answer): readonly DuplicateEvent[] | null {
+  if (answer.kind !== "business" || answer.error.code !== POSSIBLE_DUPLICATE) return null;
+  const details = answer.error.details;
+  const events = isRecord(details) && Array.isArray(details.events) ? (details.events as unknown[]) : [];
+  const found: DuplicateEvent[] = [];
+  for (const item of events) {
+    if (isRecord(item) && isText(item.event_row_id) && isText(item.platform_time)) {
+      found.push({ eventRowId: item.event_row_id, platformTime: item.platform_time });
+    }
+  }
+  return found;
+}
+
+export const POSSIBLE_DUPLICATE = "POSSIBLE_DUPLICATE";
+
+export const MISMATCH_TEXT: { readonly title: Text; readonly detail: Text } = {
+  title: {
+    zh: "没有登记：订单的状态和选的不一样",
+    en: "Not entered: the order status does not match what you chose",
+  },
+  detail: {
+    zh: "请到平台订单里核对这张单现在是不是已扣库存，再选“订单现在”。",
+    en: "Check in Platform orders whether stock has been deducted for this order, then choose “The order now” again.",
+  },
+};
 
 // ======================================================================================
 // 被拒
@@ -735,6 +1317,29 @@ export const EVENTS_PENDING_TEXT: { readonly title: Text; readonly detail: Text 
   detail: { zh: "过几分钟再提交，内容还在。", en: "Submit again in a few minutes. Your entries are kept." },
 };
 
+const DUPLICATE_DETAILS: Readonly<Record<DocumentAction, Text>> = {
+  cancelled: {
+    zh: "这张单在前后 24 小时内登记过件数相同的取消，当时也没有退款 ID。",
+    en: "A cancellation with the same quantities, also without a refund ID, was entered for this order within 24 hours.",
+  },
+  shipped: {
+    zh: "这张单在前后 24 小时内登记过件数相同的交运，当时也没有包裹 ID。",
+    en: "A dispatch with the same quantities, also without a package ID, was entered for this order within 24 hours.",
+  },
+  return_received: {
+    zh: "这张单在前后 24 小时内登记过件数相同的退货验收，当时也没有退货 ID。",
+    en: "A return received entry with the same quantities, also without a return ID, was entered for this order within 24 hours.",
+  },
+};
+
+/** POSSIBLE_DUPLICATE：可能已经登记过。 */
+export function possibleDuplicateText(action: string): { readonly title: Text; readonly detail: Text | null } {
+  return {
+    title: notEntered({ zh: "可能已经登记过", en: "This may already be recorded" }),
+    detail: isDocumentAction(action) ? DUPLICATE_DETAILS[action] : null,
+  };
+}
+
 export const CHANNEL_INACTIVE_TEXT: Text = notEntered({
   zh: "这个平台入口已停用",
   en: "This platform channel is inactive",
@@ -771,6 +1376,10 @@ export function registerRejection(answer: Answer, action: string): Rejection | n
       const { error, requestId } = answer;
       if (error.code === "PLATFORM_ORDER_NOT_FOUND") {
         return rejection(ORDER_NOT_FOUND_TEXT.title, ORDER_NOT_FOUND_TEXT.detail, requestId);
+      }
+      if (error.code === POSSIBLE_DUPLICATE) {
+        const text = possibleDuplicateText(action);
+        return rejection(text.title, text.detail, requestId);
       }
       if (error.code === "STATE_CONFLICT" && isRecord(error.details)) {
         const { reason, missing } = error.details;
@@ -834,16 +1443,38 @@ const APPLIED_DETAIL: Readonly<Record<RegisterAction, Text>> = {
     en: "Stock is deducted only when you enter “Ready to ship” after payment.",
   },
   ready_to_ship: { zh: "库存已扣，订单已确认。", en: "Stock deducted. The order is confirmed." },
+  cancelled: { zh: "取消的件已放回库存。", en: "The cancelled units are back in stock." },
+  shipped: { zh: "这个包裹的件已记为寄出。", en: "The units in this package are recorded as sent." },
+  return_received: {
+    zh: "退回的件已按还能卖、不能卖记入库存。",
+    en: "Returned units are recorded in stock as sellable or unsellable.",
+  },
 };
 
-/** 已登记的是什么：新订单另写几行共几件。 */
+/** 各行的件数（新订单、交运、已扣库存的取消是件数，退货验收是两个件数之和）；没有件数的为 null。 */
+function lineUnits(line: object): number | null {
+  const record = line as Record<string, unknown>;
+  const { quantity, sellable_quantity, unsellable_quantity } = record;
+  if (typeof quantity === "number") return quantity;
+  if (typeof sellable_quantity === "number" && typeof unsellable_quantity === "number") {
+    return sellable_quantity + unsellable_quantity;
+  }
+  return null;
+}
+
+/** 已登记的是什么：有行的另写几行（有件数的再写共几件）；整张单取消写整张单。 */
 function enteredWhat(body: RegisterBody): Text {
   const action = actionInSentence(body.action);
   const payload = body.payload;
-  if (!("lines" in payload)) return action;
-  const total = payload.lines.reduce((sum, line) => sum + line.quantity, 0);
-  const count = lineCount(payload.lines.length);
-  const qty = units(total);
+  if (!("lines" in payload) || payload.lines === undefined) {
+    if (body.action !== "cancelled") return action;
+    return { zh: `${action.zh}，整张单`, en: `${action.en}, whole order` };
+  }
+  const lines: readonly object[] = payload.lines;
+  const count = lineCount(lines.length);
+  const each = lines.map(lineUnits);
+  if (each.some((n) => n === null)) return { zh: `${action.zh}，${count.zh}`, en: `${action.en}, ${count.en}` };
+  const qty = units(sum(each));
   return { zh: `${action.zh}，${count.zh}，共 ${qty.zh}`, en: `${action.en}, ${count.en}, ${qty.en}` };
 }
 

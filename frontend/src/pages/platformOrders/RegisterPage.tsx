@@ -1,11 +1,13 @@
 // 人工登记（/admin/platform-orders/register；docs/ADMIN_FRONTEND.md 第 2.4、4.2、4.3、4.4、4.7、5 节；PLATFORM_CHANNELS
-// 第 6.2 节第 2、4 条）：平台（只列启用中的 platform 入口）、平台订单号、发生了什么（新订单、待发货；另三个由 CORE-TASK-179 加），
-// 新订单填 1 到 100 行，两种都可填平台上的发生时间。点下一步全查一遍，都对才换成复核（RegisterReview，同一个网址）；
+// 第 6.2 节第 2、4 条）：平台（只列启用中的 platform 入口）、平台订单号、发生了什么（新订单、待发货、取消、交运、退货验收），
+// 新订单填 1 到 100 行；取消、交运与退货验收的字段在 DocumentFields（平台没有给 ID 只在人工模式的平台显示）；都可填平台上的
+// 发生时间。点下一步全查一遍，都对才换成复核（RegisterReview，同一个网址）；422 的 details.field 是单据 ID 或平台没有给 ID 时
+// 回到表单标在那一格，表单没有那一格时在表单上面写订单的状态和选的不一样。
 // 成功后去订单详情，提示经 api/manualEvents.ts 带过去。填了内容还没提交、提交中与结果未知时，站内跳转先问（App 读
 // api/manualEvents.ts 的标记），关闭与刷新用浏览器自己的提示；卸载时清掉标记，离开之后才到的回答不跳转、也不留提示。
 // 草稿只在内存里。判断、正文与回答的归类都在 api/manualEvents.ts 的纯函数里，这里只接线。
-// 外观照 docs/design/admin-counts-orders/ 的 Register、RegisterPhone、RegisterForms 里待发货与平台商品不在列表里两格、
-// RegisterStates 里除可能重复与从订单详情进来以外的几格；样式在 styles.css。
+// 外观照 docs/design/admin-counts-orders/ 的 Register、RegisterPhone、RegisterForms（从订单详情进来的两格除外）、
+// RegisterStates 里有几处没填对与除从订单详情进来以外的几格；样式在 styles.css。
 
 import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
 
@@ -13,16 +15,19 @@ import { CODES_NOT_LOADED, channelName, type PlatformChannel } from "../../api/l
 import {
   ACTION_HINTS,
   LINES_MAX,
+  MISMATCH_TEXT,
   OWN_IDS,
   REGISTER_ACTIONS,
   addLine,
   answered,
   backToForm,
+  checkDuplicate,
   clearLeaveGuard,
   currentLeaveGuard,
   discardDraft,
   draftErrors,
   editDraft,
+  isDocumentAction,
   isRegisterAction,
   keepRegistered,
   lineErrorsAt,
@@ -35,6 +40,7 @@ import {
   registerSuccess,
   removeLine,
   setLeaveGuard,
+  shownDocumentErrors,
   startSubmit,
   toReview,
   updateLine,
@@ -53,6 +59,7 @@ import { isPlainClick } from "../../api/stock";
 import { Notice } from "../../components/display";
 import { ConfirmDialog, FormField } from "../../components/form";
 import { useLang, type Text } from "../../lib/lang";
+import { DocumentFields } from "./DocumentFields";
 import { RegisterReview } from "./RegisterReview";
 
 export const REGISTER_TITLE: Text = { zh: "人工登记", en: "Manual entry" };
@@ -75,6 +82,9 @@ const WHAT_HAPPENED: Text = { zh: "发生了什么", en: "What happened" };
 const DETAILS_TITLE: Readonly<Record<Draft["action"], Text>> = {
   created: { zh: "新订单的内容", en: "New order details" },
   ready_to_ship: { zh: "待发货的内容", en: "Ready to ship details" },
+  cancelled: { zh: "取消的内容", en: "Cancellation details" },
+  shipped: { zh: "交运的内容", en: "Dispatch details" },
+  return_received: { zh: "退货验收的内容", en: "Return received details" },
 };
 const LINES_HINT: Text = {
   zh: "平台行 ID 照卖家后台填。同一张单以后再登记，同一行要填一样的。",
@@ -233,23 +243,51 @@ interface FormProps {
   readonly channels: readonly PlatformChannel[];
   readonly choices: readonly ListingChoice[];
   readonly codesFailed: boolean;
+  /** connection_mode 为 manual 的入口。 */
+  readonly manual: ReadonlySet<string>;
   readonly onDraft: (change: (draft: Draft) => Draft) => void;
   readonly onNext: () => void;
   readonly onDiscard: () => void;
 }
 
-function RegisterForm({ state, channels, choices, codesFailed, onDraft, onNext, onDiscard }: FormProps) {
+function RegisterForm({ state, channels, choices, codesFailed, manual, onDraft, onNext, onDiscard }: FormProps) {
   const { t } = useLang();
   const id = useId();
   const { draft } = state;
-  const errors = state.showErrors ? draftErrors(draft, channels, choices) : null;
+  const errors = state.showErrors ? draftErrors(draft, channels, choices, manual) : null;
+  const docErrors = shownDocumentErrors(state, errors);
   const shown = (text: Text | null | undefined) => (text == null ? null : t(text));
+  const problem = state.formProblem;
+
+  const timeField = (
+    <FormField id={`${id}-time`} label={t(TIME)} hint={t(TIME_HINT)} error={shown(errors?.platformTime)}>
+      {(control) => (
+        <input
+          {...control}
+          type="datetime-local"
+          value={draft.platformTime}
+          onChange={(event) => {
+            const platformTime = event.target.value;
+            onDraft((current) => ({ ...current, platformTime }));
+          }}
+        />
+      )}
+    </FormField>
+  );
 
   return (
     <>
       <h1 className="page-title">{t(REGISTER_TITLE)}</h1>
       <p className="po-intro">{t(INTRO)}</p>
       <Notice kind="info" title={t(NO_PERSONAL.title)} detail={t(NO_PERSONAL.detail)} />
+      {problem?.kind === "mismatch" && (
+        <Notice
+          kind="error"
+          title={t(MISMATCH_TEXT.title)}
+          detail={t(MISMATCH_TEXT.detail)}
+          requestId={problem.requestId}
+        />
+      )}
       <section className="sku-section">
         <div className="sku-section-head">
           <h2>{t(WHICH_ORDER)}</h2>
@@ -350,24 +388,19 @@ function RegisterForm({ state, channels, choices, codesFailed, onDraft, onNext, 
               </button>
             </div>
           </>
+        ) : isDocumentAction(draft.action) ? (
+          <DocumentFields
+            action={draft.action}
+            doc={draft.doc}
+            errors={docErrors}
+            manualMode={manual.has(draft.channelId)}
+            timeField={timeField}
+            onChange={(change) => onDraft((current) => ({ ...current, doc: change(current.doc) }))}
+          />
         ) : (
           <p className="register-text">{t(READY_TEXT)}</p>
         )}
-        <div className="register-time">
-          <FormField id={`${id}-time`} label={t(TIME)} hint={t(TIME_HINT)} error={shown(errors?.platformTime)}>
-            {(control) => (
-              <input
-                {...control}
-                type="datetime-local"
-                value={draft.platformTime}
-                onChange={(event) => {
-                  const platformTime = event.target.value;
-                  onDraft((current) => ({ ...current, platformTime }));
-                }}
-              />
-            )}
-          </FormField>
-        </div>
+        {!isDocumentAction(draft.action) && <div className="register-time">{timeField}</div>}
         <div className="button-row register-buttons">
           <button type="button" className="btn btn-primary" onClick={onNext}>
             {t(NEXT)}
@@ -497,6 +530,7 @@ function RegisterFlow({ load, onNavigate }: { readonly load: Loaded; readonly on
           onSubmit={() => void submitEntry()}
           onBack={() => setState((current) => backToForm(current))}
           onDiscard={() => setDiscarding(true)}
+          onCheckDuplicate={(checked) => setState((current) => checkDuplicate(current, checked))}
           onNavigate={onNavigate}
           onCheckOrders={checkOrders}
         />
@@ -506,8 +540,9 @@ function RegisterFlow({ load, onNavigate }: { readonly load: Loaded; readonly on
           channels={channels}
           choices={choices}
           codesFailed={load.codes.kind !== "ok"}
+          manual={load.manual}
           onDraft={changeDraft}
-          onNext={() => setState((current) => toReview(current, channels, choices))}
+          onNext={() => setState((current) => toReview(current, channels, choices, load.manual))}
           onDiscard={() => setDiscarding(true)}
         />
       )}
