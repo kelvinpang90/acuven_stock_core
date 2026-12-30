@@ -24,7 +24,6 @@ import {
   correctionPreview,
   correctionStep,
   correctionTarget,
-  countText,
   deltaText,
   describeEntry,
   emptyText,
@@ -44,6 +43,7 @@ import {
   platformOrderRef,
   postCorrection,
   putCorrectedNotice,
+  quantityText,
   readCorrectionQuery,
   readCorrectionResult,
   readEntry,
@@ -321,8 +321,8 @@ describe("readEntry 与 readLedgerPage", () => {
   it("增减写 + 与 U+2212", () => {
     expect(deltaText(24)).toBe("+24");
     expect(deltaText(-24)).toBe("−24");
-    expect(countText(-2)).toBe("−2");
-    expect(countText(4)).toBe("4");
+    expect(quantityText(-2)).toBe("−2");
+    expect(quantityText(4)).toBe("4");
     expect(deltaText(0)).toBe("0");
   });
 });

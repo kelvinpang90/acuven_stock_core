@@ -3204,6 +3204,14 @@ a:focus-visible {
   }
 }
 
+/* 起、止与按钮放不进一行时，按钮自成一行，不留标签的空位。 */
+@media (min-width: 641px) and (max-width: 920px) {
+  .ledger-filters-custom .ledger-filter-submit {
+    flex-basis: 100%;
+    padding-top: 0;
+  }
+}
+
 /* SKU 编码与名称，右边看库存和配额。 */
 .ledger-head {
   display: flex;
@@ -3259,6 +3267,8 @@ a:focus-visible {
 }
 
 .sku-table .ledger-desc {
+  /* 窗口不够宽时左右滑，不把说明压成一字一行。 */
+  min-width: 200px;
   padding-left: 20px;
   overflow-wrap: anywhere;
 }
@@ -3426,6 +3436,7 @@ a:focus-visible {
 }
 
 .ledger-card-details {
+  margin-bottom: 10px;
   padding: 12px;
   border-radius: 6px;
   background: #f8f9fc;

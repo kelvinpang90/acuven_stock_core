@@ -355,7 +355,7 @@ export function deltaText(n: number): string {
 }
 
 /** 件数；负数的减号同增减，用 U+2212。 */
-export function countText(n: number): string {
+export function quantityText(n: number): string {
   return n < 0 ? deltaText(n) : String(n);
 }
 
