@@ -6117,7 +6117,7 @@ tasks:
       上线后人工点检（不挡合并）：页面显示两个平台的逾期状态，不提交。
       页面经 CORE-TASK-131 的 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），写表单用 lib/submission.ts 的提交键状态机（第 4.2、4.3 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑（正文拼法、响应解析、页面上的判断）写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
       页面上的文字中英各一份（设计 0.7 第 4.7 节，Kelvin 2026-12-27 批准）：用 CORE-TASK-170 的 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码、不返回已经选好语言的字符串；用词照第 4.7 节的表，表里没有的照同一写法起。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-180
       - CORE-TASK-133
