@@ -4,14 +4,28 @@
 // 详情上面的提示与页面状态都是导出的纯函数（platformOrders.test.ts），页面只接线。
 // 平台订单号只在正文与页面上显示，不进路径与查询串：路径里用的是 platform_order_row_id。
 // 盘点页的 INBOX_NOT_DRAINED 与 COUNT_BELOW_COMMITMENTS 到不带筛选的列表（`platformOrdersHref(NO_FILTER)`）。
+// 待处理单的重试、继续处理与关闭（CORE-TASK-178；CORE-TASK-108 的 POST platform-orders/{platform_order_row_id}/retry、
+// resume、close，都没有正文；第 4.2、4.3 节，契约 §5.10）：主按钮与下一步、三个按钮共用的提交键、回答的归类、得到回答后
+// 的一句与 STATE_CONFLICT 的五种原因，同样是纯函数。
 
+import { errorText } from "../lib/errorText";
 import type { Text } from "../lib/lang";
 import { currentAfter, firstPage, loaded, pageParams, type Pager } from "../lib/paging";
-import { request, type Answer } from "../lib/request";
+import { request, type Answer, type ApiError } from "../lib/request";
 import { pathFor } from "../lib/router";
+import {
+  defaultIds,
+  edit,
+  open,
+  receive,
+  submit,
+  type IdSource,
+  type SubmissionConfig,
+  type SubmissionState,
+} from "../lib/submission";
 import { stockSkuHref } from "./catalog";
 import { isAdminId, platformChannels, skuCodeOf, type PlatformChannel, type SkusResult } from "./listings";
-import { requestRelogin, sessionRejection, type CallOptions } from "./session";
+import { currentSession, requestRelogin, sessionRejection, type CallOptions } from "./session";
 import { POOLS_PATH, baseFailure, readPools, type ReadFailure } from "./stock";
 
 export const PLATFORM_ORDERS_PATH = "/api/v1/admin/platform-orders";
@@ -592,7 +606,7 @@ const FLAG_KEPT: Text = { zh: "标记留作记录，清不掉。", en: "The flag
 const NOTHING_DEDUCTED: Text = { zh: "还没扣库存", en: "Nothing deducted yet" };
 
 export type OrderNotice =
-  /** 待处理：还没扣库存与原因；处理的按钮由 CORE-TASK-178 加。 */
+  /** 待处理：还没扣库存与原因；页面改由这张单要处理一块写（`heldReason`）。 */
   | { readonly kind: "held"; readonly title: Text; readonly codes: readonly string[] }
   /** 不是待处理而有标记（含已取消的）：标记名称与核对经过，另加标记留作记录。 */
   | { readonly kind: "flagged"; readonly title: Text; readonly codes: readonly string[]; readonly lines: readonly Text[] };
@@ -871,4 +885,458 @@ export function eventRows(events: readonly OrderEvent[], stage: string): EventRo
       content: eventContent(event, kind),
     };
   });
+}
+
+// ======================================================================================
+// 待处理单的三个操作（POST platform-orders/{platform_order_row_id}/retry、resume、close）
+// ======================================================================================
+
+export const HELD_OPERATIONS = ["retry", "resume", "close"] as const;
+export type HeldOperation = (typeof HELD_OPERATIONS)[number];
+
+export function heldOperationPath(platformOrderRowId: string, operation: HeldOperation): string {
+  return `${platformOrderPath(platformOrderRowId)}/${operation}`;
+}
+
+function withCsrf(options: CallOptions) {
+  const token = currentSession()?.csrfToken;
+  return { ...options, method: "POST" as const, ...(token === undefined ? {} : { csrfToken: token }) };
+}
+
+/** 三个操作都没有正文；能不能做由服务端判。 */
+export async function postHeldOperation(
+  platformOrderRowId: string,
+  operation: HeldOperation,
+  idempotencyKey: string,
+  options: CallOptions = {},
+): Promise<Answer> {
+  return request(heldOperationPath(platformOrderRowId, operation), { ...withCsrf(options), idempotencyKey });
+}
+
+// --- 按钮、原因与下一步 ---
+
+const UNMAPPED = "unmapped";
+
+export const HELD_TITLE: Text = { zh: "这张单要处理", en: "This order needs action" };
+
+export const OPERATION_LABELS: Readonly<Record<HeldOperation, Text>> = {
+  retry: RETRY_ACTION,
+  resume: RESUME_ACTION,
+  close: { zh: "关闭", en: "Close order" },
+};
+
+/** 每个按钮下面一句。 */
+export const OPERATION_HINTS: Readonly<Record<HeldOperation, Text>> = {
+  retry: { zh: "补了货或加了可用之后，再扣一次库存。", en: "After you restock, try to deduct stock again." },
+  resume: { zh: "把平台商品挂上 SKU 之后，接着处理。", en: "After you link the listing to a SKU, carry on." },
+  close: { zh: "平台上已经取消的单，在这里也关掉。", en: "For orders already cancelled on the platform." },
+};
+
+export const OPERATION_BUSY: Text = { zh: "处理中…", en: "Working…" };
+
+/** 主按钮：标记是 unmapped 的是继续处理，其余的是重试。三个都能点，能不能做由服务端判。 */
+export function primaryOperation(attention: string | null): Exclude<HeldOperation, "close"> {
+  return attention === UNMAPPED ? "resume" : "retry";
+}
+
+export const LISTINGS_LINK: Text = { zh: "去平台商品页", en: "Go to platform listings" };
+
+export function listingsHref(): string {
+  return pathFor("listings");
+}
+
+export interface HeldReason {
+  /** 原因加还没扣库存。 */
+  readonly title: Text;
+  readonly codes: readonly string[];
+  /** 下一步。 */
+  readonly next: Text;
+  /** 另给去平台商品页的链接（没挂上 SKU 的单）。 */
+  readonly listingsLink: boolean;
+}
+
+const NEXT_UNMAPPED: Text = { zh: "先去挂上，再点“继续处理”。", en: "Link it first, then choose “Resume”." };
+const NEXT_NOT_ENOUGH: Text = {
+  zh: "平台上已经卖出，这里没扣成。先补货，或在平台上取消，再选一个。",
+  en: "It is sold on the platform, but stock could not be deducted here. Restock or cancel it on the platform, then choose one.",
+};
+const NEXT_NOT_DEDUCTED: Text = {
+  zh: "库存账没有接受这张单。照卖家后台核对之后重试；平台上已经取消的，关闭。",
+  en: "The stock ledger did not accept this order. Check it against the seller center, then retry. If it is cancelled on the platform, close it.",
+};
+const NEXT_DEFECT: Text = {
+  zh: "请把订单号发给开发。平台上已经取消的，可以关闭。",
+  en: "Send the order ID to the developer. If it is cancelled on the platform, you can close it.",
+};
+const NEXT_OTHER: Text = {
+  zh: "照卖家后台核对下面的经过，再选一个。",
+  en: "Check the history below against the seller center, then choose one.",
+};
+
+const UNMAPPED_TITLE: Text = {
+  zh: `有平台商品没挂上 SKU，${NOTHING_DEDUCTED.zh}`,
+  en: `A listing is not linked to a SKU. ${NOTHING_DEDUCTED.en}`,
+};
+
+/** 每种标记的下一步。 */
+export function heldNextStep(attention: string | null, attentionCode: string | null): Text {
+  if (attention === UNMAPPED) return NEXT_UNMAPPED;
+  if (attention === CORE_REJECTED) return attentionCode === INSUFFICIENT_STOCK ? NEXT_NOT_ENOUGH : NEXT_NOT_DEDUCTED;
+  if (attention === DEFECT) return NEXT_DEFECT;
+  return NEXT_OTHER;
+}
+
+/** 这张单要处理一块上面的提示：原因（同详情上面的提示，没挂上 SKU 的照视觉稿另写）、原码与下一步。 */
+export function heldReason(order: OrderSummary): HeldReason {
+  const { attention, attentionCode } = order;
+  const notice = orderNotice({ ...order, stage: "held" });
+  const title = attention === UNMAPPED ? UNMAPPED_TITLE : (notice?.title ?? NOTHING_DEDUCTED);
+  return {
+    title,
+    codes: attention === null ? [] : flagCodes(attention, attentionCode),
+    next: heldNextStep(attention, attentionCode),
+    listingsLink: attention === UNMAPPED,
+  };
+}
+
+export const CLOSE_DIALOG: { readonly title: Text; readonly body: Text; readonly keep: Text; readonly go: Text } = {
+  title: { zh: "关闭这张待处理单？", en: "Close this held order?" },
+  body: {
+    zh: "先在卖家后台确认这张单已经取消。关闭后订单变成已取消，不能恢复，占用的配额不加回。",
+    en: "First check in the seller center that this order is cancelled. Closing marks it as cancelled and cannot be undone. Its quota is not returned.",
+  },
+  keep: { zh: "先不关", en: "Not now" },
+  go: { zh: "关闭这张单", en: "Close order" },
+};
+
+export const HELD_UNKNOWN_NOTICE: { readonly title: Text; readonly detail: Text } = {
+  title: { zh: "不知道这次处理有没有生效", en: "We do not know if this went through" },
+  detail: {
+    zh: "用同一提交重试是安全的：已经生效就显示当时的结果，没有生效就执行一次。",
+    en: "Retrying the same submission is safe. If it went through, you see that result. If not, it runs once.",
+  },
+};
+
+export const RELOAD_ORDER: Text = { zh: "重新读取订单", en: "Reload order" };
+
+// --- 三个按钮共用的提交键 ---
+
+/** 结果未知时只许同键重试，没有放弃（第 4.3 节）。 */
+export const HELD_SUBMISSION: SubmissionConfig = { refKind: null, sameKeyOnly: true };
+
+export interface HeldSubmission {
+  readonly submission: SubmissionState;
+  /** 现在这个键发出时的操作；还没发过为 null。 */
+  readonly operation: HeldOperation | null;
+}
+
+export function openHeld(ids: IdSource = defaultIds): HeldSubmission {
+  return { submission: open(HELD_SUBMISSION, ids), operation: null };
+}
+
+function heldInFlight(state: HeldSubmission): boolean {
+  const phase = state.submission.phase;
+  return phase === "submitting" || phase === "waiting";
+}
+
+export interface HeldControls {
+  /** 三个按钮都不能点：一个在路上或结果未知。 */
+  readonly locked: boolean;
+  /** 在路上的操作：它的按钮写处理中。 */
+  readonly busy: HeldOperation | null;
+  /** 结果未知的操作：只许用同一提交重试它，或重新读取订单。 */
+  readonly unknown: HeldOperation | null;
+}
+
+export function heldControls(state: HeldSubmission): HeldControls {
+  const inFlight = heldInFlight(state);
+  const unknown = state.submission.phase === "unknown" ? state.operation : null;
+  return { locked: inFlight || unknown !== null, busy: inFlight ? state.operation : null, unknown };
+}
+
+/** 现在能不能发这个操作：在路上都不能；结果未知只许同一个操作（同键重试）。 */
+export function canStartHeld(state: HeldSubmission, operation: HeldOperation): boolean {
+  if (heldInFlight(state)) return false;
+  if (state.submission.phase === "unknown") return state.operation === operation;
+  return true;
+}
+
+/**
+ * 点了一个操作（或结果未知后用同一提交重试）：返回发出时的状态，请求用 `submission.key`；不能发为 null。
+ * 键发出过（确定没有生效、会话类拒绝之后）：点同一个用原键，换一个先换新键（`edit`）再发，同一个键不会用在两个操作上。
+ */
+export function startHeld(state: HeldSubmission, operation: HeldOperation, ids: IdSource = defaultIds): HeldSubmission | null {
+  if (!canStartHeld(state, operation)) return null;
+  const { submission } = state;
+  const keyed = submission.keySent && state.operation !== operation ? edit(submission, ids) : submission;
+  return { submission: submit(keyed), operation };
+}
+
+/** REQUEST_IN_PROGRESS 之后等够了：同键同操作再发。 */
+export function resendHeld(state: HeldSubmission): HeldSubmission {
+  return { ...state, submission: submit(state.submission) };
+}
+
+export function heldAnswered(state: HeldSubmission, answer: Answer, ids: IdSource = defaultIds): HeldSubmission {
+  return { ...state, submission: receive(state.submission, answer, ids) };
+}
+
+/**
+ * 重新读到订单之后：阶段不是 held 就换一个新的提交（这一块收起）；还是 held 时留着原来那次提交，结果未知的照样只能同键重试。
+ * 有请求在路上时不动。
+ */
+export function heldAfterReread(state: HeldSubmission, order: OrderSummary, ids: IdSource = defaultIds): HeldSubmission {
+  if (heldInFlight(state) || order.stage === "held") return state;
+  return openHeld(ids);
+}
+
+// --- 得到回答之后 ---
+
+export interface HeldLink {
+  readonly text: Text;
+  readonly href: string;
+}
+
+export const RECEIVING_LINK: HeldLink = { text: { zh: "去收货", en: "Go to receiving" }, href: pathFor("receiptNew") };
+export const COUNT_LINK: HeldLink = { text: { zh: "去盘点", en: "Go to stock count" }, href: pathFor("countNew") };
+
+export const HELD_REPLAYED: Text = {
+  zh: "这次提交之前已成功，显示的是当时的结果",
+  en: "This submission had already succeeded. Showing that result.",
+};
+
+export interface HeldDoneNotice {
+  readonly tone: "success" | "warning" | "info";
+  readonly title: Text;
+  readonly detail: Text | null;
+  readonly links: readonly HeldLink[];
+  /** 带重放标记的另写这次提交之前已成功。 */
+  readonly replayed: boolean;
+}
+
+const STAYS_HELD: Text = { zh: "订单仍在待处理", en: "The order stays held" };
+
+function lowerFirst(en: string): string {
+  // 开头是缩写（SKU 之类）的不改。
+  return /^[A-Z][a-z ]/.test(en) ? en.charAt(0).toLowerCase() + en.slice(1) : en;
+}
+
+function stageNow(stage: string): Text {
+  const label = stageLabel(stage).text;
+  return { zh: `订单现在是${label.zh}`, en: `The order is now ${lowerFirst(label.en)}` };
+}
+
+function done(
+  tone: HeldDoneNotice["tone"],
+  title: Text,
+  replayed: boolean,
+  detail: Text | null = null,
+  links: readonly HeldLink[] = [],
+): HeldDoneNotice {
+  return { tone, title, detail, links, replayed };
+}
+
+/** 重试或继续处理之后还是 held：仍在待处理与新的原因；库存不够的给去收货、去盘点。 */
+function stillHeld(operation: HeldOperation, after: OrderSummary, replayed: boolean): HeldDoneNotice {
+  const { attention, attentionCode } = after;
+  if (attention === CORE_REJECTED && attentionCode === INSUFFICIENT_STOCK) {
+    const title: Text =
+      operation === "retry"
+        ? { zh: `还是库存不够，${STAYS_HELD.zh}`, en: `Still not enough stock. ${STAYS_HELD.en}` }
+        : { zh: `${NOT_ENOUGH_STOCK.zh}，${STAYS_HELD.zh}`, en: `${NOT_ENOUGH_STOCK.en}. ${STAYS_HELD.en}` };
+    const detail: Text = { zh: "先收货或盘点，再重试。", en: "Record a receipt or count stock, then retry." };
+    return done("warning", title, replayed, detail, [RECEIVING_LINK, COUNT_LINK]);
+  }
+  if (attention === null) return done("warning", STAYS_HELD, replayed);
+  const name = flagName(attention, attentionCode, after.stage);
+  return done("warning", { zh: `${name.zh}，${STAYS_HELD.zh}`, en: `${trimEnd(name.en)}. ${STAYS_HELD.en}` }, replayed);
+}
+
+/** 按操作、`result` 与换上来的阶段写一句。 */
+export function heldDoneNotice(operation: HeldOperation, result: string | null, replayed: boolean, after: OrderSummary): HeldDoneNotice {
+  const stage = after.stage;
+  if (operation !== "close" && stage === "held") return stillHeld(operation, after, replayed);
+  if (result === "attention") {
+    const now = stageNow(stage);
+    return done("warning", { zh: `这次处理没有生效，${now.zh}`, en: `This did not go through. ${now.en}` }, replayed, CHECK_HISTORY);
+  }
+  if (operation === "retry" && stage === "committed") {
+    return done("success", { zh: "库存已扣，订单已确认", en: "Stock deducted. Order confirmed" }, replayed);
+  }
+  if (operation === "resume" && stage === "unpaid") {
+    return done("success", { zh: "已接着处理，订单回到未付款", en: "Resumed. The order is back to unpaid" }, replayed);
+  }
+  if (operation === "resume" && stage === "committed") {
+    return done("success", { zh: "已接着处理，库存已扣，订单已确认", en: "Resumed. Stock deducted and order confirmed" }, replayed);
+  }
+  if (operation === "close" && stage === "cancelled") {
+    return done("success", { zh: "已关闭，订单变成已取消", en: "Closed. The order is now cancelled" }, replayed, {
+      zh: "占用的配额没有加回。要在平台上多卖，点开 SKU 改配额。",
+      en: "Its quota was not returned. To sell more on the platform, open the SKU and change the quota.",
+    });
+  }
+  const now = stageNow(stage);
+  return done("info", { zh: `已处理，${now.zh}`, en: `Done. ${now.en}` }, replayed);
+}
+
+export interface HeldRejection {
+  readonly title: Text;
+  readonly detail: Text | null;
+  readonly requestId: string | null;
+}
+
+export type HeldOutcome =
+  | { readonly kind: "none" }
+  /** 成功而回答里没有订单：重读之后再写那一句。 */
+  | { readonly kind: "awaiting"; readonly operation: HeldOperation; readonly result: string | null; readonly replayed: boolean }
+  | { readonly kind: "done"; readonly notice: HeldDoneNotice }
+  | { readonly kind: "rejected"; readonly rejection: HeldRejection };
+
+export const NO_HELD_OUTCOME: HeldOutcome = { kind: "none" };
+
+/** 重读到订单：等着的那一句按读到的阶段写出来；别的不动。 */
+export function settleHeldOutcome(outcome: HeldOutcome, order: OrderSummary): HeldOutcome {
+  if (outcome.kind !== "awaiting") return outcome;
+  return { kind: "done", notice: heldDoneNotice(outcome.operation, outcome.result, outcome.replayed, order) };
+}
+
+const NOT_DONE: Readonly<Record<HeldOperation, Text>> = {
+  retry: { zh: "没有重试", en: "Not retried" },
+  resume: { zh: "没有继续处理", en: "Not resumed" },
+  close: { zh: "没有关闭", en: "Not closed" },
+};
+
+const NOTHING_DONE: Text = { zh: "没有处理", en: "Nothing done" };
+
+/** 确定没有生效：没有重试、没有继续处理或没有关闭，加原因。 */
+export function notDoneText(operation: HeldOperation, base: Text): Text {
+  const lead = NOT_DONE[operation];
+  return { zh: `${lead.zh}：${base.zh}`, en: `${lead.en}: ${lowerFirst(base.en)}` };
+}
+
+export const HELD_CONFLICT_REASONS = ["not_retryable", "not_unmapped", "still_unmapped", "not_held", "events_pending"] as const;
+export type HeldConflictReason = (typeof HELD_CONFLICT_REASONS)[number];
+
+function isHeldConflictReason(value: unknown): value is HeldConflictReason {
+  return typeof value === "string" && (HELD_CONFLICT_REASONS as readonly string[]).includes(value);
+}
+
+/** STATE_CONFLICT 的五种原因。 */
+export function heldConflictText(reason: HeldConflictReason): { readonly title: Text; readonly detail: Text | null } {
+  switch (reason) {
+    case "not_retryable":
+      return {
+        title: { zh: "没有重试：先挂上平台商品，再点“继续处理”", en: "Not retried: link the listing first, then choose “Resume”" },
+        detail: null,
+      };
+    case "not_unmapped":
+      return {
+        title: {
+          zh: "没有继续处理：这张单不是因为没挂上 SKU，请点“重试”",
+          en: "Not resumed: the listing is already linked. Choose “Retry”",
+        },
+        detail: null,
+      };
+    case "still_unmapped":
+      return {
+        title: { zh: "没有继续处理：还有平台商品没挂上 SKU", en: "Not resumed: a listing is still not linked to a SKU" },
+        detail: null,
+      };
+    case "not_held":
+      return {
+        title: { zh: `${NOTHING_DONE.zh}：这张单已经不是待处理`, en: `${NOTHING_DONE.en}: this order is no longer held` },
+        detail: { zh: "已换成最新的内容。", en: "The page now shows the latest version." },
+      };
+    case "events_pending":
+      return {
+        title: {
+          zh: `${NOTHING_DONE.zh}：这张单还有没处理完的事件`,
+          en: `${NOTHING_DONE.en}: this order has events still being processed`,
+        },
+        detail: { zh: "过几分钟再试。", en: "Try again in a few minutes." },
+      };
+  }
+}
+
+export interface HeldStep {
+  readonly outcome: HeldOutcome;
+  /** 回答里的订单：换掉整页。 */
+  readonly order: OrderDetail | null;
+  /** 要重读这张订单（成功而回答里没有订单、not_held）。 */
+  readonly reread: boolean;
+  /** 404：换成没有这张订单。 */
+  readonly notFound: boolean;
+}
+
+function heldStepOf(outcome: HeldOutcome, extra: Partial<Omit<HeldStep, "outcome">> = {}): HeldStep {
+  return { outcome, order: extra.order ?? null, reread: extra.reread ?? false, notFound: extra.notFound ?? false };
+}
+
+function rejected(title: Text, detail: Text | null, requestId: string | null): HeldOutcome {
+  return { kind: "rejected", rejection: { title, detail, requestId } };
+}
+
+/** 422 照第 5.2 节附上 `message` 与 `details` 原文（不翻译）。 */
+function rawDetail(error: ApiError): Text {
+  return raw(error.details === null ? error.message : `${error.message} ${JSON.stringify(error.details)}`);
+}
+
+/** 200 的 `data`：`{"event_row_id", "result", "result_code", "platform_order"}`。 */
+function readHeldData(data: unknown): { readonly result: string | null; readonly order: OrderDetail | null } {
+  if (!isRecord(data)) return { result: null, order: null };
+  const result = isText(data.result) ? data.result : null;
+  const order = data.platform_order === null || data.platform_order === undefined ? null : readOrderDetail(data.platform_order);
+  return { result, order };
+}
+
+/** 得到一次回答之后显示什么、换不换整页、要不要重读。进行中与结果未知看提交键的阶段，这里不写。 */
+export function heldStep(operation: HeldOperation, answer: Answer): HeldStep {
+  switch (answer.kind) {
+    case "success": {
+      const { result, order } = readHeldData(answer.data);
+      const replayed = answer.replayed;
+      if (order === null) return heldStepOf({ kind: "awaiting", operation, result, replayed }, { reread: true });
+      return heldStepOf({ kind: "done", notice: heldDoneNotice(operation, result, replayed, order) }, { order });
+    }
+    case "business": {
+      const { error, requestId, status } = answer;
+      if (status === 404) return heldStepOf(NO_HELD_OUTCOME, { notFound: true });
+      if (error.code === "STATE_CONFLICT") {
+        const reason = isRecord(error.details) ? error.details.reason : undefined;
+        if (isHeldConflictReason(reason)) {
+          const text = heldConflictText(reason);
+          return heldStepOf(rejected(text.title, text.detail, requestId), { reread: reason === "not_held" });
+        }
+      }
+      const detail = error.code === "INVALID_REQUEST" ? rawDetail(error) : null;
+      return heldStepOf(rejected(notDoneText(operation, errorText(error.code)), detail, requestId));
+    }
+    case "notApplied":
+      return heldStepOf(rejected(notDoneText(operation, errorText(answer.code)), null, answer.requestId));
+    case "session":
+      return heldStepOf(rejected(errorText(answer.status === 401 ? "not_authenticated" : answer.detail), null, answer.requestId));
+    case "inProgress":
+    case "unknown":
+      return heldStepOf(NO_HELD_OUTCOME);
+  }
+}
+
+/**
+ * 用回答里的订单换掉整页：入口照旧；各行挂的 SKU 变了（继续处理挂上了）才重读编码（`readCodes`，`state.codesSeq` 已加一）。
+ * 页面上不是订单（读取中、读失败）时照样换上。
+ */
+export function orderReplaced(
+  state: OrderState,
+  seq: number,
+  codesSeq: number,
+  order: OrderDetail,
+): { readonly state: OrderState; readonly readCodes: boolean } {
+  const view = state.view;
+  const channels = view.kind === "ok" ? view.channels : [];
+  const before = view.kind === "ok" ? lineSkuIds(view.order.lines) : null;
+  const after = lineSkuIds(order.lines);
+  const same = before !== null && before.length === after.length && before.every((id, i) => id === after[i]);
+  const next: OrderState = { ...state, seq, view: { kind: "ok", order, channels } };
+  if (same && state.codes.kind !== "loading") return { state: next, readCodes: false };
+  return { state: { ...next, codesSeq, codes: { kind: "loading" } }, readCodes: true };
 }

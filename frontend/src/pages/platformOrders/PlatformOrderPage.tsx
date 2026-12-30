@@ -1,10 +1,11 @@
 // 一张平台订单（/admin/platform-orders/{platform_order_row_id}；docs/ADMIN_FRONTEND.md 第 2.2 节“平台订单与待处理”一行，
-// 第 4.4、4.7、5 节）：标题是平台订单号与阶段；待处理的上面写还没扣库存与原因（处理的按钮由 CORE-TASK-178 加），不是待处理
-// 而有标记的写标记名称、照卖家后台核对经过与标记留作记录。下面三块：订单、买了什么（SKU 编码按 ids 读，没读到先写 ID）、
-// 经过（照接口给的顺序，最早的在最上面）。桌面是表格，手机每行、每条一张卡片。登记下一步由 CORE-TASK-180 加。
+// 第 4.4、4.7、5 节）：标题是平台订单号与阶段；待处理的上面是这张单要处理一块（HeldOrderPanel：原因、下一步与重试、
+// 继续处理、关闭三个按钮，CORE-TASK-178），得到回答后的一句写在它上面；不是待处理而有标记的写标记名称、照卖家后台核对经过
+// 与标记留作记录。下面三块：订单、买了什么（SKU 编码按 ids 读，没读到先写 ID）、经过（照接口给的顺序，最早的在最上面）。
+// 桌面是表格，手机每行、每条一张卡片。登记下一步由 CORE-TASK-180 加。
 // 判断、解析与每条的内容都在 api/platformOrders.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-counts-orders/ 的 PlatformOrder、PlatformOrderPhone、PlatformOrderHeld、PlatformOrderHeldPhone
-// （除按钮与这张单要处理一块）与 PlatformOrderStates 里标记、平台自动更新的单与读取的几格。
+// 与 PlatformOrderStates 里标记、三个操作的结果、平台自动更新的单与读取的几格。
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -14,30 +15,46 @@ import {
   KNOWN_DISCREPANCY,
   NOT_LINKED,
   NO_FILTER,
+  NO_HELD_OUTCOME,
   ORDER_NOT_FOUND,
   codesArrived,
   eventRows,
   fetchOrder,
+  heldAfterReread,
+  heldAnswered,
+  heldStep,
   lineSkuCell,
   lineSkuIds,
   modelText,
+  openHeld,
   orderArrived,
   orderNotice,
+  orderReplaced,
   platformOrdersHref,
+  postHeldOperation,
+  resendHeld,
+  settleHeldOutcome,
   startCodesLoad,
+  startHeld,
   startOrderLoad,
   type CodesView,
   type EventContent,
   type EventRow,
+  type HeldOperation,
+  type HeldOutcome,
+  type HeldSubmission,
   type OrderDetail,
   type OrderLine,
   type OrderNotice,
   type OrderState,
 } from "../../api/platformOrders";
+import { recoverFromCsrfFailed, requestRelogin, sessionRejection } from "../../api/session";
 import { Notice, TimeText } from "../../components/display";
 import { useLang, type Text } from "../../lib/lang";
+import type { Answer } from "../../lib/request";
 import { MYT_LABEL } from "../../lib/time";
 import { navigateOnPlainClick } from "../catalog/SkuPage";
+import { HeldOrderPanel, HeldOutcomeNotice } from "./HeldOrderPanel";
 import { PLATFORM_ORDERS_TITLE, StageBadge } from "./PlatformOrdersPage";
 
 export const PLATFORM_ORDER_TITLE: Text = { zh: "平台订单", en: "Platform order" };
@@ -70,6 +87,12 @@ const DETAILS: Text = { zh: "内容", en: "Details" };
 const NO_LINES: Text = { zh: "这张单没有行。", en: "This order has no lines." };
 const NO_EVENTS: Text = { zh: "还没有事件。", en: "No events yet." };
 const DASH = "—";
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
 
 function withMyt(label: Text): Text {
   return { zh: `${label.zh}${MYT_LABEL.zh}`, en: `${label.en}${MYT_LABEL.en}` };
@@ -390,6 +413,22 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
   const [state, setState] = useState<OrderState>(INITIAL_ORDER);
   const seq = useRef(INITIAL_ORDER.seq);
   const codesSeq = useRef(INITIAL_ORDER.codesSeq);
+  // 三个操作共用的提交键与得到回答后的一句；重新读取时也留着（读取中不显示这一块）。
+  const [held, setHeld] = useState<HeldSubmission>(() => openHeld());
+  const [outcome, setOutcome] = useState<HeldOutcome>(NO_HELD_OUTCOME);
+  const latest = useRef(state);
+  const alive = useRef(true);
+
+  useEffect(() => {
+    latest.current = state;
+  });
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   function readCodes(orderSeq: number, mine: number, order: OrderDetail) {
     void fetchSkusByIds(lineSkuIds(order.lines)).then((result) => {
@@ -409,6 +448,12 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
     });
   }, [platformOrderRowId]);
 
+  /** 读到订单之后：不是待处理就收起这一块；等着重读的那一句照读到的阶段写出来。 */
+  function settleHeld(order: OrderDetail) {
+    setHeld((current) => heldAfterReread(current, order));
+    setOutcome((current) => settleHeldOutcome(current, order));
+  }
+
   function reload() {
     seq.current += 1;
     codesSeq.current += 1;
@@ -417,9 +462,97 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
     // 读取中不留旧内容。
     setState(startOrderLoad(mine, mineCodes));
     void fetchOrder(platformOrderRowId).then((result) => {
+      if (!alive.current) return;
       setState((current) => orderArrived(current, mine, result));
-      if (result.kind === "ok" && seq.current === mine) readCodes(mine, mineCodes, result.order);
+      if (result.kind !== "ok" || seq.current !== mine) return;
+      settleHeld(result.order);
+      readCodes(mine, mineCodes, result.order);
     });
+  }
+
+  /** 操作之后、结果未知时重新读取订单：读到之前照旧显示，编码读到之前也照旧。 */
+  function refresh() {
+    seq.current += 1;
+    codesSeq.current += 1;
+    const mine = seq.current;
+    const mineCodes = codesSeq.current;
+    setState((current) => ({ ...current, seq: mine }));
+    void fetchOrder(platformOrderRowId).then((result) => {
+      if (!alive.current) return;
+      setState((current) => {
+        const next = orderArrived(current, mine, result);
+        return result.kind === "ok" && next !== current ? { ...next, codesSeq: mineCodes } : next;
+      });
+      if (result.kind !== "ok" || seq.current !== mine) return;
+      settleHeld(result.order);
+      readCodes(mine, mineCodes, result.order);
+    });
+  }
+
+  /** 得到回答之后：用回答里的订单换掉整页（为空时重读），404 换成没有这张订单。 */
+  function applyHeld(operation: HeldOperation, answer: Answer) {
+    const step = heldStep(operation, answer);
+    setOutcome(step.outcome);
+    if (step.notFound) {
+      seq.current += 1;
+      const mine = seq.current;
+      setState((current) => ({ ...current, seq: mine, view: { kind: "notFound" } }));
+      return;
+    }
+    const order = step.order;
+    if (order !== null) {
+      seq.current += 1;
+      codesSeq.current += 1;
+      const mine = seq.current;
+      const mineCodes = codesSeq.current;
+      const replaced = orderReplaced(latest.current, mine, mineCodes, order);
+      setState(replaced.state);
+      setHeld((current) => heldAfterReread(current, order));
+      if (replaced.readCodes) readCodes(mine, mineCodes, order);
+    }
+    if (step.reread) refresh();
+  }
+
+  /** 发出一个操作（或同键重发），处理 csrf_failed 与 REQUEST_IN_PROGRESS，直到得出这次的结果。 */
+  async function runHeld(operation: HeldOperation) {
+    const started = startHeld(held, operation);
+    if (started === null) return;
+    // 提示在下一次操作时去掉。
+    setOutcome(NO_HELD_OUTCOME);
+    let current = started;
+    setHeld(current);
+    for (;;) {
+      const key = current.submission.key;
+      let answer = await postHeldOperation(platformOrderRowId, operation, key);
+      if (!alive.current) return;
+      if (sessionRejection(answer) === "csrf") {
+        const recovery = await recoverFromCsrfFailed();
+        if (recovery.kind === "switched") {
+          // 别的标签页换了账号：不以另一个人的身份重发，重载（第 3.3 节）。
+          window.location.reload();
+          return;
+        }
+        if (!alive.current) return;
+        if (recovery.kind === "resend") answer = await postHeldOperation(platformOrderRowId, operation, key);
+        if (!alive.current) return;
+      }
+      if (sessionRejection(answer) === "relogin") requestRelogin();
+      current = heldAnswered(current, answer);
+      setHeld(current);
+      if (current.submission.phase === "waiting") {
+        await delay((current.submission.retryAfterSeconds ?? 1) * 1000);
+        if (!alive.current) return;
+        current = resendHeld(current);
+        setHeld(current);
+        continue;
+      }
+      applyHeld(operation, answer);
+      return;
+    }
+  }
+
+  function retrySame() {
+    if (held.operation !== null) void runHeld(held.operation);
   }
 
   /** 只重读编码：订单照样显示。 */
@@ -488,7 +621,19 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
         <h1 className="page-title po-title">{order.platformOrderId}</h1>
         <StageBadge stage={order.stage} />
       </div>
-      {notice !== null && <OrderNoticeBlock notice={notice} />}
+      <HeldOutcomeNotice outcome={outcome} onNavigate={onNavigate} />
+      {order.stage === "held" ? (
+        <HeldOrderPanel
+          order={order}
+          held={held}
+          onStart={(operation) => void runHeld(operation)}
+          onRetrySame={retrySame}
+          onReload={refresh}
+          onNavigate={onNavigate}
+        />
+      ) : (
+        notice !== null && <OrderNoticeBlock notice={notice} />
+      )}
       <OrderFacts order={order} channels={channels} />
       <section className="sku-section">
         <div className="sku-section-head">
