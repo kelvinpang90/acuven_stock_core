@@ -281,15 +281,15 @@ export function CorrectionPage({ search, onNavigate }: CorrectionPageProps) {
 
   /** 读池、读一次流水找这条；期初另读池的状态。找到能更正的那条时答它的池与 SKU，好接着读余额。 */
   async function readEntry(target: CorrectionQuery, seq: number): Promise<{ poolId: string; skuId: string } | null> {
-    const stale = () => !alive.current || loadSeq.current !== seq;
+    // 每处都直接读 ref 判断是否过时，与流水页的写法一样。
     const pool = await fetchPoolId(entryNotLoadedText);
-    if (stale()) return null;
+    if (!alive.current || loadSeq.current !== seq) return null;
     if (pool.kind !== "ok") {
       setLoad(pool);
       return null;
     }
     const answer = await request(correctionLookupPath(pool.poolId, target));
-    if (stale()) return null;
+    if (!alive.current || loadSeq.current !== seq) return null;
     const result = ledgerResult(answer, entryNotLoadedText);
     if (result.kind === "skuNotFound") {
       setLoad({ kind: "notFound" });
@@ -304,7 +304,7 @@ export function CorrectionPage({ search, onNavigate }: CorrectionPageProps) {
     if (found.kind === "needPool") {
       // 原流水是期初：池的状态没读到时照读失败给重试。
       const read = await fetchPool(pool.poolId);
-      if (stale()) return null;
+      if (!alive.current || loadSeq.current !== seq) return null;
       if (read.kind !== "ok") {
         setLoad(read);
         return null;
@@ -331,7 +331,8 @@ export function CorrectionPage({ search, onNavigate }: CorrectionPageProps) {
   /** 读这条，找到了再读余额（余额的初始状态就是读取中）。 */
   async function readAll(target: CorrectionQuery, seq: number) {
     const ready = await readEntry(target, seq);
-    if (ready !== null) await fetchBalanceInto(ready.poolId, ready.skuId);
+    if (!alive.current || ready === null) return;
+    await fetchBalanceInto(ready.poolId, ready.skuId);
   }
 
   const onOpen = useEffectEvent(() => {
