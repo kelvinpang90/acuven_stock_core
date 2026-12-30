@@ -264,70 +264,79 @@ export function CorrectionPage({ search, onNavigate }: CorrectionPageProps) {
   const loadSeq = useRef(1);
   const balanceSeq = useRef(0);
 
-  function readBalance(poolId: string, skuId: string) {
+  /** 读余额；只在回答到了之后改状态（显示读取中由调用的一方负责）。 */
+  async function fetchBalanceInto(poolId: string, skuId: string) {
     balanceSeq.current += 1;
     const seq = balanceSeq.current;
-    setBalance({ kind: "loading", seq });
-    void fetchBalances(poolId, [skuId]).then((result) => {
-      if (!alive.current || balanceSeq.current !== seq) return;
-      const found = result.kind === "ok" ? result.balances.get(skuId) : undefined;
-      setBalance(found === undefined ? { kind: "failed" } : { kind: "ok", balance: found });
-    });
+    const result = await fetchBalances(poolId, [skuId]);
+    if (!alive.current || balanceSeq.current !== seq) return;
+    const found = result.kind === "ok" ? result.balances.get(skuId) : undefined;
+    setBalance(found === undefined ? { kind: "failed" } : { kind: "ok", balance: found });
   }
 
-  /** 读池、读一次流水找这条；期初另读池的状态。 */
-  async function readEntry(target: CorrectionQuery, seq: number) {
+  function retryBalance(poolId: string, skuId: string) {
+    setBalance({ kind: "loading", seq: balanceSeq.current + 1 });
+    void fetchBalanceInto(poolId, skuId);
+  }
+
+  /** 读池、读一次流水找这条；期初另读池的状态。找到能更正的那条时答它的池与 SKU，好接着读余额。 */
+  async function readEntry(target: CorrectionQuery, seq: number): Promise<{ poolId: string; skuId: string } | null> {
     const stale = () => !alive.current || loadSeq.current !== seq;
     const pool = await fetchPoolId(entryNotLoadedText);
-    if (stale()) return;
+    if (stale()) return null;
     if (pool.kind !== "ok") {
       setLoad(pool);
-      return;
+      return null;
     }
     const answer = await request(correctionLookupPath(pool.poolId, target));
-    if (stale()) return;
+    if (stale()) return null;
     const result = ledgerResult(answer, entryNotLoadedText);
     if (result.kind === "skuNotFound") {
       setLoad({ kind: "notFound" });
-      return;
+      return null;
     }
     if (result.kind === "failed") {
       setLoad(result);
-      return;
+      return null;
     }
     const entries = result.page.entries;
     let found = correctionTarget(target, entries, null);
     if (found.kind === "needPool") {
       // 原流水是期初：池的状态没读到时照读失败给重试。
       const read = await fetchPool(pool.poolId);
-      if (stale()) return;
+      if (stale()) return null;
       if (read.kind !== "ok") {
         setLoad(read);
-        return;
+        return null;
       }
       found = correctionTarget(target, entries, read.pool.status);
     }
     switch (found.kind) {
       case "notFound":
         setLoad({ kind: "notFound" });
-        return;
+        return null;
       case "blocked":
         setLoad({ kind: "blocked", reason: found.reason, entry: found.entry });
-        return;
+        return null;
       case "needPool":
         // 带着池的状态再判不会再要读池；万一出现照读失败给重试。
         setLoad({ kind: "failed", text: entryNotLoadedText(SERVICE_UNAVAILABLE), requestId: null });
-        return;
+        return null;
       case "ready":
         setLoad({ kind: "ready", entry: found.entry, poolId: pool.poolId });
-        readBalance(pool.poolId, found.entry.skuId);
-        return;
+        return { poolId: pool.poolId, skuId: found.entry.skuId };
     }
+  }
+
+  /** 读这条，找到了再读余额（余额的初始状态就是读取中）。 */
+  async function readAll(target: CorrectionQuery, seq: number) {
+    const ready = await readEntry(target, seq);
+    if (ready !== null) await fetchBalanceInto(ready.poolId, ready.skuId);
   }
 
   const onOpen = useEffectEvent(() => {
     if (query === null) return;
-    void readEntry(query, 1);
+    void readAll(query, 1);
     void fetchSkusByIds([query.skuId]).then((result) => {
       if (alive.current && result.kind === "ok") setSkuCode(result.skus.get(query.skuId)?.skuCode ?? null);
     });
@@ -346,7 +355,8 @@ export function CorrectionPage({ search, onNavigate }: CorrectionPageProps) {
     if (query === null) return;
     loadSeq.current += 1;
     setLoad({ kind: "loading" });
-    void readEntry(query, loadSeq.current);
+    setBalance({ kind: "loading", seq: balanceSeq.current + 1 });
+    void readAll(query, loadSeq.current);
   }
 
   function go(event: MouseEvent<HTMLAnchorElement>, href: string) {
@@ -519,7 +529,7 @@ export function CorrectionPage({ search, onNavigate }: CorrectionPageProps) {
                 onChange={change}
                 onSave={save}
                 onDiscard={discard}
-                onRetryBalance={() => readBalance(load.poolId, load.entry.skuId)}
+                onRetryBalance={() => retryBalance(load.poolId, load.entry.skuId)}
               />
             )}
           </section>
