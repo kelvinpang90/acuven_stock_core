@@ -60,6 +60,11 @@ export const NAV: readonly NavGroup[] = [
       { page: "adjustmentNew", label: { zh: "不可售与报损", en: "Unavailable stock" } },
     ],
   },
+  {
+    label: { zh: "审计", en: "Audit" },
+    // 流水页；更正页也标这一项。
+    items: [{ page: "auditLedger", label: { zh: "审计记录", en: "Audit log" } }],
+  },
 ];
 
 const MAIN_NAV: Text = { zh: "主导航", en: "Main navigation" };

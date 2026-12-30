@@ -3,7 +3,8 @@
 // 成功后写后的各量。离开这一页时按 api/stockOps.ts 的 keepsDraft 留下整张表单，回来原样恢复。
 // 正文、检查、回答与保留的判断都在 api/stockOps.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-stock-ops/ 的 Receipt、ReceiptPhone、ReceiptDone、ReceiptDonePhone、Adjustment、
-// AdjustmentPhone、StockFormStates；样式在 styles.css。看流水的链接由 CORE-TASK-176 加。
+// AdjustmentPhone、StockFormStates；样式在 styles.css。结果未知与 BUSINESS_REF_CONFLICT 时给看流水的链接
+// （api/stockOps.ts 的 ledgerSkus，最多 5 个 SKU，时间选最近 7 天；离开时表单照 keepsDraft 留下，回来还是那一笔）。
 
 import {
   useEffect,
@@ -17,6 +18,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { ledgerLinkText, skuLedgerHref } from "../../api/ledger";
 import { fetchSkusByIds } from "../../api/listings";
 import { recoverFromCsrfFailed, requestRelogin, sessionRejection } from "../../api/session";
 import { isPlainClick, resendsSentBody } from "../../api/stock";
@@ -56,6 +58,7 @@ import {
   fetchBalances,
   initialPage,
   leavePage,
+  ledgerSkus,
   lineMarkText,
   lineSku,
   lineSkuFromPicked,
@@ -398,9 +401,45 @@ function ActionPicker({ value, locked, error, onChange }: ActionPickerProps) {
   );
 }
 
+// --- 看流水的链接 ---
+
+/** 每个 SKU 一个链接，打开后已选好这个 SKU、时间是最近 7 天；站内跳转，不开新窗口。 */
+function LedgerLinks({ form, onNavigate }: { readonly form: LinesForm; readonly onNavigate: (to: string) => void }) {
+  const { t } = useLang();
+  const skus = ledgerSkus(form);
+  if (skus.length === 0) return null;
+  return (
+    <div className="stock-ops-link stock-ledger-links">
+      {skus.map((sku) => {
+        const href = skuLedgerHref(sku.skuId, "7d");
+        return (
+          <a
+            key={sku.skuId}
+            href={href}
+            onClick={(event) => {
+              if (!isPlainClick(event)) return;
+              event.preventDefault();
+              onNavigate(href);
+            }}
+          >
+            {t(ledgerLinkText(sku.skuCode))}
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
 // --- 表单上方的提示 ---
 
-function OutcomeNotice({ outcome, submission }: { readonly outcome: Outcome; readonly submission: SubmissionState }) {
+interface OutcomeNoticeProps {
+  readonly outcome: Outcome;
+  readonly submission: SubmissionState;
+  readonly form: LinesForm;
+  readonly onNavigate: (to: string) => void;
+}
+
+function OutcomeNotice({ outcome, submission, form, onNavigate }: OutcomeNoticeProps) {
   const { t } = useLang();
   if (submission.phase === "unknown") {
     return (
@@ -428,8 +467,13 @@ function OutcomeNotice({ outcome, submission }: { readonly outcome: Outcome; rea
     case "skuNotFound":
       return error(SKU_NOT_FOUND_NOTICE, outcome.requestId);
     case "refConflict":
-      // 要列的 SKU 由 api/stockOps.ts 的 ledgerSkus 给，看流水的链接由 CORE-TASK-176 加。
-      return error(REF_CONFLICT_NOTICE, outcome.requestId);
+      // 每个 SKU 一个看流水的链接（api/stockOps.ts 的 ledgerSkus）。
+      return (
+        <>
+          {error(REF_CONFLICT_NOTICE, outcome.requestId)}
+          <LedgerLinks form={form} onNavigate={onNavigate} />
+        </>
+      );
     case "rejected":
       return error(outcome, outcome.requestId);
   }
@@ -870,7 +914,7 @@ export function StockOpsPage({ kind, title, intro, onNavigate }: StockOpsPagePro
         <div className="sku-section-head">
           <h2>{t(FORM_TITLE[kind])}</h2>
         </div>
-        <OutcomeNotice outcome={outcome} submission={submission} />
+        <OutcomeNotice outcome={outcome} submission={submission} form={form} onNavigate={onNavigate} />
         <form className="stock-ops-form" noValidate onSubmit={(event) => void save(event)}>
           {kind === "adjustment" && (
             <ActionPicker
@@ -957,7 +1001,12 @@ export function StockOpsPage({ kind, title, intro, onNavigate }: StockOpsPagePro
             )}
             <b className="stock-ops-summary">{t(countText(summary.skus, summary.units))}</b>
           </div>
-          {submission.phase === "unknown" && <p className="import-hint">{t(UNKNOWN_HINT)}</p>}
+          {submission.phase === "unknown" && (
+            <>
+              <p className="import-hint">{t(UNKNOWN_HINT)}</p>
+              <LedgerLinks form={form} onNavigate={onNavigate} />
+            </>
+          )}
         </form>
       </section>
     </>
