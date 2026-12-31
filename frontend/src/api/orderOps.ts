@@ -80,6 +80,11 @@ const CHECK_THEN_CLEAR: Text = {
   en: "Check the history below against the seller center, and clear the flag once it is dealt with.",
 };
 const SEND_TO_DEVELOPER: Text = { zh: "请把订单号发给开发。", en: "Send the order ID to the developer." };
+// 有能改正的事件时（CORE-TASK-186；OrderAmend、OrderAmendPhone）。
+const CHECK_THEN_AMEND: Text = {
+  zh: "先照卖家后台核对。平台给的数据不对的，点那一条的“改正”。都处理好了再清除标记。",
+  en: "Check against the seller center first. If the platform sent wrong data, choose “Amend” on that entry. Clear the flag when everything is dealt with.",
+};
 
 export interface FlagPanel {
   /** 标记的名称（同 api/platformOrders.ts 的 flagName）。 */
@@ -88,15 +93,27 @@ export interface FlagPanel {
   readonly next: Text;
 }
 
-/** 已确认且有标记的订单上面一块写什么；不给清除标记的为 null（页面照旧用 orderNotice）。 */
-export function flagPanel(order: OrderSummary): FlagPanel | null {
+/**
+ * 已确认且有标记的订单上面一块写什么；不给清除标记的为 null（页面照旧用 orderNotice）。`correctable`：经过里有能改正的事件
+ * （api/eventCorrections.ts 的 hasCorrectable），写先核对、点那一条的改正、都处理好了再清除；defect 照旧写把订单号发给开发。
+ */
+export function flagPanel(order: OrderSummary, correctable = false): FlagPanel | null {
   const { attention, attentionCode, stage } = order;
   if (!canClearAttention(order) || attention === null) return null;
+  const next = attention === DEFECT ? SEND_TO_DEVELOPER : correctable ? CHECK_THEN_AMEND : CHECK_THEN_CLEAR;
   return {
     name: flagName(attention, attentionCode, stage),
     codes: flagCodes(attention, attentionCode),
-    next: attention === DEFECT ? SEND_TO_DEVELOPER : CHECK_THEN_CLEAR,
+    next,
   };
+}
+
+/**
+ * 经过里的改正按钮能不能点：清除标记或记已知差异在路上、结果未知时，或待处理单的操作锁着时不能点（同 writesLocked）。
+ * 改正在另一页提交，那边的状态不用管。
+ */
+export function correctLocked(state: OpsState, heldLocked = false): boolean {
+  return writesLocked(state, heldLocked);
 }
 
 // ======================================================================================

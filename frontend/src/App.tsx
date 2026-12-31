@@ -42,6 +42,7 @@ import { COUNT_TITLE, CountPage } from "./pages/counts/CountPage";
 import { COUNTS_TITLE, CountNewPage } from "./pages/counts/CountNewPage";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
 import { MANUAL_CHECKS_TITLE, ManualChecksPage } from "./pages/manualChecks/ManualChecksPage";
+import { EVENT_CORRECTION_TITLE, EventCorrectionPage } from "./pages/platformOrders/EventCorrectionPage";
 import { PLATFORM_ORDER_TITLE, PlatformOrderPage } from "./pages/platformOrders/PlatformOrderPage";
 import { PLATFORM_ORDERS_TITLE, PlatformOrdersPage } from "./pages/platformOrders/PlatformOrdersPage";
 import { REGISTER_NEXT_TITLE, RegisterNextPage } from "./pages/platformOrders/RegisterNextPage";
@@ -215,6 +216,18 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
       const rowId = params.platform_order_row_id ?? "";
       // 换了订单就换一份页面状态（读到的内容与编码）。
       return <PlatformOrderPage key={rowId} platformOrderRowId={rowId} onNavigate={navigate} />;
+    },
+  },
+  platformOrderCorrectionNew: {
+    title: EVENT_CORRECTION_TITLE,
+    ownHeading: true,
+    nav: "platformOrders",
+    // 草稿只在这一份页面状态里：离开（含浏览器后退）就丢掉。换了订单或要改正的那一条就换一份页面状态。
+    render: ({ params, search, navigate }) => {
+      const rowId = params.platform_order_row_id ?? "";
+      return (
+        <EventCorrectionPage key={`${rowId}${search}`} platformOrderRowId={rowId} search={search} onNavigate={navigate} />
+      );
     },
   },
   manualChecks: {

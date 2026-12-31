@@ -5917,3 +5917,74 @@ a:focus-visible {
     font-size: 16px;
   }
 }
+
+/* --- 改正经过里没生效的一条（CORE-TASK-186；外观照 docs/design/admin-amend-models-ops/ 的 OrderAmend、OrderAmendPhone、
+   Amendment、AmendmentPhone、AmendmentReview、AmendmentReviewPhone 与 AmendmentStates）；改的是哪一条沿用 po-facts，
+   表单沿用 register-*，比较沿用 po-detail-table 与 po-cards，提示条右边的链接沿用 banner-link --- */
+
+/* 经过最后一栏的改正：小一号的白底按钮（链接写成按钮），不折行。 */
+.po-correct-cell {
+  text-align: right;
+}
+
+.btn.po-correct {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* 手机卡片最下面的改正：占满一行。 */
+.po-card-correct {
+  align-self: stretch;
+  margin-top: 8px;
+}
+
+.btn.po-correct.po-correct-card {
+  width: 100%;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+/* 为什么没生效：红字。 */
+.amend-why {
+  color: #8f1d13;
+}
+
+/* 复核的比较：改了的一行淡黄底，改成的一边加粗。 */
+.amend-compare-table tbody > tr > th {
+  font-weight: 400;
+  text-align: left;
+}
+
+.amend-compare-table tbody > tr > th,
+.amend-compare-table tbody > tr > td {
+  vertical-align: top;
+}
+
+.amend-compare-table tbody > tr.amend-changed > th,
+.amend-compare-table tbody > tr.amend-changed > td {
+  background: #fff9e8;
+}
+
+/* 手机：每项一张卡片，项名 14px。 */
+.amend-card-title {
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.po-card.amend-card .po-card-grid dd {
+  font-size: 14px;
+}
+
+/* 结果未知时回订单看有没有新的一条：链接写成白底按钮。 */
+.btn.amend-link-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
