@@ -8,13 +8,17 @@
 // 预填、发生时间原样带回、检查与正文（用 api/manualEvents.ts 的 documentErrors 与 documentPayload）、原来的与改成的比较、
 // 提交键（sameKeyOnly）、回答与被拒的文字。提交的是 CORE-TASK-161 的 POST platform-orders/{platform_order_row_id}/corrections。
 // 文字照视觉稿 Amendment、AmendmentReview、AmendmentStates。平台订单号与单据 ID 只在正文里，路径里只有行 ID。
+//
+// 页面接线要用的判断（CORE-TASK-186）：改正页的地址与查询串的读法、打开时显示什么、复核页上改正的是第几条、动没动过与离开前
+// 要不要问、成功后带到订单详情的那一句（只在内存里）与它的序号、already_corrected 之后看第几条。
 
 import { errorText } from "../lib/errorText";
 import type { Text } from "../lib/lang";
 import { request, type Answer, type ApiError } from "../lib/request";
+import { pathFor } from "../lib/router";
 import { defaultIds, edit, isLocked, open, receive, submit, type IdSource, type SubmissionState } from "../lib/submission";
 import { formatMyt, rfc3339ToLocalInput } from "../lib/time";
-import { skuCodeOf, type SkusResult } from "./listings";
+import { isAdminId, skuCodeOf, type SkusResult } from "./listings";
 import {
   LINES_MAX,
   PLATFORM_TIME_RANGE,
@@ -26,6 +30,7 @@ import {
   emptyDocLine,
   hasDocumentErrors,
   isDocumentAction,
+  leaveAsk,
   platformTimeUtc,
   possibleDuplicates,
   type DocLine,
@@ -37,9 +42,11 @@ import {
   type DocumentField,
   type DocumentPrepared,
   type DuplicateEvent,
+  type LeaveAsk,
 } from "./manualEvents";
 import {
   HELD_REPLAYED,
+  actionLabel,
   NOT_LINKED,
   ORDER_NOT_FOUND,
   platformOrderPath,
@@ -1130,4 +1137,186 @@ export function correctionFieldProblem(
     return { kind: "field", field: "documentId", text: documentIdRequired(action, false), requestId };
   }
   return null;
+}
+
+/** STATE_CONFLICT 的原因；别的回答与认不得的原因为 null。 */
+export function correctionConflictReason(answer: Answer): CorrectionConflictReason | null {
+  if (answer.kind !== "business" || answer.error.code !== "STATE_CONFLICT" || !isRecord(answer.error.details)) return null;
+  const reason = answer.error.details.reason;
+  return isConflictReason(reason) ? reason : null;
+}
+
+// ======================================================================================
+// 页面接线（CORE-TASK-186）
+// ======================================================================================
+
+// --- 九、改正页的地址 ---
+
+export const CORRECTION_QUERY = "event_row_id";
+
+/** 改正页的地址：路径里只有订单的行 ID，查询串只有被改正那一条的 event_row_id。 */
+export function correctionHref(platformOrderRowId: string, eventRowId: string): string {
+  const path = pathFor("platformOrderCorrectionNew", { platform_order_row_id: platformOrderRowId });
+  return `${path}?${new URLSearchParams({ [CORRECTION_QUERY]: eventRowId }).toString()}`;
+}
+
+/** 查询串里的 event_row_id：只有一个、合 ID 形状才算；没有或不合格为 null（当作这一条不在这张单里）。 */
+export function readCorrectionQuery(search: string): string | null {
+  const values = new URLSearchParams(search).getAll(CORRECTION_QUERY);
+  if (values.length !== 1) return null;
+  const value = values[0] ?? "";
+  return isAdminId(value) ? value : null;
+}
+
+/** 这张单上有没有能改正的事件：标记一块的提示按它写（api/orderOps.ts 的 flagPanel）。 */
+export function hasCorrectable(order: CorrectFacts): boolean {
+  return order.events.some((event) => canCorrect(order, event.eventRowId));
+}
+
+// --- 十、打开时显示什么 ---
+
+export type CorrectionView =
+  /** 不能改正：不显示表单，写原因。 */
+  | { readonly kind: "blocked"; readonly block: CorrectBlock }
+  /** 被改正的那一条、它的序号（从 1 起）与事件本身。 */
+  | { readonly kind: "form"; readonly target: CorrectionTarget; readonly seq: number; readonly event: OrderEvent };
+
+/** 打开改正页时再判一次；`eventRowId` 为 null（查询串没有或格式不对）当作这一条不在这张单里。 */
+export function correctionView(order: CorrectFacts, eventRowId: string | null): CorrectionView {
+  const block = correctBlock(order, eventRowId ?? "");
+  if (block !== null) return { kind: "blocked", block };
+  const index = order.events.findIndex((event) => event.eventRowId === eventRowId);
+  const event = order.events[index];
+  const target = event === undefined ? null : correctionTarget(event);
+  if (event === undefined || target === null) return { kind: "blocked", block: { kind: "notCorrectable" } };
+  return { kind: "form", target, seq: index + 1, event };
+}
+
+/** 为什么没生效：结果码的名称（照 resultCodeView），没有名称的写原码；没有结果码为 null。 */
+export function notAppliedText(resultCode: string | null, stage: string): Text | null {
+  if (resultCode === null) return null;
+  const view = resultCodeView(resultCode, stage);
+  return view.name ?? raw(view.code);
+}
+
+/** 比较里平台行 ID 后面括号里的 SKU 编码（compareCorrection 的 `skuOf`）：订单里有这一行、挂了 SKU、读到了编码才有。 */
+export function lineCodeOf(lines: readonly OrderLine[], codes: SkusResult | null): (lineId: string) => string | null {
+  return (lineId) => {
+    const line = lines.find((candidate) => candidate.platformLineId === lineId);
+    return line === undefined || line.skuId === null ? null : skuCodeOf(codes, line.skuId);
+  };
+}
+
+/** 复核页上改正的是：第 n 条与动作。 */
+export function amendsText(seq: number, action: string): Text {
+  const label = actionLabel(action);
+  const n = String(seq);
+  return { zh: `第 ${n} 条，${label.zh}`, en: `Entry ${n}, ${lowerFirst(label.en)}` };
+}
+
+// --- 十一、动没动过与离开前要不要问 ---
+
+function sameLine(a: DocLine, b: DocLine): boolean {
+  return (
+    a.key === b.key &&
+    a.lineId === b.lineId &&
+    a.quantity === b.quantity &&
+    a.cancelledTotal === b.cancelledTotal &&
+    a.sellable === b.sellable &&
+    a.unsellable === b.unsellable
+  );
+}
+
+/** 两份表单一模一样（逐格比，行按顺序与 `key`）。 */
+export function sameCorrectionDraft(a: CorrectionDraft, b: CorrectionDraft): boolean {
+  if (a.platformTime !== b.platformTime) return false;
+  const x = a.doc;
+  const y = b.doc;
+  if (x.cancelStage !== y.cancelStage || x.cancelScope !== y.cancelScope) return false;
+  if (x.documentId !== y.documentId || x.noPlatformId !== y.noPlatformId) return false;
+  if (x.lines.length !== y.lines.length) return false;
+  return x.lines.every((line, i) => {
+    const other = y.lines[i];
+    return other !== undefined && sameLine(line, other);
+  });
+}
+
+/** 动过：和照原来那条填好的样子不同（改回去的不算）。 */
+export function correctionTouched(state: CorrectionState): boolean {
+  return !sameCorrectionDraft(state.draft, state.prefilled);
+}
+
+/** 离开前要不要问（用 api/manualEvents.ts 的离开提醒）：提交中或结果未知、动过的问；没动过的不问，成功之后不问。 */
+export function correctionLeaveAsk(state: CorrectionState, succeeded: boolean): LeaveAsk | null {
+  return leaveAsk({ filled: correctionTouched(state), submission: state.submission, succeeded });
+}
+
+// --- 十二、成功后带到订单详情的那一句 ---
+
+/** 200 的 data 里要记下的几项：详情重读之后才按重读的列表找序号、拼出那一句。 */
+export interface CorrectedResult {
+  readonly result: string | null;
+  readonly resultCode: string | null;
+  /** 新事件的 event_row_id；回答里没有为 null。 */
+  readonly eventRowId: string | null;
+  readonly replayed: boolean;
+}
+
+/** 成功的回答；别的为 null。 */
+export function correctedResult(answer: Answer): CorrectedResult | null {
+  if (answer.kind !== "success") return null;
+  const data: Record<string, unknown> = isRecord(answer.data) ? answer.data : {};
+  return {
+    result: isText(data.result) ? data.result : null,
+    resultCode: isText(data.result_code) ? data.result_code : null,
+    eventRowId: isText(data.event_row_id) ? data.event_row_id : null,
+    replayed: answer.replayed,
+  };
+}
+
+// 改正成功后带到订单详情的那一句：只在内存里，订单页打开时取走，只在同一张订单显示；刷新就没有了。
+let corrected: { readonly platformOrderRowId: string; readonly result: CorrectedResult } | null = null;
+
+export function keepCorrected(platformOrderRowId: string, result: CorrectedResult): void {
+  corrected = { platformOrderRowId, result };
+}
+
+/** 看一眼（不取走）：只有同一张订单才给。 */
+export function peekCorrected(platformOrderRowId: string): CorrectedResult | null {
+  return corrected !== null && corrected.platformOrderRowId === platformOrderRowId ? corrected.result : null;
+}
+
+/** 取走：不管是不是这张订单都清掉；同一张才返回。 */
+export function takeCorrected(platformOrderRowId: string): CorrectedResult | null {
+  const result = peekCorrected(platformOrderRowId);
+  corrected = null;
+  return result;
+}
+
+export interface CorrectedView {
+  readonly notice: CorrectionNotice;
+  /** 新事件在重读的列表里的序号；找不到为 null（不给看第 n 条）。 */
+  readonly seq: number | null;
+}
+
+/** 详情页上那一句：序号用新事件的 event_row_id 在（重读的）订单的经过里找。 */
+export function correctedView(result: CorrectedResult, order: Pick<OrderDetail, "stage" | "events">): CorrectedView {
+  const id = result.eventRowId;
+  const index = id === null ? -1 : order.events.findIndex((event) => event.eventRowId === id);
+  const seq = index < 0 ? null : index + 1;
+  return {
+    notice: correctionNotice(result.result, result.resultCode, order.stage, id, seq, result.replayed),
+    seq,
+  };
+}
+
+// --- 十三、already_corrected 之后看第几条 ---
+
+export const VIEW_CORRECTOR: Text = { zh: "看改正它的那一条", en: "View the entry that amended it" };
+
+/** 改正它的那一条：在重读的经过里找到写看第 n 条，找不到（或还没读到）写看改正它的那一条。 */
+export function correctorLinkText(correctedBy: string | null, events: readonly OrderEvent[] | null): Text {
+  if (correctedBy === null || events === null) return VIEW_CORRECTOR;
+  const index = events.findIndex((event) => event.eventRowId === correctedBy);
+  return index < 0 ? VIEW_CORRECTOR : viewEntryText(index + 1);
 }

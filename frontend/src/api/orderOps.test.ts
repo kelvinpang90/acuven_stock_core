@@ -16,6 +16,7 @@ import {
   canClearAttention,
   clearAttentionPath,
   closeOpsDialog,
+  correctLocked,
   editOpsField,
   flagPanel,
   knownDiscrepancyPath,
@@ -169,8 +170,25 @@ describe("什么时候给清除标记", () => {
   it("别的阶段不给这一块", () => {
     for (const stage of ["unpaid", "held", "cancelled"]) {
       expect(flagPanel(orderOf(stage, "cancel_exceeds_remaining"))).toBeNull();
+      expect(flagPanel(orderOf(stage, "cancel_exceeds_remaining"), true)).toBeNull();
     }
-    expect(flagPanel(orderOf("committed", null))).toBeNull();
+    expect(flagPanel(orderOf("committed", null), true)).toBeNull();
+  });
+
+  it("有能改正的事件：写先核对、点那一条的改正、都处理好了再清除；defect 照旧", () => {
+    const panel = flagPanel(orderOf("committed", "cancel_exceeds_remaining"), true);
+    expect(panel?.next).toEqual({
+      zh: "先照卖家后台核对。平台给的数据不对的，点那一条的“改正”。都处理好了再清除标记。",
+      en: "Check against the seller center first. If the platform sent wrong data, choose “Amend” on that entry. Clear the flag when everything is dealt with.",
+    });
+    expect(panel?.name).toEqual(flagPanel(orderOf("committed", "cancel_exceeds_remaining"))?.name);
+    expect(flagPanel(orderOf("committed", "cancel_exceeds_remaining"), false)?.next.zh).toBe(
+      "请照卖家后台核对下面的经过，处理好了再清除标记。",
+    );
+    expect(flagPanel(orderOf("committed", "defect"), true)?.next).toEqual({
+      zh: "请把订单号发给开发。",
+      en: "Send the order ID to the developer.",
+    });
   });
 });
 
@@ -486,5 +504,16 @@ describe("一种操作在路上或结果未知时别的写操作不能点", () =
 
   it("待处理单的操作锁着时同样锁住", () => {
     expect(writesLocked(openOps(), true)).toBe(true);
+  });
+
+  it("改正按钮：清除标记或记已知差异在路上、结果未知时不能点，得到结果或放弃之后能点", () => {
+    expect(correctLocked(sending(CLEAR))).toBe(true);
+    expect(correctLocked(sending(MARK_2))).toBe(true);
+    const unknown = opsAnswered(sending(CLEAR), UNKNOWN).state;
+    expect(correctLocked(unknown)).toBe(true);
+    expect(correctLocked(abandonOps(unknown))).toBe(false);
+    expect(correctLocked(opsAnswered(sending(CLEAR), success(null)).state)).toBe(false);
+    expect(correctLocked(openOps())).toBe(false);
+    expect(correctLocked(openOps(), true)).toBe(true);
   });
 });

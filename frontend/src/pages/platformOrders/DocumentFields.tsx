@@ -3,7 +3,8 @@
 // 与累计已取消。交运填包裹 ID，每行这个包裹里的件数；退货验收填退货 ID，每行还能卖与不能卖的件数。三种都是 1 到 100 行。
 // 平台没有给 ID 只在这个平台是人工模式、且这一格有单据 ID 时显示，勾了就锁住并清空单据 ID。
 // 人工登记页（RegisterPage）用它，登记下一步（RegisterNextPage，CORE-TASK-180：订单现在不问、各行由页面给）与 CORE-TASK-164
-// 用同一套字段；草稿、检查与正文都在 api/manualEvents.ts，
+// 用同一套字段；改正页（EventCorrectionPage，CORE-TASK-186）另给几项可选的：平台行 ID 下面的一句、行上面的提示与一句、
+// 加一行的做法，不给时两页的样子与行为不变。草稿、检查与正文都在 api/manualEvents.ts，
 // 这里只接线。外观照 docs/design/admin-counts-orders/ 的 RegisterForms 里取消两格、交运与退货验收；样式在 styles.css。
 
 import { useId, type ReactNode } from "react";
@@ -129,6 +130,7 @@ interface LineProps {
   readonly index: number;
   readonly errors: DocumentErrors | null;
   readonly onChange: DocChange;
+  readonly lineHint?: ((lineId: string) => Text | null) | undefined;
 }
 
 type CountKey = "quantity" | "cancelledTotal" | "sellable" | "unsellable";
@@ -162,12 +164,13 @@ function countPatch(key: CountKey, value: string): Partial<Omit<DocLine, "key">>
   }
 }
 
-function DocLineCard({ action, doc, line, index, errors, onChange }: LineProps) {
+function DocLineCard({ action, doc, line, index, errors, onChange, lineHint }: LineProps) {
   const { t } = useLang();
   const id = useId();
   const e = docLineErrorsAt(errors, index);
   const shown = (text: Text | null) => (text === null ? null : t(text));
   const fields = countFields(action, doc);
+  const hint = lineHint === undefined ? null : shown(lineHint(line.lineId));
   const change = (patch: Partial<Omit<DocLine, "key">>) => onChange((current) => updateDocLine(current, line.key, patch));
   return (
     <li className="register-line">
@@ -183,7 +186,7 @@ function DocLineCard({ action, doc, line, index, errors, onChange }: LineProps) 
         </button>
       </div>
       <div className={fields.length === 1 ? "register-doc-grid" : "register-doc-grid register-doc-grid-3"}>
-        <FormField id={`${id}-line`} label={t(LINE_ID)} error={shown(e.lineId)}>
+        <FormField id={`${id}-line`} label={t(LINE_ID)} hint={hint} error={shown(e.lineId)}>
           {(control) => (
             <input
               {...control}
@@ -230,6 +233,14 @@ export interface DocumentFieldsProps {
   readonly stageFixed?: boolean | undefined;
   /** 从订单详情进来：各行由页面给（带出的行，只填件数），换掉这里的行卡片、提示与加一行。 */
   readonly lines?: ReactNode;
+  /** 改正页（CORE-TASK-186）：每行平台行 ID 下面的一句（SKU、买了几件与已取消几件，或订单里没有这一行）；不给时没有。 */
+  readonly lineHint?: ((lineId: string) => Text | null) | undefined;
+  /** 改正页：换掉行上面的提示（null 不写）；不给时照动作写。 */
+  readonly linesHint?: Text | null | undefined;
+  /** 改正页：行上面的一句（例如 422 标在各行上面的）；不给时没有。 */
+  readonly linesNotice?: ReactNode;
+  /** 改正页：加一行的做法；不给时用 addDocLine。 */
+  readonly onAddLine?: ((doc: DocumentDraft) => DocumentDraft) | undefined;
 }
 
 export function DocumentFields({
@@ -241,6 +252,10 @@ export function DocumentFields({
   onChange,
   stageFixed = false,
   lines,
+  lineHint,
+  linesHint,
+  linesNotice,
+  onAddLine,
 }: DocumentFieldsProps) {
   const { t } = useLang();
   const id = useId();
@@ -250,7 +265,7 @@ export function DocumentFields({
   const shown = (text: Text | null | undefined) => (text == null ? null : t(text));
   const noIdError = shown(errors?.noPlatformId);
   const noIdErrorId = `${id}-noid-error`;
-  const hint =
+  const actionHint =
     action === "cancelled"
       ? doc.cancelStage === "deducted"
         ? HINTS.cancelDeducted
@@ -258,6 +273,7 @@ export function DocumentFields({
           ? HINTS.cancelSome
           : null
       : HINTS[action];
+  const hint = linesHint === undefined ? actionHint : linesHint;
 
   return (
     <>
@@ -329,9 +345,19 @@ export function DocumentFields({
       {hasDocLines(action, doc) && lines === undefined && (
         <>
           {hint !== null && <p className="po-hint">{t(hint)}</p>}
+          {linesNotice}
           <ul className="register-lines">
             {doc.lines.map((line, index) => (
-              <DocLineCard key={line.key} action={action} doc={doc} line={line} index={index} errors={errors} onChange={onChange} />
+              <DocLineCard
+                key={line.key}
+                action={action}
+                doc={doc}
+                line={line}
+                index={index}
+                errors={errors}
+                onChange={onChange}
+                lineHint={lineHint}
+              />
             ))}
           </ul>
           <div>
@@ -339,7 +365,7 @@ export function DocumentFields({
               type="button"
               className="btn"
               disabled={doc.lines.length >= LINES_MAX}
-              onClick={() => onChange(addDocLine)}
+              onClick={() => onChange(onAddLine ?? addDocLine)}
             >
               {t(ADD_LINE)}
             </button>

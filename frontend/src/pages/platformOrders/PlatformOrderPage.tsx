@@ -10,7 +10,10 @@
 // 经过的每一条有序号（桌面第几条一列，手机写在动作前面）；改正事件写改正的是第 n 条，被改正的写已改正（CORE-TASK-164，
 // api/eventCorrections.ts）。第 n 条是页内链接：滚到那一条、焦点移过去，不改网址；表格与卡片各有一份 id，
 // 链接都指向自己那一份，点的是正显示的那份，跳到的也是。外观照 docs/design/admin-amend-models-ops/ 的 OrderAmend、
-// OrderAmendPhone 与 AmendmentStates 的两格，改正按钮不画（CORE-TASK-186）。
+// OrderAmendPhone 与 AmendmentStates 的两格。
+// 能改正的那一条给改正（CORE-TASK-186；由 api/eventCorrections.ts 的 canCorrect 判），去改正页；清除标记或记已知差异在路上、
+// 结果未知时不能点（api/orderOps.ts 的 correctLocked）。改正成功回来的，标题下面先写按 result 的一句（只在内存里带过来、
+// 取走就没有），看第 n 条用新事件在这次读到的经过里的序号，点了跳到正显示的那一份。
 // 判断、解析与每条的内容都在 api/platformOrders.ts 与 api/orderOps.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-counts-orders/ 的 PlatformOrder、PlatformOrderPhone、PlatformOrderHeld、PlatformOrderHeldPhone
 // 与 PlatformOrderStates 里标记、三个操作的结果、平台自动更新的单与读取的几格；有标记的已确认单照 docs/design/admin-platforms/
@@ -19,12 +22,21 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 
 import {
+  CORRECTION_REPLAYED,
   ENTRY_COLUMN,
+  canCorrect,
+  correctedView,
+  correctionHref,
   entryText,
   eventAnchorId,
   eventCorrections,
+  hasCorrectable,
   numberedAction,
+  peekCorrected,
+  takeCorrected,
+  viewEntryText,
   type AnchorVariant,
+  type CorrectedView,
   type CorrectionNote,
   type EventCorrection,
 } from "../../api/eventCorrections";
@@ -41,6 +53,7 @@ import {
   abandonOps,
   busyTarget,
   closeOpsDialog,
+  correctLocked,
   editOpsField,
   flagPanel,
   lineMark,
@@ -95,6 +108,7 @@ import {
   type HeldOutcome,
   type HeldSubmission,
   type OrderDetail,
+  type OrderEvent,
   type OrderLine,
   type OrderNotice,
   type OrderState,
@@ -476,6 +490,71 @@ function jumpTo(id: string) {
   target.focus({ preventScroll: true });
 }
 
+/** 经过外面的看第 n 条：跳到正显示的那一份（桌面是表格，手机是卡片）。 */
+function jumpToShown(seq: number) {
+  for (const variant of ["table", "card"] as const) {
+    const id = eventAnchorId(variant, seq);
+    const target = document.getElementById(id);
+    if (target !== null && target.getClientRects().length > 0) {
+      jumpTo(id);
+      return;
+    }
+  }
+}
+
+/** 改正成功回来的那一句（CORE-TASK-186）：带重放标记的另写这次提交之前已成功；序号找得到才给看第 n 条。 */
+function CorrectedNoticeBlock({ view }: { readonly view: CorrectedView }) {
+  const { t } = useLang();
+  const { notice, seq } = view;
+  function onClick(event: MouseEvent<HTMLAnchorElement>) {
+    if (seq === null) return;
+    event.preventDefault();
+    jumpToShown(seq);
+  }
+  return (
+    <div className={`notice notice-${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>
+      <div className="notice-body">
+        <div className="notice-title">{t(notice.title)}</div>
+        <div>{t(notice.detail)}</div>
+        {notice.replayed && <div>{t(CORRECTION_REPLAYED)}</div>}
+      </div>
+      {seq !== null && (
+        <a className="banner-link" href={`#${eventAnchorId("table", seq)}`} onClick={onClick}>
+          {t(viewEntryText(seq))}
+        </a>
+      )}
+    </div>
+  );
+}
+
+const CORRECT: Text = { zh: "改正", en: "Amend" };
+
+/** 能改正的那一条上的改正：去改正页；这张订单的写操作锁着时换成不能点的按钮。 */
+interface CorrectProps {
+  readonly order: OrderDetail;
+  readonly locked: boolean;
+  readonly onNavigate: (to: string) => void;
+}
+
+function CorrectButton({ event, variant, correct }: { readonly event: OrderEvent; readonly variant: AnchorVariant; readonly correct: CorrectProps }) {
+  const { t } = useLang();
+  if (!canCorrect(correct.order, event.eventRowId)) return null;
+  const className = variant === "table" ? "btn po-correct" : "btn po-correct po-correct-card";
+  if (correct.locked) {
+    return (
+      <button type="button" className={className} disabled>
+        {t(CORRECT)}
+      </button>
+    );
+  }
+  const href = correctionHref(correct.order.platformOrderRowId, event.eventRowId);
+  return (
+    <a className={className} href={href} onClick={navigateOnPlainClick(href, correct.onNavigate)}>
+      {t(CORRECT)}
+    </a>
+  );
+}
+
 /** 第 n 条：指向同一份（表格或卡片）里的那一条。 */
 function EntryLink({ variant, seq }: { readonly variant: AnchorVariant; readonly seq: number }) {
   const { t } = useLang();
@@ -515,14 +594,17 @@ interface EventsProps {
   readonly rows: readonly EventRow[];
   /** 与 `rows` 一一对应。 */
   readonly marks: readonly EventCorrection[];
+  readonly correct: CorrectProps;
 }
 
 function markAt(marks: readonly EventCorrection[], index: number): EventCorrection {
   return marks[index] ?? { seq: index + 1, corrects: null, correctedBy: null };
 }
 
-function EventsTable({ rows, marks }: EventsProps) {
+function EventsTable({ rows, marks, correct }: EventsProps) {
   const { t } = useLang();
+  // 有能改正的才多一栏改正。
+  const withCorrect = hasCorrectable(correct.order);
   return (
     <div className="table-card po-lines-table-card">
       <div className="table-scroll">
@@ -535,6 +617,11 @@ function EventsTable({ rows, marks }: EventsProps) {
               <th scope="col">{t(SOURCE)}</th>
               <th scope="col">{t(RESULT)}</th>
               <th scope="col">{t(DETAILS)}</th>
+              {withCorrect && (
+                <th scope="col">
+                  <span className="visually-hidden">{t(CORRECT)}</span>
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -560,6 +647,11 @@ function EventsTable({ rows, marks }: EventsProps) {
                     <EventDetails row={row} />
                     {mark.correctedBy !== null && <CorrectionText note={mark.correctedBy} variant="table" />}
                   </td>
+                  {withCorrect && (
+                    <td className="po-correct-cell">
+                      <CorrectButton event={row.event} variant="table" correct={correct} />
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -570,7 +662,7 @@ function EventsTable({ rows, marks }: EventsProps) {
   );
 }
 
-function EventCards({ rows, marks }: EventsProps) {
+function EventCards({ rows, marks, correct }: EventsProps) {
   const { t } = useLang();
   return (
     <ul className="po-cards po-detail-cards">
@@ -591,6 +683,11 @@ function EventCards({ rows, marks }: EventsProps) {
               <EventDetails row={row} />
               {mark.correctedBy !== null && <CorrectionText note={mark.correctedBy} variant="card" />}
             </div>
+            {canCorrect(correct.order, row.event.eventRowId) && (
+              <div className="po-card-correct">
+                <CorrectButton event={row.event} variant="card" correct={correct} />
+              </div>
+            )}
           </li>
         );
       })}
@@ -619,9 +716,12 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
   const alive = useRef(true);
   // 人工登记带过来的一句：只在同一张订单显示；打开时就从 api/manualEvents.ts 取走，只显示这一次。
   const [registered] = useState(() => peekRegistered(platformOrderRowId));
+  // 改正成功带过来的一句（CORE-TASK-186）：同上，只在同一张订单显示，打开时就取走；刷新不再出现。
+  const [corrected] = useState(() => peekCorrected(platformOrderRowId));
 
   useEffect(() => {
     takeRegistered(platformOrderRowId);
+    takeCorrected(platformOrderRowId);
   }, [platformOrderRowId]);
 
   useEffect(() => {
@@ -912,7 +1012,11 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
     busyLine: opsTarget?.kind === "mark" ? opsTarget.lineId : null,
     onMark: (lineId) => showOpsDialog({ kind: "mark", lineId }),
   };
-  const panel = flagPanel(order);
+  // 有能改正的事件时，标记一块写点那一条的改正（defect 照旧）。
+  const panel = flagPanel(order, hasCorrectable(order));
+  const correct: CorrectProps = { order, locked: correctLocked(ops, heldControls(held).locked), onNavigate };
+  // 序号用这次读到的经过找。
+  const correctedShown = corrected === null ? null : correctedView(corrected, order);
   const nextLink =
     button === null ? null : <NextLink button={button} href={nextHref} disabled={locked} onNavigate={onNavigate} />;
 
@@ -934,6 +1038,7 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
           }
         />
       )}
+      {correctedShown !== null && <CorrectedNoticeBlock view={correctedShown} />}
       <HeldOutcomeNotice outcome={outcome} onNavigate={onNavigate} />
       <OpsNotices
         outcome={ops.outcome}
@@ -993,8 +1098,8 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
           <>
             <p className="po-hint">{t(OLDEST_FIRST)}</p>
             <div className="po-block">
-              <EventsTable rows={rows} marks={corrections} />
-              <EventCards rows={rows} marks={corrections} />
+              <EventsTable rows={rows} marks={corrections} correct={correct} />
+              <EventCards rows={rows} marks={corrections} correct={correct} />
             </div>
           </>
         )}

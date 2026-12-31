@@ -1,6 +1,7 @@
 // 已确认且有标记的平台订单上面的这张单有个标记一块，与清除标记、记已知差异共用的对话框和结果（docs/ADMIN_FRONTEND.md 0.10
-// 第 2.2 节“平台订单与待处理”一行，第 4.3 节；契约 §5.10 第 6 步）：标记名称与原码、下一步（defect 写把订单号发给开发）、
-// 清除标记。两种操作都先弹对话框填原因或说明；一个在路上或结果未知时这张订单别的写操作都不能点，结果未知给用同一提交重试
+// 第 2.2 节“平台订单与待处理”一行，第 4.3 节；契约 §5.10 第 6 步）：标记名称与原码、下一步（defect 写把订单号发给开发；
+// 经过里有能改正的事件时写先核对、点那一条的改正、都处理好了再清除标记，CORE-TASK-186，外观照 docs/design/
+// admin-amend-models-ops/ 的 OrderAmend、OrderAmendPhone）、清除标记。两种操作都先弹对话框填原因或说明；一个在路上或结果未知时这张订单别的写操作都不能点，结果未知给用同一提交重试
 // 与放弃这次提交。给不给按钮、文字与提交的状态都在 api/orderOps.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-platforms/ 的 OrderFlag、OrderFlagPhone 的这张单有个标记，与 OpsStates 里清除标记与记已知差异
 // 的几格；样式在 styles.css（沿用 sku-section、notice、confirm-dialog、pause-dialog-body，另加 po-flag-panel、po-mark）。

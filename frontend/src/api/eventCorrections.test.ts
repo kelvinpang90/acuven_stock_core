@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Answer } from "../lib/request";
+import { resolve } from "../lib/router";
 import { canAbandon, isLocked, sameKeyRetryOnly, type IdSource } from "../lib/submission";
 import type { Sku } from "./catalog";
 import {
@@ -17,7 +18,9 @@ import {
   PAYLOAD_REFUSED,
   SAME_AS_ORIGINAL,
   TIME_LABEL,
+  VIEW_CORRECTOR,
   addCorrectionLine,
+  amendsText,
   backToCorrectionForm,
   canCorrect,
   changedCountText,
@@ -25,32 +28,48 @@ import {
   correctBlock,
   correctBlockText,
   correctedNote,
+  correctedResult,
+  correctedView,
   correctionAnswered,
   correctionComparison,
+  correctionConflictReason,
   correctionControls,
   correctionDuplicateBlocked,
   correctionErrors,
   correctionFieldProblem,
+  correctionHref,
+  correctionLeaveAsk,
   correctionNotice,
   correctionRejection,
   correctionSuccess,
   correctionTarget,
+  correctionTouched,
+  correctionView,
   correctionsPath,
+  correctorLinkText,
   correctsNote,
   discardCorrection,
   editCorrection,
   entryText,
   eventAnchorId,
   eventCorrections,
+  hasCorrectable,
+  keepCorrected,
+  lineCodeOf,
+  notAppliedText,
   numberedAction,
   openCorrection,
   orderLineHint,
+  peekCorrected,
   prefillDocument,
   prefillTime,
   prepareCorrection,
+  readCorrectionQuery,
+  sameCorrectionDraft,
   shownCorrectionErrors,
   startCorrectionSubmit,
   submitTime,
+  takeCorrected,
   toCorrectionReview,
   viewEntryText,
   type CompareValue,
@@ -547,6 +566,14 @@ describe("行 ID 下面的提醒", () => {
     expect(orderLineHint("  ", lines, codes)).toBeNull();
   });
 
+  it("比较里括号里的 SKU 编码：有这一行、挂了 SKU、读到编码才有", () => {
+    const codeOf = lineCodeOf(lines, codes);
+    expect(codeOf("2")).toBe("DEMO-MUG-WHT");
+    expect(codeOf("5")).toBeNull();
+    expect(codeOf("7")).toBeNull();
+    expect(lineCodeOf(lines, null)("2")).toBeNull();
+  });
+
   it("行 ID 不在订单里、件数超过这一行：都不挡", () => {
     const state = edited(
       openCorrection(target("cancelled", CANCEL_PAYLOAD), counter()),
@@ -988,5 +1015,229 @@ describe("被拒", () => {
     expect(correctionRejection(business(409, "POSSIBLE_DUPLICATE"), "return_received")?.title.zh).toBe(
       "可能重复：这张单已经登记过一次退货验收，平台没有给 ID",
     );
+  });
+
+  it("STATE_CONFLICT 的原因：认得的五种照原样，别的为 null", () => {
+    for (const reason of ["not_committed", "attention_cleared", "already_corrected", "events_pending", "not_correctable"]) {
+      expect(correctionConflictReason(business(409, "STATE_CONFLICT", { reason }))).toBe(reason);
+    }
+    expect(correctionConflictReason(business(409, "STATE_CONFLICT", { reason: "weird" }))).toBeNull();
+    expect(correctionConflictReason(business(409, "STATE_CONFLICT"))).toBeNull();
+    expect(correctionConflictReason(business(409, "POSSIBLE_DUPLICATE", { reason: "already_corrected" }))).toBeNull();
+    expect(correctionConflictReason(UNKNOWN)).toBeNull();
+  });
+});
+
+// ======================================================================================
+// 页面接线（CORE-TASK-186）
+// ======================================================================================
+
+const EVENT_ID = "pev_01JGB7X2M5Q8R3T6V9W2Y4Z7AC";
+
+describe("改正页的地址与查询串", () => {
+  it("路径里只有订单行 ID、对上改正页，查询串只有 event_row_id", () => {
+    const href = correctionHref(ORDER_ROW, EVENT_ID);
+    expect(href).toBe(`/admin/platform-orders/${ORDER_ROW}/corrections/new?event_row_id=${EVENT_ID}`);
+    const at = href.indexOf("?");
+    expect(resolve(href.slice(0, at))).toEqual({
+      kind: "page",
+      page: "platformOrderCorrectionNew",
+      params: { platform_order_row_id: ORDER_ROW },
+    });
+    const search = href.slice(at);
+    expect([...new URLSearchParams(search).keys()]).toEqual(["event_row_id"]);
+    expect(readCorrectionQuery(search)).toBe(EVENT_ID);
+  });
+
+  it("没有、有两个、空的或格式不对为 null", () => {
+    expect(readCorrectionQuery("")).toBeNull();
+    expect(readCorrectionQuery("?event_row_id=")).toBeNull();
+    expect(readCorrectionQuery(`?event_row_id=${EVENT_ID}&event_row_id=${EVENT_ID}`)).toBeNull();
+    expect(readCorrectionQuery("?event_row_id=pev_1")).toBeNull();
+    expect(readCorrectionQuery(`?event_row_id=${EVENT_ID.toLowerCase()}`)).toBeNull();
+    expect(readCorrectionQuery(`?other=${EVENT_ID}`)).toBeNull();
+  });
+});
+
+describe("打开改正页时显示什么", () => {
+  const events = [
+    ev("pev_1", { action: "ready_to_ship" }),
+    ev(EVENT_ID, { action: "cancelled", result: "attention", resultCode: "cancel_exceeds_remaining", payload: CANCEL_PAYLOAD }),
+  ];
+
+  it("能改正：被改正的那一条、它的序号与事件", () => {
+    const view = correctionView(facts(events), EVENT_ID);
+    expect(view.kind).toBe("form");
+    if (view.kind !== "form") return;
+    expect(view.seq).toBe(2);
+    expect(view.target).toEqual({ eventRowId: EVENT_ID, action: "cancelled", payload: CANCEL_PAYLOAD });
+    expect(view.event.receivedAt).toBe(TIME);
+  });
+
+  it("查询串没有或不合格（null）、不在这张单里：这一条不能改正", () => {
+    expect(correctionView(facts(events), null)).toEqual({ kind: "blocked", block: { kind: "notCorrectable" } });
+    expect(correctionView(facts(events), "pev_01JGB7X2M5Q8R3T6V9W2Y4Z7ZZ")).toEqual({
+      kind: "blocked",
+      block: { kind: "notCorrectable" },
+    });
+    expect(correctionView(facts(events), "pev_1")).toEqual({ kind: "blocked", block: { kind: "notCorrectable" } });
+  });
+
+  it("阶段、标记与已经改正过照前提表的先后", () => {
+    expect(correctionView(facts(events, { stage: "cancelled" }), null)).toEqual({
+      kind: "blocked",
+      block: { kind: "notCommitted", stage: "cancelled" },
+    });
+    expect(correctionView(facts(events, { attention: null }), EVENT_ID)).toEqual({
+      kind: "blocked",
+      block: { kind: "attentionCleared" },
+    });
+    const corrected = [...events, ev("pev_3", { action: "cancelled", correctsEventRowId: EVENT_ID })];
+    expect(correctionView(facts(corrected), EVENT_ID)).toEqual({
+      kind: "blocked",
+      block: { kind: "alreadyCorrected", seq: 3, eventRowId: "pev_3" },
+    });
+  });
+
+  it("有没有能改正的事件（标记一块的提示按它写）", () => {
+    expect(hasCorrectable(facts(events))).toBe(true);
+    expect(hasCorrectable(facts(events, { attention: null }))).toBe(false);
+    expect(hasCorrectable(facts([ev("pev_1")]))).toBe(false);
+    expect(hasCorrectable(facts([]))).toBe(false);
+  });
+
+  it("为什么没生效与改正的是第几条", () => {
+    expect(notAppliedText("cancel_exceeds_remaining", "committed")).toEqual({
+      zh: "取消超过剩余件数",
+      en: "Cancelled more than remaining",
+    });
+    expect(notAppliedText("something_new", "committed")).toEqual({ zh: "something_new", en: "something_new" });
+    expect(notAppliedText(null, "committed")).toBeNull();
+    expect(amendsText(4, "cancelled")).toEqual({ zh: "第 4 条，取消", en: "Entry 4, cancellation" });
+    expect(amendsText(2, "return_received")).toEqual({ zh: "第 2 条，退货验收", en: "Entry 2, return received" });
+  });
+});
+
+describe("动没动过与离开前要不要问", () => {
+  it("没动过的不问；动过的问；改回原样的不问", () => {
+    const ids = counter();
+    const open = openCorrection(target("cancelled", CANCEL_PAYLOAD), ids);
+    expect(correctionTouched(open)).toBe(false);
+    expect(correctionLeaveAsk(open, false)).toBeNull();
+    const changed = edited(open, (d) => setLine(d, 0, { quantity: "1" }), ids);
+    expect(correctionTouched(changed)).toBe(true);
+    expect(correctionLeaveAsk(changed, false)).toBe("draft");
+    const back = edited(changed, (d) => setLine(d, 0, { quantity: "2" }), ids);
+    expect(correctionLeaveAsk(back, false)).toBeNull();
+    const time = edited(open, (d) => ({ ...d, platformTime: "" }), ids);
+    expect(correctionLeaveAsk(time, false)).toBe("draft");
+  });
+
+  it("没动过就复核也不问；提交中、结果未知问；成功之后不问", () => {
+    const ids = counter();
+    const review = inReview(openCorrection(target("cancelled", CANCEL_PAYLOAD), ids));
+    expect(correctionLeaveAsk(review, false)).toBeNull();
+    const sent = submitted(review);
+    expect(correctionLeaveAsk(sent, false)).toBe("pending");
+    const unknown = correctionAnswered(sent, UNKNOWN, ids);
+    expect(correctionLeaveAsk(unknown, false)).toBe("pending");
+    expect(correctionLeaveAsk(sent, true)).toBeNull();
+  });
+
+  it("返回修改后填的内容还在；作废后恢复成照原来那条填好的样子，不问", () => {
+    const ids = counter();
+    const open = openCorrection(target("cancelled", CANCEL_PAYLOAD), ids);
+    const changed = edited(open, (d) => setLine(d, 0, { quantity: "1", cancelledTotal: "1" }), ids);
+    const back = backToCorrectionForm(inReview(changed));
+    expect(back.stage).toBe("form");
+    expect(back.draft).toEqual(changed.draft);
+    expect(correctionLeaveAsk(back, false)).toBe("draft");
+    const discarded = discardCorrection(inReview(changed), ids);
+    expect(discarded.stage).toBe("form");
+    expect(discarded.draft).toEqual(open.prefilled);
+    expect(correctionTouched(discarded)).toBe(false);
+    expect(correctionLeaveAsk(discarded, false)).toBeNull();
+  });
+
+  it("逐格比：删一行再加一行（key 不同）算动过", () => {
+    const open = openCorrection(target("cancelled", CANCEL_PAYLOAD), counter());
+    const removed = addCorrectionLine(
+      { ...open.draft, doc: { ...open.draft.doc, lines: [] } },
+      open.prefilled,
+    );
+    expect(sameCorrectionDraft(open.draft, open.prefilled)).toBe(true);
+    expect(sameCorrectionDraft(removed, open.prefilled)).toBe(false);
+    expect(sameCorrectionDraft({ ...open.draft, doc: withNoPlatformId(open.draft.doc, true) }, open.prefilled)).toBe(false);
+  });
+});
+
+describe("成功后带到订单详情的那一句", () => {
+  const NEW_EVENT = "pev_01JGB7X2M5Q8R3T6V9W2Y4Z7AD";
+  const OTHER_ROW = "por_01JGB7X2M5Q8R3T6V9W2Y4Z7AE";
+
+  it("从 200 的 data 记下 result、result_code、新事件的 ID 与重放标记；别的回答为 null", () => {
+    expect(
+      correctedResult(success({ event_row_id: NEW_EVENT, result: "attention", result_code: "line_mismatch" }, true)),
+    ).toEqual({ result: "attention", resultCode: "line_mismatch", eventRowId: NEW_EVENT, replayed: true });
+    expect(correctedResult(success(null))).toEqual({ result: null, resultCode: null, eventRowId: null, replayed: false });
+    expect(correctedResult(UNKNOWN)).toBeNull();
+    expect(correctedResult(business(409, "STATE_CONFLICT"))).toBeNull();
+  });
+
+  it("只在内存里：只在同一张订单显示，取走就没有", () => {
+    const result = { result: "applied", resultCode: null, eventRowId: NEW_EVENT, replayed: false };
+    keepCorrected(ORDER_ROW, result);
+    expect(peekCorrected(OTHER_ROW)).toBeNull();
+    expect(peekCorrected(ORDER_ROW)).toEqual(result);
+    expect(takeCorrected(ORDER_ROW)).toEqual(result);
+    expect(peekCorrected(ORDER_ROW)).toBeNull();
+    expect(takeCorrected(ORDER_ROW)).toBeNull();
+
+    keepCorrected(ORDER_ROW, result);
+    // 去了别的订单：取走时清掉，回到这张单也不再出现。
+    expect(takeCorrected(OTHER_ROW)).toBeNull();
+    expect(peekCorrected(ORDER_ROW)).toBeNull();
+  });
+
+  it("序号从重读的列表里找，attention 的那一句也照它写", () => {
+    const reread = [ev("pev_1"), ev(EVENT_ID, { result: "attention" }), ev(NEW_EVENT, { correctsEventRowId: EVENT_ID })];
+    const applied = correctedView({ result: "applied", resultCode: null, eventRowId: NEW_EVENT, replayed: false }, {
+      stage: "committed",
+      events: reread,
+    });
+    expect(applied.seq).toBe(3);
+    expect(applied.notice.title).toEqual({ zh: "改正已处理", en: "Amendment applied" });
+    expect(applied.notice.tone).toBe("success");
+    expect(viewEntryText(applied.seq ?? 0)).toEqual({ zh: "看第 3 条", en: "View entry 3" });
+
+    const attention = correctedView({ result: "attention", resultCode: null, eventRowId: NEW_EVENT, replayed: true }, {
+      stage: "committed",
+      events: reread,
+    });
+    expect(attention.notice.detail.zh).toContain("在第 3 条上再点“改正”。");
+    expect(attention.notice.replayed).toBe(true);
+
+    const missing = correctedView({ result: "applied", resultCode: null, eventRowId: "pev_01JGB7X2M5Q8R3T6V9W2Y4Z7AZ", replayed: false }, {
+      stage: "committed",
+      events: reread,
+    });
+    expect(missing.seq).toBeNull();
+    const noId = correctedView({ result: "attention", resultCode: null, eventRowId: null, replayed: false }, {
+      stage: "committed",
+      events: reread,
+    });
+    expect(noId.seq).toBeNull();
+    expect(noId.notice.detail.zh).toContain("在新的那一条上再点“改正”。");
+  });
+});
+
+describe("already_corrected 之后看第几条", () => {
+  it("重读的列表里找到写看第 n 条，找不到或还没读到写看改正它的那一条", () => {
+    const events = [ev("pev_1"), ev("pev_2"), ev("pev_5")];
+    expect(correctorLinkText("pev_5", events)).toEqual({ zh: "看第 3 条", en: "View entry 3" });
+    expect(correctorLinkText("pev_9", events)).toEqual(VIEW_CORRECTOR);
+    expect(correctorLinkText("pev_5", null)).toEqual(VIEW_CORRECTOR);
+    expect(correctorLinkText(null, events)).toEqual(VIEW_CORRECTOR);
+    expect(VIEW_CORRECTOR).toEqual({ zh: "看改正它的那一条", en: "View the entry that amended it" });
   });
 });
