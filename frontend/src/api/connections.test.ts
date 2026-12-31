@@ -954,6 +954,9 @@ describe("切换模式：被拒", () => {
     expect(result.state.modeDialogOpen).toBe(false);
     expect(result.state.modeReason).toBe("交接");
     expect(result.state.modeChecks).toEqual({ entryStopped: true, checkedAfterStop: true });
+    expect(modeRejection(business(409, "MANUAL_CHECK_OVERDUE", { channel_id: "ch_05" }), "auto")).toBe(
+      MANUAL_CHECK_OVERDUE_REJECTION,
+    );
   });
 
   it("manual_events_after_check：上次核对之后又登记过订单，先停止登记再核对，给去人工核对", () => {
