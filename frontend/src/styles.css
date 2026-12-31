@@ -4907,6 +4907,85 @@ a:focus-visible {
   font-size: 14px;
 }
 
+/* 切换模式成功的提示（卡片上面）；带重放标记时下面另一条。 */
+.conn-switched {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 切换模式的对话框（ConnectionMode、ConnectionModePhone）：比断开的确认宽一些。 */
+.mode-dialog {
+  width: min(540px, calc(100vw - 32px));
+  box-sizing: border-box;
+}
+
+.mode-dialog::backdrop {
+  background: rgba(10, 20, 51, 0.55);
+}
+
+.mode-dialog h2 {
+  font-size: 20px;
+  line-height: 1.3;
+}
+
+.mode-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* 切到自动之前逐项勾选的两件事，下面是去人工登记、去人工核对。 */
+.mode-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mode-checks h3 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.mode-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin: -8px 0;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.mode-check input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #0b57ff;
+}
+
+.mode-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  font-size: 14px;
+}
+
+.mode-links .banner-link {
+  color: #0843cc;
+}
+
+.mode-links .banner-link:hover {
+  color: #0a1433;
+}
+
+.mode-after {
+  color: #4c5672;
+  font-size: 13px;
+}
+
 /* 手机：卡片上下排，按钮占满一行、上下排（ConnectionsPhone）。 */
 @media (max-width: 640px) {
   .conn-cards {
@@ -4925,6 +5004,12 @@ a:focus-visible {
 
   .conn-actions .btn {
     width: 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  /* 切换的对话框：确认在上、先不切换在下，各占一行（ConnectionModePhone）。 */
+  .mode-dialog .confirm-dialog-actions .btn {
     min-height: 44px;
     font-size: 16px;
   }
