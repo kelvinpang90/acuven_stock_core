@@ -1,6 +1,6 @@
 // 连接（/admin/connections；docs/ADMIN_FRONTEND.md 第 2.2 节“连接”一行；PLATFORM_CHANNELS 第 2 节）：上面一句说明，
 // 从平台授权回来（?oauth=authorized|failed|expired）的提示，下面每个平台入口一张卡片（ConnectionCard.tsx），桌面两张并排，
-// 手机上下排。读 GET connections（不分页）；读失败给重试，不留旧数据。切换模式成功的提示写在卡片上面。
+// 手机上下排。读 GET connections（不分页）；读失败给重试，不留旧数据。切换模式成功的提示写在卡片上面，切到自动之后右边给去对账。
 // 判断都在 api/connections.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-platforms/ 的 Connections、ConnectionsPhone 与 ConnectionStates 里授权回来、读取与
 // 切到自动之后的几格；样式在 styles.css。自动写平台一块由 CORE-TASK-147 加在卡片下面。
@@ -19,9 +19,11 @@ import {
   type ModeSwitched,
   type OauthResult,
 } from "../../api/connections";
+import { GO_RECONCILE, reconciliationsHref, showReconcileLink } from "../../api/platformChecks";
 import { REPLAYED_TEXT } from "../../api/stock";
 import { Notice } from "../../components/display";
 import { useLang, type Text } from "../../lib/lang";
+import { LinkNotice } from "../catalog/SkuPage";
 import { ConnectionCard } from "./ConnectionCard";
 
 export const CONNECTIONS_TITLE: Text = { zh: "连接", en: "Connections" };
@@ -40,8 +42,13 @@ function readLocationOauth() {
   return readOauthReturn(window.location.pathname, window.location.search, window.location.hash);
 }
 
-export function ConnectionsPage() {
+export interface ConnectionsPageProps {
+  readonly onNavigate: (to: string) => void;
+}
+
+export function ConnectionsPage({ onNavigate }: ConnectionsPageProps) {
   const { t } = useLang();
+  const reconcileHref = reconciliationsHref();
   const [view, setView] = useState<ConnectionsView>({ kind: "loading" });
   const [oauth] = useState<OauthResult | null>(() => readLocationOauth().result);
   const [switched, setSwitched] = useState<readonly ModeSwitched[]>([]);
@@ -140,7 +147,19 @@ export function ConnectionsPage() {
       {notice !== null && <Notice kind={notice.kind} title={t(notice.title)} detail={t(notice.detail)} />}
       {switched.map((item) => (
         <div key={item.channelId} className="conn-switched">
-          <Notice kind="success" title={t(item.notice.title)} detail={t(item.notice.detail)} />
+          {showReconcileLink(view.kind === "ok" ? view.connections : null, item.channelId) ? (
+            // 切到自动之后：右边给去对账（站内跳转，不开新窗口）。
+            <LinkNotice
+              kind="success"
+              title={t(item.notice.title)}
+              detail={t(item.notice.detail)}
+              linkLabel={t(GO_RECONCILE)}
+              href={reconcileHref}
+              onNavigate={onNavigate}
+            />
+          ) : (
+            <Notice kind="success" title={t(item.notice.title)} detail={t(item.notice.detail)} />
+          )}
           {item.replayed && <Notice kind="info" title={t(REPLAYED_TEXT)} />}
         </div>
       ))}

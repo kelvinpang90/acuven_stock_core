@@ -135,7 +135,11 @@ function TargetLink({ alert, codes, onNavigate }: NavigateProps & { readonly ale
         </a>
       );
     case "invariants":
-      return <>{t(INVARIANTS_LABEL)}</>;
+      return (
+        <a className="alert-target" href={target.href} onClick={navigateOnPlainClick(target.href, onNavigate)}>
+          {t(INVARIANTS_LABEL)}
+        </a>
+      );
     case "none":
       return <span className="catalog-muted">{DASH}</span>;
   }
