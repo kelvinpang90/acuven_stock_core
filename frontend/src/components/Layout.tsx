@@ -72,6 +72,10 @@ export const NAV: readonly NavGroup[] = [
     ],
   },
   {
+    label: { zh: "平台", en: "Platforms" },
+    items: [{ page: "connections", label: { zh: "连接", en: "Connections" } }],
+  },
+  {
     label: { zh: "审计", en: "Audit" },
     // 流水页；更正页也标这一项。
     items: [{ page: "auditLedger", label: { zh: "审计记录", en: "Audit log" } }],
