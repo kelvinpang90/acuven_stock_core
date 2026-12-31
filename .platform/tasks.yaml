@@ -6672,7 +6672,7 @@ tasks:
       一，能不能改正，按先后返回第一个不满足的原因：订单 stage 不是 committed；attention 为空；这一条不在这张单的事件里，或 result 不是 attention，或动作不是 cancelled、shipped、return_received；已有事件指向它（带那一条的序号）。每个原因一句，照 AmendmentStates 打开时就不能改正那一格。只决定显示，能不能做由服务端判。
       二，预填：从被改正事件的 payload 填成 api/manualEvents.ts 的 DocumentDraft。取消固定用已扣库存的那一种（退款 ID、每行这次取消与累计已取消）：扣库存之前被拒的取消也能在确认之后改正，它的 payload 可能没有退款 ID、没有这次取消、甚至没有行，有什么填什么，缺的留空，没有行的给一个空行。表单认不得的键不带过去，payload 认不出的当作全空。原来没有单据 ID 的只留空，不替管理员勾平台没有给 ID。
       三，发生时间：输入框显示 payload 里 platform_time 换成的 UTC+8（年月日时分）。没动过就原样带回原文，一个字符都不变；改了的用 platformTimeUtc 换成带 Z 的 UTC 文本；清空就不带这一键。动没动过按输入框现在的文字与预填的是不是一样判，不另记。原文认不出的，输入框空着、提交时照样带回原文，填了新的才换掉（这一种清空不掉，服务端本来也只收认得出的）。
-      四，检查用 documentErrors，正文用 documentPayload，不另写一套。行 ID 不在这张订单里只提醒订单里没有这一行、再核对一遍，不挡；在的写 SKU 编码、买了几件、已取消几件。件数超过这一行的不挡（服务端会记成没生效）。
+      四，检查用 documentErrors，正文用 documentPayload，不另写一套；没填好的提示以现有函数的文字为准，与 AmendmentStates 上的字不同不用改。行 ID 不在这张订单里只提醒订单里没有这一行、再核对一遍，不挡；在的写 SKU 编码、买了几件、已取消几件。件数超过这一行的不挡（服务端会记成没生效）。
       五，比较：把原来的与改成的排成同一组项，依次是单据 ID、发生时间、每行的平台行 ID 与件数，标出改了的项并数出改了几项。行按预填时的那一行对应，删掉的行改成一边写减号，新加的行原来的一边写减号；原来没有单据 ID 的写平台没有给 ID，勾了平台没有给 ID 的同样写。时间按原文与要提交的文本比，显示都换成 UTC+8、带秒，换不了的照原文写，没有的写减号。一项都没改时写和原来的一模一样，仍然可以提交。
       六，提交用的状态照 api/manualEvents.ts 登记的做法（sameKeyOnly 的提交键状态机）：返回修改不换键；改了内容照 lib/submission.ts 的 edit，那个键交出去过才换新键，没交过的不换；得到确定的结果换新键，结果未知只许同键重试、没有放弃。正文只有 corrects_event_row_id、payload、no_platform_id、confirm_possible_duplicate，后两个没有时照 CORE-TASK-161 的请求模型（省略或为假）。POSSIBLE_DUPLICATE 后勾选已核对、不是重复再交，用新键，confirm_possible_duplicate 为真。
       七，回答：200 的 result 为 applied 写改正已处理，ignored 写不用处理、同样的内容之前已经生效过、库存没有再动，attention 写改正之后还是没生效加结果码的名称（照 resultCodeView）、在那一条上再点改正；三种都写标记还在、都处理好了再点清除标记，都带这次新事件的 event_row_id，页面用它找序号。带重放标记的另写这次提交之前已成功。
@@ -6711,7 +6711,7 @@ tasks:
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.11（Kelvin 2026-12-31 随视觉稿批准） 第 2.5 节，契约 5.10 的改正事件。从 CORE-TASK-164 拆出；规则、文字与提交状态都用 CORE-TASK-185 的 api/eventCorrections.ts。
       外观照 Kelvin 2026-12-31 确认的视觉稿 docs/design/admin-amend-models-ops/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 OrderAmend、OrderAmendPhone、Amendment、AmendmentPhone、AmendmentReview、AmendmentReviewPhone、AmendmentStates。
-      一，pages/platformOrders/PlatformOrderPage.tsx 的经过：能改正的那一条给改正按钮，去改正页。这一页上清除标记、记已知差异等写操作在路上或结果未知时不能点；反过来不用管：改正在另一页提交，结果未知时离开那一页先问过，回详情会重读订单。pages/platformOrders/OrderFlagPanel.tsx 的提示：有能改正的事件时写先照卖家后台核对、平台给的数据不对的点那一条的改正、都处理好了再清除标记；没有时与 defect 标记照原来的写。
+      一，pages/platformOrders/PlatformOrderPage.tsx 的经过：能改正的那一条给改正按钮，去改正页。这一页上清除标记、记已知差异等写操作在路上或结果未知时不能点；反过来不用管：改正在另一页提交，结果未知时离开那一页先问过，回详情会重读订单。pages/platformOrders/OrderFlagPanel.tsx 的提示：有能改正的事件时写先照卖家后台核对、平台给的数据不对的点那一条的改正、都处理好了再清除标记；没有时与 defect 标记照原来的写。这句文字与清除标记等有没有在路上的判断，CORE-TASK-183 写在 api/orderOps.ts 的就在那里改。
       二，新页面 pages/platformOrders/EventCorrectionPage.tsx，路径是 platform-orders 下订单行 ID 再接 corrections/new，查询串只有 event_row_id；导航让平台订单为当前项，上面给返回订单。打开时读订单详情与 GET pools（取 connection_mode），再判一次能不能改正，不能就不显示表单、写原因并给返回订单；event_row_id 没有或格式不对的当作这一条不在这张单里。读失败给重试。
       三，表单：上面写平台、平台订单号、动作（不能改）、第几条、收到时间、为什么没生效；常驻只填平台给的编号和件数、不要填顾客的姓名、电话、地址。字段用 pages/platformOrders/DocumentFields.tsx（stageFixed，不问订单现在），每行平台行 ID 下面写 SKU、买了几件与已取消几件，或订单里没有这一行；要给它加可选的属性，原来两个页面的样子不变。平台没有给 ID 只在这个平台是人工模式时显示。
       四，下一步到 pages/platformOrders/EventCorrectionReview.tsx：平台、订单号、改正的是第几条与动作，原来的与改成的并排，改了的标出，下面写改了几项；手机上每项一张卡片。按钮是提交改正、返回修改、作废。作废先弹框，确认后恢复成照原来那条填好的样子、留在表单页，什么都不提交。和照原来那条填好的样子不同（动过）、提交中或结果未知时离开先问，没动过的不问，用 api/manualEvents.ts 已有的离开提醒。
@@ -6739,6 +6739,8 @@ tasks:
     allowed_change_paths:
       - frontend/src/api/eventCorrections.ts
       - frontend/src/api/eventCorrections.test.ts
+      - frontend/src/api/orderOps.ts
+      - frontend/src/api/orderOps.test.ts
       - frontend/src/pages/platformOrders/EventCorrectionPage.tsx
       - frontend/src/pages/platformOrders/EventCorrectionReview.tsx
       - frontend/src/pages/platformOrders/DocumentFields.tsx
@@ -6852,7 +6854,7 @@ tasks:
       三，十六种的写法照 PlatformOpsStates 的表（取代设计 0.4 的名字），中英写在 api/audit.ts 的一张表里，悬停显示原码，认不出的照原文。actor_ref 为空的在下面写系统自动。
       四，哪一个，按 object_type：channel 写平台名、链到连接页；sku 写 SKU 编码、链到配额页，下面写 before 或 after 里 channel_id 的平台名；platform_order 写看订单、链到订单详情；tenant 写全部平台；alert 写告警两个字、kind 的名称与 ID，reconciliation 写对账与 ID；两项为空写减号；认不出的写类型与 ID 原文。编码与平台名没读到时写 ID，列表照样显示。
       五，改动：before 与 after 都有的只写变了的字段，前改为后；before 为空的写 after 的字段与值；channel_id、sku_id、各种 ID、kind 与时间（checked_from、checked_until、acked_at）不在这里写，只在详情写，所以记人工核对只写有没有差异。键在而值为 null 的写无，这一边没有这个键的当作没有、写减号。没有可写的写减号。原因为空写减号。
-      六，详情展开后逐个字段写之前与之后，变了的加粗，缺的一边写减号；下面写操作人（账号 ID，为空写系统自动）、操作时的角色（中英名称，为空写减号）、请求编号（为空写减号）。
+      六，详情展开后逐个字段写之前与之后，变了的加粗，缺的一边写减号；下面写操作人（账号 ID，为空写系统自动）、操作时的角色（中英名称，为空写减号）、请求编号（为空写减号；关闭待处理单记的是事件 ID，以 pev_ 开头，照原文显示）。
       七，认得的字段有中英名称与值的写法：paused、review_hold、known_discrepancy、found_discrepancy 写是与否或有与没有；review_reason 的 readback_mismatch 写读到的和写的不一样，reconcile_discrepancy 写对账对不上；attention 用 api/platformOrders.ts 的 flagName（这种记录只来自已确认的订单，阶段当 committed 传），值为 null 写无；attention_code 没有名称表，列表的改动里不单写，只在详情写成错误码、照原文；stage 用 stageLabel；mode 与 status 用 api/connections.ts 的名称；decision 写继续卖、先停售；kind 用 api/alerts.ts 的名称；trigger 写人工、每天自动；checked_from、checked_until、acked_at 换成 UTC+8；manual_confirmed_quota 写数；capabilities 前后一样写几项可用，不一样的逐项写名称与可用、不可用、申请中；断开之后是空对象，空对象与缺了的都写没有，另一边写几项可用。详情里 channel_id 的名称写平台、值写平台名，sku_id 的名称写 SKU、值写 SKU 编码（两样没读到都写 ID），platform_order_row_id、alert_id、run_id、platform_line_id 的名称写平台订单 ID、告警 ID、对账 ID、平台行 ID，值照原文。契约 3.2 白名单之外的字段写原字段名、值照原文按键值对显示，不丢。取值以写这张表的各任务实现后的代码为准。
       src/App.tsx 的路由表加一项，不加导航项。styles.css 补样式，组件里不写 style 属性。
       明确不做：按对象、时间或操作人筛（接口没有）；显示平台订单号（记录里没有）；导出；任何写操作。
