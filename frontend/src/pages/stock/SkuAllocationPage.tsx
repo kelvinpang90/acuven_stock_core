@@ -5,7 +5,8 @@
 // 外观照 docs/design/admin-stock/ 的 SkuAllocation、SkuAllocationPhone、SkuConflict、SkuConflictPhone、SkuAllocationStates；
 // 样式在 styles.css。改配额与平台商品之间是两个平台现在的情况（CORE-TASK-184，SkuPlatformPanel.tsx）：那边的提交在路上
 // 或结果未知时改配额不能提交，反过来也一样；那边提交之后重读这个 SKU，不冲掉改配额表单里没保存的内容。右上角的看流水
-// 链到流水页（CORE-TASK-176，api/ledger.ts 拼网址）。
+// 链到流水页（CORE-TASK-176，api/ledger.ts 拼网址）。平台商品一块的右上角与没有内容时去平台商品页（按这个 SKU 过滤），
+// NO_ACTIVE_LISTING 与 MANUAL_CHECK_OVERDUE 的提示条右边去平台商品页与人工核对页（CORE-TASK-148，地址由 api/stock.ts 拼）。
 
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 
@@ -13,6 +14,7 @@ import { VIEW_LEDGER, skuLedgerHref } from "../../api/ledger";
 import {
   FIGURE_LABELS,
   INITIAL_SKU_PAGE,
+  LISTINGS_LINK,
   NO_CHANGE,
   QUOTA_FORMAT,
   REPLAYED_TEXT,
@@ -47,6 +49,7 @@ import {
   reasonProblemText,
   resendsSentBody,
   saveBlocked,
+  skuListingsHref,
   skuPageReducer,
   skuStatusText,
   startListLoad,
@@ -175,6 +178,15 @@ const QUANTITIES: readonly [Text, (row: OverviewRow) => number, boolean][] = [
   [PAID_PENDING, (row) => row.paidPendingDispatch, false],
   [AVAILABLE, (row) => row.available, true],
 ];
+
+/** 站内链接：左键、不带修饰键时由页面跳转，其余交给浏览器。 */
+function goTo(href: string, onNavigate: (to: string) => void) {
+  return (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainClick(event)) return;
+    event.preventDefault();
+    onNavigate(href);
+  };
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -434,10 +446,11 @@ interface OutcomeProps {
   readonly sku: SkuAllocation;
   readonly submission: SubmissionState;
   readonly onRetryConflict: () => void;
+  readonly onNavigate: (to: string) => void;
 }
 
 /** 表单上方的提示：结果未知、冲突、被拒、未生效与保存成功。“没有改动”写在按钮上面。 */
-function OutcomeNotice({ outcome, sku, submission, onRetryConflict }: OutcomeProps) {
+function OutcomeNotice({ outcome, sku, submission, onRetryConflict, onNavigate }: OutcomeProps) {
   const { t } = useLang();
   if (submission.phase === "unknown") {
     return (
@@ -484,6 +497,11 @@ function OutcomeNotice({ outcome, sku, submission, onRetryConflict }: OutcomePro
             )}
             {notice.requestId !== null && <div className="notice-request">{t(requestIdText(notice.requestId))}</div>}
           </div>
+          {notice.link !== undefined && (
+            <a className="banner-link" href={notice.link.href} onClick={goTo(notice.link.href, onNavigate)}>
+              {t(notice.link.label)}
+            </a>
+          )}
         </div>
       );
     }
@@ -514,19 +532,23 @@ interface ListBlockProps<T> {
   readonly onRetry: () => void;
   readonly onPrev: () => void;
   readonly onNext: () => void;
+  readonly onNavigate: (to: string) => void;
 }
 
 /** 读取中、读失败（提示与重试）与没有内容；有内容时由 `children` 画表格与手机的列表。 */
 function ListFrame<T>({
   list,
   empty,
+  emptyLink,
   alwaysPager,
   onRetry,
   onPrev,
   onNext,
   children,
-}: Omit<ListBlockProps<T>, "sku"> & {
+}: Omit<ListBlockProps<T>, "sku" | "onNavigate"> & {
   readonly empty: Text;
+  /** 没有内容时那句下面的链接；没有为 null。 */
+  readonly emptyLink: ReactNode;
   readonly alwaysPager: boolean;
   readonly children: (items: readonly T[]) => ReactNode;
 }) {
@@ -547,7 +569,10 @@ function ListFrame<T>({
             {t(LOADING)}
           </div>
         ) : (
-          <div className="table-message">{t(empty)}</div>
+          <div className="table-message">
+            {t(empty)}
+            {emptyLink}
+          </div>
         )}
         {canPrev(list.pager) && pager}
       </>
@@ -563,14 +588,28 @@ function ListFrame<T>({
 
 function ListingsBlock(props: ListBlockProps<SkuListing>) {
   const { t } = useLang();
-  const { sku } = props;
+  const { sku, onNavigate } = props;
+  // 右上角与没有内容时去平台商品页：只按这个 SKU 过滤，不按状态，也不打开挂上的表单。
+  const href = skuListingsHref(sku.row.skuId);
+  const onClick = goTo(href, onNavigate);
   return (
     <section className="sku-section">
-      {/* 右上角与没有内容时的“去平台商品页”由 CORE-TASK-148 接上（那时平台商品页已有，CORE-TASK-137）。 */}
       <div className="sku-section-head">
         <h2>{t(LISTINGS)}</h2>
+        <a className="sku-section-link" href={href} onClick={onClick}>
+          {t(LISTINGS_LINK)}
+        </a>
       </div>
-      <ListFrame {...props} empty={LISTINGS_EMPTY} alwaysPager={false}>
+      <ListFrame
+        {...props}
+        empty={LISTINGS_EMPTY}
+        emptyLink={
+          <a href={href} onClick={onClick}>
+            {t(LISTINGS_LINK)}
+          </a>
+        }
+        alwaysPager={false}
+      >
         {(items) => (
           <>
             <div className="table-scroll sku-list-table">
@@ -622,7 +661,7 @@ function ChangesBlock(props: ListBlockProps<AllocationChange>) {
       <div className="sku-section-head">
         <h2>{t(CHANGES)}</h2>
       </div>
-      <ListFrame {...props} empty={CHANGES_EMPTY} alwaysPager>
+      <ListFrame {...props} empty={CHANGES_EMPTY} emptyLink={null} alwaysPager>
         {(items) => (
           <>
             <div className="table-scroll sku-list-table">
@@ -968,6 +1007,7 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
           sku={sku}
           submission={submission}
           onRetryConflict={() => loadSku("conflict", false)}
+          onNavigate={onNavigate}
         />
         <form className="alloc-form" noValidate onSubmit={save}>
           <QuotaTable sku={sku} form={form} errors={errors} diff={diff} locked={locked} onChange={change} />
@@ -1021,6 +1061,7 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
         onRetry={() => loadListings(listings.pager)}
         onPrev={() => loadListings(goPrev(listings.pager))}
         onNext={() => loadListings(goNext(listings.pager))}
+        onNavigate={onNavigate}
       />
       <ChangesBlock
         sku={sku}
@@ -1028,6 +1069,7 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
         onRetry={() => loadChanges(changes.pager)}
         onPrev={() => loadChanges(goPrev(changes.pager))}
         onNext={() => loadChanges(goNext(changes.pager))}
+        onNavigate={onNavigate}
       />
 
       <ConfirmDialog

@@ -1,27 +1,33 @@
-// 库存总览（docs/ADMIN_FRONTEND.md 第 2.2、4.4、4.6、4.7、5.1 节）：每个 SKU 一行，四个量、安全库存、各平台入口的配额与
-// 已售未扣、未分配与读取时间。解析、标记、筛选与迟到的回答都在 api/stock.ts 的纯函数里，这里只接线。
-// 桌面是表头两行的表格，手机是每个 SKU 一张卡片，出自同一份行数据，由 styles.css 的媒体查询切换。
-// 外观照 docs/design/admin-stock/ 的 StockOverview、StockOverviewPhone、StockOverviewStates；样式在 styles.css。
+// 库存总览（docs/ADMIN_FRONTEND.md 第 2.2、4.4、4.6、4.7、5.1 节）：每个 SKU 一行，四个量、安全库存、各平台入口的配额、
+// 已售未扣与平台上（最近读到的数与时间，CORE-TASK-148）、未分配与读取时间。解析、标记、筛选与迟到的回答都在 api/stock.ts
+// 的纯函数里，这里只接线。桌面是表头两行的表格，手机是每个 SKU 一张卡片，出自同一份行数据，由 styles.css 的媒体查询切换。
+// 外观照 docs/design/admin-stock/ 的 StockOverview、StockOverviewPhone、StockOverviewStates 与 docs/design/admin-platforms/
+// 的 StockOverviewReads、StockOverviewReadsPhone；样式在 styles.css。
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "react";
 
 import {
   INITIAL_OVERVIEW,
+  OPENING_IMPORT_LINK,
   fetchOverview,
   filterBySkuCode,
   isPlainClick,
   modeLabel,
   noMatchText,
+  openingImportHref,
   overviewArrived,
   platformName,
+  platformReading,
+  readAtShort,
   skuPagePath,
   startLoad,
   type ChannelCell,
   type ChannelColumn,
   type OverviewRow,
   type OverviewState,
+  type PlatformReading,
 } from "../../api/stock";
-import { Notice, Qty, TimeText } from "../../components/display";
+import { Notice, Qty, TimeText, timeTextView } from "../../components/display";
 import { Pager } from "../../components/table";
 import { useLang, type Text } from "../../lib/lang";
 import { currentAfter, goNext, goPrev, type Pager as PagerState } from "../../lib/paging";
@@ -66,6 +72,102 @@ const UNDER_REVIEW_MEANS: Text = {
   en: "The platform shows a different number. Stock updates for this SKU to that platform are paused.",
 };
 
+const ON_PLATFORM: Text = { zh: "平台上", en: "On platform" };
+const NOT_SENT: Text = { zh: "没写成", en: "Not sent" };
+const DIFFERS: Text = { zh: "不一样", en: "Differs" };
+const ON_PLATFORM_MEANS: Text = {
+  zh: "“平台上”是最近从平台读到的库存，下面写读到的时间（UTC+8）。人工模式的平台不读，写“—”。",
+  en: "“On platform” is the stock last read from the platform, with the time below it (UTC+8). Platforms in manual mode are not read and show “—”.",
+};
+const NOT_SENT_MEANS: Text = {
+  zh: "最近一次往平台写库存没写成。点开 SKU 看原因。",
+  en: "The last stock update to the platform failed. Open the SKU to see why.",
+};
+const DIFFERS_MEANS: Text = {
+  zh: "最近从平台读到的数，和配额不一样。",
+  en: "The number last read from the platform differs from the quota.",
+};
+// 手机上读到的时间写在括号里。
+const TIME_OPEN: Text = { zh: "（", en: " (" };
+const TIME_CLOSE: Text = { zh: "）", en: ")" };
+const NO_READING = "—";
+
+/** 站内链接：左键、不带修饰键时由页面跳转，其余交给浏览器。 */
+function goTo(href: string, onNavigate: (to: string) => void) {
+  return (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainClick(event)) return;
+    event.preventDefault();
+    onNavigate(href);
+  };
+}
+
+/** 读到的时间：与读取时间同一天写时分，不是同一天写月日与时分；悬停是原文。 */
+function ReadAt({ readAt, asOf }: { readonly readAt: string; readonly asOf: string }) {
+  const view = timeTextView(readAt);
+  return (
+    <time className="time-text stock-read-at" dateTime={view.dateTime} title={view.title}>
+      {readAtShort(readAt, asOf) ?? view.shown}
+    </time>
+  );
+}
+
+/** 平台上的没写成、不一样标记。 */
+function ReadingBadges({ reading }: { readonly reading: PlatformReading }) {
+  const { t } = useLang();
+  if (!reading.notSent && !reading.differs) return null;
+  return (
+    <span className="stock-badges">
+      {reading.notSent && <span className="badge badge-error">{t(NOT_SENT)}</span>}
+      {reading.differs && <span className="badge badge-error">{t(DIFFERS)}</span>}
+    </span>
+  );
+}
+
+function flagged(reading: PlatformReading): boolean {
+  return reading.notSent || reading.differs;
+}
+
+/** 桌面表格里平台上的一格：数、下面读到的时间与标记；没有数写减号。 */
+function ReadingCell({ reading, asOf }: { readonly reading: PlatformReading; readonly asOf: string }) {
+  return (
+    <>
+      {reading.quantity === null || reading.readAt === null ? (
+        <span className="qty">{NO_READING}</span>
+      ) : (
+        <>
+          <span className={flagged(reading) ? "qty stock-read-flagged" : "qty"}>{reading.quantity}</span>
+          <ReadAt readAt={reading.readAt} asOf={asOf} />
+        </>
+      )}
+      <ReadingBadges reading={reading} />
+    </>
+  );
+}
+
+/** 手机卡片上平台上那一行；没有数也没有标记时不写（人工模式不读）。 */
+function ReadingLine({ reading, asOf }: { readonly reading: PlatformReading; readonly asOf: string }) {
+  const { t } = useLang();
+  if (reading.quantity === null && !reading.notSent) return null;
+  return (
+    <span className="stock-card-read">
+      <span className={flagged(reading) ? "stock-read-flagged" : undefined}>
+        {t(ON_PLATFORM)}{" "}
+        {reading.quantity === null || reading.readAt === null ? (
+          NO_READING
+        ) : (
+          <>
+            {reading.quantity}
+            {t(TIME_OPEN)}
+            <ReadAt readAt={reading.readAt} asOf={asOf} />
+            {t(TIME_CLOSE)}
+          </>
+        )}
+      </span>
+      <ReadingBadges reading={reading} />
+    </span>
+  );
+}
+
 /** 一个入口上的待生效、待核对标记。 */
 function CellBadges({ cell }: { readonly cell: ChannelCell }) {
   const { t } = useLang();
@@ -103,11 +205,18 @@ function SkuHeader({ row, onNavigate }: { readonly row: OverviewRow; readonly on
 interface RowsProps {
   readonly columns: readonly ChannelColumn[];
   readonly rows: readonly OverviewRow[];
+  /** 这一页的读取时间：读到的时间与它同一天只写时分。 */
+  readonly asOf: string;
   readonly onNavigate: (to: string) => void;
 }
 
-/** 桌面：表头两行，库存量一组、每个平台入口一组。 */
-function StockTable({ columns, rows, showRows, onNavigate }: RowsProps & { readonly showRows: boolean }) {
+/** 入口的平台上；列与格按位置一一对应。 */
+function readingOf(columns: readonly ChannelColumn[], i: number, cell: ChannelCell): PlatformReading {
+  return platformReading(columns[i]?.mode ?? null, cell);
+}
+
+/** 桌面：表头两行，库存量一组、每个平台入口一组（配额、已售未扣、平台上）。 */
+function StockTable({ columns, rows, asOf, showRows, onNavigate }: RowsProps & { readonly showRows: boolean }) {
   const { t } = useLang();
   return (
     <div className="table-scroll stock-table-scroll">
@@ -127,7 +236,7 @@ function StockTable({ columns, rows, showRows, onNavigate }: RowsProps & { reado
             {columns.map((column) => {
               const mode = modeLabel(column.mode);
               return (
-                <th key={column.channelId} scope="colgroup" colSpan={2} className="group-start">
+                <th key={column.channelId} scope="colgroup" colSpan={3} className="group-start">
                   {t(platformName(column.platform))}
                   {mode !== null && <span className="stock-mode">{t(mode)}</span>}
                 </th>
@@ -160,6 +269,9 @@ function StockTable({ columns, rows, showRows, onNavigate }: RowsProps & { reado
               <th key={`${column.channelId}-pending`} scope="col" className="num">
                 {t(PENDING)}
               </th>,
+              <th key={`${column.channelId}-read`} scope="col" className="num">
+                {t(ON_PLATFORM)}
+              </th>,
             ])}
           </tr>
         </thead>
@@ -188,13 +300,16 @@ function StockTable({ columns, rows, showRows, onNavigate }: RowsProps & { reado
                 <td className="num group-start">
                   <Qty value={row.safetyStock} />
                 </td>
-                {row.channels.map((cell) => [
+                {row.channels.map((cell, i) => [
                   <td key={`${cell.channelId}-quota`} className="num group-start">
                     <Qty value={cell.quota} />
                     <CellBadges cell={cell} />
                   </td>,
                   <td key={`${cell.channelId}-pending`} className="num">
                     <Qty value={cell.pending} />
+                  </td>,
+                  <td key={`${cell.channelId}-read`} className="num">
+                    <ReadingCell reading={readingOf(columns, i, cell)} asOf={asOf} />
                   </td>,
                 ])}
                 <td className="num strong group-start">
@@ -215,7 +330,7 @@ function StockTable({ columns, rows, showRows, onNavigate }: RowsProps & { reado
 }
 
 /** 手机：每个 SKU 一张卡片，不左右滑。 */
-function StockCards({ columns, rows, onNavigate }: RowsProps) {
+function StockCards({ columns, rows, asOf, onNavigate }: RowsProps) {
   const { t } = useLang();
   const grid: readonly [Text, (row: OverviewRow) => number, boolean][] = [
     [STOCK_BALANCE, (row) => row.stockBalance, false],
@@ -272,6 +387,7 @@ function StockCards({ columns, rows, onNavigate }: RowsProps) {
                     <CellBadges cell={cell} />
                   </span>
                 )}
+                <ReadingLine reading={readingOf(columns, i, cell)} asOf={asOf} />
               </div>
             );
           })}
@@ -329,9 +445,17 @@ export function StockOverviewPage({ onNavigate }: { readonly onNavigate: (to: st
       </div>
     );
   } else if (overview !== null && rows.length === 0) {
-    // CORE-TASK-148 接上到期初页的链接。
-    message = <div className="table-message">{t(EMPTY)}</div>;
+    const href = openingImportHref();
+    message = (
+      <div className="table-message">
+        {t(EMPTY)}
+        <a href={href} onClick={goTo(href, onNavigate)}>
+          {t(OPENING_IMPORT_LINK)}
+        </a>
+      </div>
+    );
   }
+  const asOf = overview?.asOf ?? "";
 
   return (
     <>
@@ -374,10 +498,13 @@ export function StockOverviewPage({ onNavigate }: { readonly onNavigate: (to: st
           <StockTable
             columns={columns}
             rows={rows}
+            asOf={asOf}
             showRows={!loading && rows.length > 0}
             onNavigate={onNavigate}
           />
-          {!loading && rows.length > 0 && <StockCards columns={columns} rows={rows} onNavigate={onNavigate} />}
+          {!loading && rows.length > 0 && (
+            <StockCards columns={columns} rows={rows} asOf={asOf} onNavigate={onNavigate} />
+          )}
           {message}
           <Pager
             pager={state.pager}
@@ -388,6 +515,8 @@ export function StockOverviewPage({ onNavigate }: { readonly onNavigate: (to: st
         </div>
       )}
 
+      <p className="stock-read-note">{t(ON_PLATFORM_MEANS)}</p>
+
       <div className="stock-legend">
         <div className="stock-legend-item">
           <span className="badge badge-warning">{t(AWAITING)}</span>
@@ -396,6 +525,14 @@ export function StockOverviewPage({ onNavigate }: { readonly onNavigate: (to: st
         <div className="stock-legend-item">
           <span className="badge badge-error">{t(UNDER_REVIEW)}</span>
           <span>{t(UNDER_REVIEW_MEANS)}</span>
+        </div>
+        <div className="stock-legend-item">
+          <span className="badge badge-error">{t(NOT_SENT)}</span>
+          <span>{t(NOT_SENT_MEANS)}</span>
+        </div>
+        <div className="stock-legend-item">
+          <span className="badge badge-error">{t(DIFFERS)}</span>
+          <span>{t(DIFFERS_MEANS)}</span>
         </div>
       </div>
     </>

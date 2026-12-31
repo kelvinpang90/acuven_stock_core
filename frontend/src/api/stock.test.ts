@@ -35,6 +35,7 @@ import {
   listArrived,
   listingIdsText,
   listingStatusText,
+  manualChecksHref,
   manualReminders,
   mergeForm,
   modeLabel,
@@ -42,9 +43,12 @@ import {
   noMatchText,
   notLoadedText,
   nowText,
+  openingImportHref,
   overviewArrived,
   parseQuantity,
   platformName,
+  platformReading,
+  readAtShort,
   previewHintText,
   previewUnallocated,
   readChanges,
@@ -60,6 +64,7 @@ import {
   rejectionNotice,
   resendsSentBody,
   saveBlocked,
+  skuListingsHref,
   skuListingsPath,
   skuNotLoadedText,
   skuOverviewPath,
@@ -684,6 +689,151 @@ describe("filterBySkuCode", () => {
   });
 });
 
+// --- 平台上 ---
+
+const READ_AT = "2026-12-28T01:12:40.000000Z";
+
+function lastRead(platformQuantity: number | null, readAt = READ_AT) {
+  return { platform_quantity: platformQuantity, target_quantity: 4, result: "matched", read_at: readAt };
+}
+
+function lastPublish(result: string) {
+  return {
+    target_quantity: 4,
+    platform_quantity: result === "confirmed" ? 4 : null,
+    result,
+    error_code: result === "failed" ? "PLATFORM_REJECTED" : null,
+    published_at: "2026-12-28T01:10:00.000000Z",
+  };
+}
+
+/** TikTok Shop 一格（配额 4）的平台上；`modes` 给连接模式。 */
+function tiktokReading(extra: Record<string, unknown>, modes: { tiktok?: string | null } = {}) {
+  const overview = parse(
+    [item("DEMO-TEE-BLK-M", { channels: [cell(TIKTOK, "tiktok_shop", { quota: 4, ...extra })] })],
+    modes,
+  );
+  const index = overview.columns.findIndex((column) => column.channelId === TIKTOK);
+  const column = overview.columns[index];
+  const target = firstRow(overview).channels[index];
+  if (column === undefined || target === undefined) throw new Error("没有 TikTok Shop 一格");
+  return platformReading(column.mode, target);
+}
+
+describe("platformReading", () => {
+  const unread = { quantity: null, readAt: null, differs: false, notSent: false };
+
+  it("人工模式：读过、写过没写成也写减号，两个都不标", () => {
+    const extra = { last_read: lastRead(9), last_publish: lastPublish("failed") };
+    expect(tiktokReading(extra, { tiktok: "manual" })).toEqual(unread);
+  });
+
+  it("connection_mode 为空：写减号，两个都不标", () => {
+    const extra = { last_read: lastRead(9), last_publish: lastPublish("unknown") };
+    expect(tiktokReading(extra, { tiktok: null })).toEqual(unread);
+  });
+
+  it("自动模式没读过：写减号", () => {
+    expect(tiktokReading({})).toEqual(unread);
+    expect(tiktokReading({ last_read: lastRead(null) })).toEqual(unread);
+  });
+
+  it("读到的数与配额相等：只写数与时间", () => {
+    expect(tiktokReading({ last_read: lastRead(4), last_publish: lastPublish("confirmed") })).toEqual({
+      quantity: 4,
+      readAt: READ_AT,
+      differs: false,
+      notSent: false,
+    });
+  });
+
+  it("读到的数与配额不等：标不一样", () => {
+    expect(tiktokReading({ last_read: lastRead(8), last_publish: lastPublish("confirmed") })).toEqual({
+      quantity: 8,
+      readAt: READ_AT,
+      differs: true,
+      notSent: false,
+    });
+  });
+
+  it("最近一次写平台没写成：标没写成；没读过照样标", () => {
+    expect(tiktokReading({ last_read: lastRead(4), last_publish: lastPublish("failed") })).toMatchObject({
+      quantity: 4,
+      differs: false,
+      notSent: true,
+    });
+    expect(tiktokReading({ last_publish: lastPublish("failed") })).toEqual({ ...unread, notSent: true });
+  });
+
+  it("结果未知也算没写成；不支持与平台自己管也不是 confirmed", () => {
+    for (const result of ["unknown", "unsupported", "platform_controlled"]) {
+      expect(tiktokReading({ last_read: lastRead(4), last_publish: lastPublish(result) }).notSent).toBe(true);
+    }
+  });
+
+  it("两个都有时都标", () => {
+    expect(tiktokReading({ last_read: lastRead(10), last_publish: lastPublish("unknown") })).toEqual({
+      quantity: 10,
+      readAt: READ_AT,
+      differs: true,
+      notSent: true,
+    });
+  });
+
+  it("断开之后仍是自动模式的照标", () => {
+    const disconnected = poolsData();
+    for (const channel of disconnected.items[0]?.channels ?? []) channel.connection_status = "disconnected";
+    const pools = readPools(disconnected);
+    const info = pools?.[0];
+    if (info === undefined) throw new Error("样例池没解析出来");
+    const extra = { last_read: lastRead(8), last_publish: lastPublish("failed") };
+    const overview = readOverview(
+      overviewData([item("DEMO-TEE-BLK-M", { channels: [cell(TIKTOK, "tiktok_shop", { quota: 4, ...extra })] })]),
+      info,
+    );
+    const index = overview?.columns.findIndex((column) => column.channelId === TIKTOK) ?? -1;
+    const column = overview?.columns[index];
+    const target = overview?.rows[0]?.channels[index];
+    if (column === undefined || target === undefined) throw new Error("没有 TikTok Shop 一格");
+    expect(platformReading(column.mode, target)).toMatchObject({ quantity: 8, differs: true, notSent: true });
+  });
+});
+
+describe("readAtShort", () => {
+  // 读取时间是马来西亚时间 2026-12-28 09:15:02。
+  it("与读取时间同一天只写时分（按马来西亚时间）", () => {
+    expect(readAtShort("2026-12-28T01:12:40.000000Z", AS_OF)).toBe("09:12");
+    // UTC 还是前一天，马来西亚已经是 12-28 00:30。
+    expect(readAtShort("2026-12-27T16:30:00Z", AS_OF)).toBe("00:30");
+    expect(readAtShort("2026-12-28T08:05:00+08:00", AS_OF)).toBe("08:05");
+  });
+
+  it("不是同一天写月日与时分", () => {
+    // UTC 与读取时间同一天，马来西亚是前一天 23:59。
+    expect(readAtShort("2026-12-27T15:59:00Z", AS_OF)).toBe("12-27 23:59");
+    expect(readAtShort("2026-11-30T02:00:00Z", AS_OF)).toBe("11-30 10:00");
+  });
+
+  it("读到的时间不合格式为 null；读取时间不合格式时写月日与时分", () => {
+    expect(readAtShort("yesterday", AS_OF)).toBeNull();
+    expect(readAtShort("2026-12-28T01:12:40Z", "bad")).toBe("12-28 09:12");
+  });
+});
+
+describe("站内链接", () => {
+  it("期初导入与人工核对", () => {
+    expect(openingImportHref()).toBe("/admin/stock-imports/new");
+    expect(manualChecksHref()).toBe("/admin/manual-checks");
+  });
+
+  it("平台商品按 SKU 过滤，给了入口再按入口；不带状态与表单", () => {
+    expect(skuListingsHref("sku_01JFZ8M3Q7K2V9T4X6B0C5D1EA")).toBe("/admin/listings?sku_id=sku_01JFZ8M3Q7K2V9T4X6B0C5D1EA");
+    expect(skuListingsHref("sku_01JFZ8M3Q7K2V9T4X6B0C5D1EA", SHOPEE)).toBe(
+      `/admin/listings?channel_id=${SHOPEE}&sku_id=sku_01JFZ8M3Q7K2V9T4X6B0C5D1EA`,
+    );
+  });
+});
+
 // ======================================================================================
 // 单个 SKU 的配额页
 // ======================================================================================
@@ -1157,6 +1307,24 @@ describe("rejectionNotice", () => {
     expect(notice.detail).toEqual({
       zh: "先到人工核对页补上核对；补上之前，不能给别的平台加配额。",
       en: "Record it on the Manual check page first. Until then, you cannot add quota on other platforms.",
+    });
+  });
+
+  it("NO_ACTIVE_LISTING 链到平台商品页（按 details 的入口与这个 SKU 过滤），MANUAL_CHECK_OVERDUE 链到人工核对页", () => {
+    const noListing = business("NO_ACTIVE_LISTING", { channel_id: SHOPEE });
+    if (noListing.kind !== "business") throw new Error("样例不对");
+    expect(rejectionNotice(noListing.error, base, null).link).toEqual({
+      href: `/admin/listings?channel_id=${SHOPEE}&sku_id=${SKU_ID}`,
+      label: { zh: "去平台商品页", en: "Go to platform listings" },
+    });
+    const bare = business("NO_ACTIVE_LISTING");
+    if (bare.kind !== "business") throw new Error("样例不对");
+    expect(rejectionNotice(bare.error, base, null).link?.href).toBe(`/admin/listings?sku_id=${SKU_ID}`);
+    const overdue = business("MANUAL_CHECK_OVERDUE", { channel_id: TIKTOK });
+    if (overdue.kind !== "business") throw new Error("样例不对");
+    expect(rejectionNotice(overdue.error, base, null).link).toEqual({
+      href: "/admin/manual-checks",
+      label: { zh: "去做人工核对", en: "Go to manual check" },
     });
   });
 
