@@ -399,8 +399,11 @@ describe("alertTarget：点进去的地方", () => {
     });
   });
 
-  it("账对不上先只写文字", () => {
-    expect(alertTarget(alertOf({ kind: "invariant_violation" }))).toEqual({ kind: "invariants" });
+  it("账对不上去不变量自查页", () => {
+    expect(alertTarget(alertOf({ kind: "invariant_violation" }))).toEqual({
+      kind: "invariants",
+      href: "/admin/invariants",
+    });
   });
 
   it("认不出的种类：有订单或 SKU 的照样去，只有入口的不给链接", () => {

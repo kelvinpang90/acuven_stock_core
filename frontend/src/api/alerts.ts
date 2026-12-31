@@ -398,14 +398,14 @@ export type AlertTarget =
   /** 这个 SKU 的配额页：写 SKU 编码，没读到写 ID（`skuLabel`）。 */
   | { readonly kind: "sku"; readonly href: string; readonly skuId: string }
   | { readonly kind: "connections"; readonly href: string }
-  /** 不变量自查：先只写文字（去自查页的链接由 CORE-TASK-182 加）。 */
-  | { readonly kind: "invariants" }
+  /** 不变量自查页。 */
+  | { readonly kind: "invariants"; readonly href: string }
   /** 没有去处：页面写减号。 */
   | { readonly kind: "none" };
 
 /**
  * 按这一条有什么决定去处：有 platform_order_row_id 的去这张平台订单，有 sku_id 的去这个 SKU 的配额页；
- * 平台授权失效与只有入口的平台通知卡住了去连接页；账对不上只写文字。认不出的种类有订单或 SKU 的照样去，只有入口的不给链接。
+ * 平台授权失效与只有入口的平台通知卡住了去连接页；账对不上去不变量自查页。认不出的种类有订单或 SKU 的照样去，只有入口的不给链接。
  */
 export function alertTarget(
   alert: Pick<Alert, "kind" | "skuId" | "platformOrderRowId" | "orderRef" | "channelId">,
@@ -418,7 +418,7 @@ export function alertTarget(
   if (alert.kind === "auth_failed" || alert.kind === "inbox_stuck") {
     return { kind: "connections", href: pathFor("connections") };
   }
-  if (alert.kind === "invariant_violation") return { kind: "invariants" };
+  if (alert.kind === "invariant_violation") return { kind: "invariants", href: pathFor("invariants") };
   return { kind: "none" };
 }
 

@@ -5146,3 +5146,231 @@ a:focus-visible {
     font-size: 16px;
   }
 }
+
+/* --- 对账与不变量自查（外观照 docs/design/admin-platforms/ 的 Reconciliations、ReconciliationsPhone、Invariants、
+   InvariantsPhone 与 AlertStates 里对账与自查的几格）；标题一行沿用 page-head，表格与手机卡片沿用 po-table、po-cards，
+   账号与原文沿用 po-code，两块白底沿用 sku-section --- */
+
+.recon-intro,
+.inv-intro {
+  margin: 0;
+  font-size: 14px;
+}
+
+.btn.recon-start {
+  flex: none;
+}
+
+/* 结果未知：黄色提示下面放弃这次提交。 */
+.recon-unknown {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.recon-table .recon-started {
+  min-width: 160px;
+}
+
+/* 发起人：下面一行灰字，账号 ID 很长时折行。 */
+.recon-actor {
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.recon-not-finished {
+  color: #4c5672;
+}
+
+.recon-discrepancy {
+  color: #8f1d13;
+  font-weight: 700;
+}
+
+.recon-card .po-card-title {
+  font-size: 15px;
+}
+
+.recon-card-finished {
+  margin: 8px 0 0;
+}
+
+.recon-card-finished dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.recon-card-finished dd {
+  margin: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recon-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.recon-notes p {
+  margin: 0;
+}
+
+.recon-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  font-size: 14px;
+}
+
+.recon-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: -8px 0;
+  color: #0843cc;
+  font-weight: 600;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.recon-link:hover {
+  color: #0a1433;
+}
+
+.inv-head-meta {
+  gap: 16px;
+}
+
+.inv-checked-at {
+  color: #4c5672;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.inv-table .inv-name {
+  min-width: 180px;
+}
+
+.inv-table .inv-actual {
+  font-weight: 700;
+}
+
+.inv-table .inv-other,
+.inv-card-other {
+  color: #0a1433;
+  overflow-wrap: anywhere;
+}
+
+.inv-sku {
+  color: #0843cc;
+  white-space: nowrap;
+}
+
+.inv-sku:hover {
+  color: #0a1433;
+}
+
+.inv-order {
+  font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.inv-value-label {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+/* 认不出的键：一行一个，照原文。 */
+.inv-pairs {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.inv-pairs li {
+  display: block;
+}
+
+.inv-card-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.inv-card-other {
+  margin-top: 8px;
+  font-size: 14px;
+}
+
+/* 查了哪六项：说明在左，一致、对不上或没列全在右，行间一条线。 */
+.inv-checks {
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+  list-style: none;
+}
+
+.inv-checks li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 0;
+}
+
+.inv-checks li + li {
+  border-top: 1px solid #d9deea;
+}
+
+.inv-check-status {
+  flex: none;
+}
+
+/* 手机（断点同外壳）：马上对账占满一行；自查的违反项每处一张卡片，不左右滑（ReconciliationsPhone、InvariantsPhone）。 */
+@media (max-width: 640px) {
+  .recon-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .btn.recon-start {
+    width: 100%;
+    min-height: 48px;
+    font-size: 16px;
+  }
+
+  .recon-unknown .button-row,
+  .recon-unknown .btn {
+    width: 100%;
+  }
+
+  .recon-unknown .btn {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .inv-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .inv-head-meta {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+
+  .inv-head-meta .btn {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .inv-table-card {
+    display: none;
+  }
+
+  .sku-section.inv-section {
+    padding: 16px;
+  }
+}

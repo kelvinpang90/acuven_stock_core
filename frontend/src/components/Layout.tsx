@@ -76,6 +76,8 @@ export const NAV: readonly NavGroup[] = [
     items: [
       { page: "connections", label: { zh: "连接", en: "Connections" } },
       { page: "alerts", label: { zh: "告警", en: "Alerts" } },
+      { page: "reconciliations", label: { zh: "对账", en: "Reconciliation" } },
+      { page: "invariants", label: { zh: "不变量自查", en: "Invariant checks" } },
     ],
   },
   {
