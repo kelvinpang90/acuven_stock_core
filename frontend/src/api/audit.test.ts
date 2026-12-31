@@ -1378,6 +1378,19 @@ describe("运营日志：十六种的改动与详情", () => {
       "连接：已连接 改为 没有连接",
       "权限：5 项可用 改为 没有",
     ]);
+    // 断开之后的空对象写没有，与之前不同，算变了、加粗。
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      "平台|Shopee|Shopee",
+      "模式|人工模式|人工模式",
+      "连接|已连接|没有连接*",
+      "权限|5 项可用|没有*",
+    ]);
+    expect(opsDetailRows(entry, OPS_CONTEXT)[3]).toEqual({
+      label: text("权限", "Permissions"),
+      before: text("5 项可用", "5 available"),
+      after: text("没有", "None"),
+      changed: true,
+    });
   });
 
   it("connection_mode_changed：权限前后一样写几项可用，列表不写；键的先后不影响", () => {
@@ -1417,6 +1430,12 @@ describe("运营日志：十六种的改动与详情", () => {
       before: text("已连接", "Connected"),
       after: text("授权失效", "Authorization failed"),
     });
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      "平台|TikTok Shop|TikTok Shop",
+      "模式|自动模式|自动模式",
+      "连接|已连接|授权失效*",
+      "权限|5 项可用|5 项可用",
+    ]);
   });
 
   it("权限两边都有而不一样：逐项写名称与值；详情写全部项、变了的加粗", () => {
