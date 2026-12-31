@@ -5374,3 +5374,187 @@ a:focus-visible {
     padding: 16px;
   }
 }
+
+/* --- 审计记录的目录变更与配额变更（外观照 docs/design/admin-platforms/ 的 CatalogChanges、CatalogChangesPhone、
+   AllocationChanges、AllocationChangesPhone、AuditStates）；标签沿用 audit-tabs，详情的三格沿用 ledger-details --- */
+
+.audit-intro {
+  margin: 0;
+  font-size: 14px;
+}
+
+/* 筛选：一格加筛选按钮一行；字段下有提示或错误时按钮仍与输入框对齐。 */
+.audit-filter {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.audit-filter-field {
+  flex: 0 1 380px;
+  min-width: 0;
+}
+
+.audit-filter-submit {
+  padding-top: 27px;
+}
+
+.audit-table tbody tr:last-child > th,
+.audit-table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+/* 展开详情的那一行和下面的详情连成一块。 */
+.sku-table tbody .audit-row-open > th,
+.sku-table tbody .audit-row-open > td {
+  border-bottom: 0;
+}
+
+.audit-sub {
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.sku-table .audit-target {
+  overflow-wrap: anywhere;
+}
+
+.audit-link {
+  color: #0843cc;
+}
+
+.audit-link:hover {
+  color: #0a1433;
+}
+
+.sku-table .audit-change {
+  /* 窗口不够宽时左右滑，不把改动压成一字一行。 */
+  min-width: 220px;
+  overflow-wrap: anywhere;
+}
+
+.sku-table .audit-reason {
+  min-width: 140px;
+  overflow-wrap: anywhere;
+}
+
+.sku-table tbody .audit-toggle-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.btn-link.audit-toggle {
+  min-height: 22px;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.sku-table tbody .audit-details-row > td {
+  padding-top: 0;
+}
+
+.audit-details-box {
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: #f3f5f9;
+}
+
+/* 手机上的卡片；桌面不显示。 */
+.audit-cards {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.audit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 14px;
+}
+
+.audit-card-title {
+  font-size: 16px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.audit-card-time {
+  margin-bottom: 6px;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.audit-card-target {
+  overflow-wrap: anywhere;
+}
+
+.audit-card .audit-change {
+  overflow-wrap: anywhere;
+}
+
+.audit-card-reason {
+  color: #4c5672;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.audit-card-details {
+  margin-top: 8px;
+}
+
+.audit-card-actions .btn-link.audit-toggle {
+  min-height: 44px;
+  margin-bottom: -10px;
+  font-size: 16px;
+}
+
+/* 手机（断点同外壳）：输入框与筛选按钮各占一行；每条一张卡片，不左右滑；详情一列。 */
+@media (max-width: 640px) {
+  .audit-filter {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .audit-filter-field {
+    flex: none;
+  }
+
+  .audit-filter-submit {
+    padding-top: 0;
+  }
+
+  .audit-filter-submit .btn {
+    width: 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .audit-frame {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .audit-frame .audit-table-scroll {
+    display: none;
+  }
+
+  .audit-frame .audit-cards {
+    display: flex;
+  }
+
+  .audit-frame .pager {
+    padding: 0;
+  }
+}

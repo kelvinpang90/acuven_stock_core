@@ -27,6 +27,8 @@ import { HOME_PATH, createAppHistory, loginHref, resolve, type PageName } from "
 import { ALERTS_TITLE, AlertsPage } from "./pages/alerts/AlertsPage";
 import { INVARIANTS_TITLE, InvariantsPage } from "./pages/alerts/InvariantsPage";
 import { RECONCILIATIONS_TITLE, ReconciliationsPage } from "./pages/alerts/ReconciliationsPage";
+import { ALLOCATION_CHANGES_TITLE, AllocationChangesPage } from "./pages/audit/AllocationChangesPage";
+import { CATALOG_CHANGES_TITLE, CatalogChangesPage } from "./pages/audit/CatalogChangesPage";
 import { IMPORT_TITLE, CatalogImportNewPage } from "./pages/catalog/CatalogImportNewPage";
 import { CatalogImportPage } from "./pages/catalog/CatalogImportPage";
 import { CATALOG_TITLE, CatalogSearchPage } from "./pages/catalog/CatalogSearchPage";
@@ -244,6 +246,19 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
     ownHeading: true,
     // 换了筛选条件（含更正后回来）就换一份页面状态：不留旧内容，起点重新算。
     render: ({ search, navigate }) => <LedgerPage key={search} search={search} onNavigate={navigate} />,
+  },
+  auditCatalogChanges: {
+    title: CATALOG_CHANGES_TITLE,
+    ownHeading: true,
+    nav: "auditLedger",
+    // 换了筛选就换一份页面状态：不留旧内容，回到第一页。
+    render: ({ search, navigate }) => <CatalogChangesPage key={search} search={search} onNavigate={navigate} />,
+  },
+  auditAllocationChanges: {
+    title: ALLOCATION_CHANGES_TITLE,
+    ownHeading: true,
+    nav: "auditLedger",
+    render: ({ search, navigate }) => <AllocationChangesPage key={search} search={search} onNavigate={navigate} />,
   },
   correctionNew: {
     title: CORRECTION_TITLE,
