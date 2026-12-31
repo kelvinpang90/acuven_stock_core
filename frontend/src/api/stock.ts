@@ -3,6 +3,8 @@
 // 单个 SKU 的配额页（第 2.2 节“SKU 详情与配额”一行，第 4.2、4.3、5.3 节；契约 §3.1 改配额）：只读这一个 SKU，
 // 改配额的正文、格式检查与预览，两种冲突的自动重读，被拒与保存成功的提示，平台商品与配额变更记录的解析。
 // 入口一格另带最近写过去、最近读到与上次确认的时间（CORE-TASK-150 加的键），两个平台那一块用（api/skuPlatform.ts）。
+// 总览每个平台的“平台上”一格与没写成、不一样两个标记（CORE-TASK-148，第 2.2 节库存总览一行）用同一份 last_read 与 last_publish；
+// 总览与配额页到期初导入、平台商品与人工核对的地址也在这里拼。
 // 判断都是导出的纯函数（stock.test.ts），页面只接线。
 
 import { NETWORK_ERROR_TEXT, errorText } from "../lib/errorText";
@@ -11,6 +13,9 @@ import { currentAfter, firstPage, loaded, pageParams, type Pager } from "../lib/
 import { request, type Answer, type ApiError } from "../lib/request";
 import { pathFor } from "../lib/router";
 import type { SubmissionState } from "../lib/submission";
+import { formatMyt } from "../lib/time";
+// listings.ts 也从这里取东西：两边只在函数里用对方，模块加载时不碰。
+import { listingsHref } from "./listings";
 import { SERVICE_UNAVAILABLE, currentSession, requestRelogin, sessionRejection, type CallOptions } from "./session";
 
 export const POOLS_PATH = "/api/v1/admin/pools";
@@ -523,6 +528,48 @@ export function noMatchText(query: string): Text {
   };
 }
 
+// --- 每个平台的“平台上”一格 ---
+
+const CONFIRMED = "confirmed";
+
+export interface PlatformReading {
+  /** 最近读到的数；人工模式、`connection_mode` 为空与没读到数为 null（写减号）。 */
+  readonly quantity: number | null;
+  /** 读到的时间（服务端原文）；写减号时为 null。 */
+  readonly readAt: string | null;
+  /** 读到的数与现在的配额不等。 */
+  readonly differs: boolean;
+  /** 最近一次写平台不是 `confirmed`（`unknown` 也算）。 */
+  readonly notSent: boolean;
+}
+
+const NO_READING: PlatformReading = { quantity: null, readAt: null, differs: false, notSent: false };
+
+/**
+ * 总览上一个入口的“平台上”。看 `connection_mode`，不看授权：人工模式与为空的写减号、两个标记都不标；
+ * 别的（自动模式，断开之后仍是自动的也算）没读到数写减号，最近一次写平台不是 `confirmed` 照标没写成。
+ */
+export function platformReading(mode: string | null, cell: ChannelCell): PlatformReading {
+  if (mode === null || mode === MANUAL) return NO_READING;
+  const read = cell.lastRead;
+  const quantity = read?.platformQuantity ?? null;
+  const notSent = cell.lastPublish !== null && cell.lastPublish.result !== CONFIRMED;
+  if (read === null || quantity === null) return { ...NO_READING, notSent };
+  return { quantity, readAt: read.readAt, differs: quantity !== cell.quota, notSent };
+}
+
+/**
+ * 数字下面读到的时间（马来西亚时间）：与这一页的读取时间（`as_of`）同一天只写时分 `09:55`，不是同一天写月日与时分
+ * `12-29 23:59`。读到的时间不合格式为 null（页面写原文）；读取时间不合格式时写月日与时分。
+ */
+export function readAtShort(readAt: string, asOf: string): string | null {
+  const shown = formatMyt(readAt);
+  if (shown === null) return null;
+  const today = formatMyt(asOf);
+  const sameDay = today !== null && today.slice(0, 10) === shown.slice(0, 10);
+  return sameDay ? shown.slice(11, 16) : shown.slice(5, 16);
+}
+
 // ======================================================================================
 // 单个 SKU 的配额页（CORE-TASK-172）
 // ======================================================================================
@@ -552,6 +599,28 @@ export function skuListingsPath(skuId: string, after: string | null): string {
 export function skuPagePath(skuId: string): string {
   return pathFor("stockSku", { sku_id: skuId });
 }
+
+/** 总览没有余额行时去做期初导入。 */
+export function openingImportHref(): string {
+  return pathFor("stockImportNew");
+}
+
+/**
+ * 配额页到平台商品页：按这个 SKU 过滤，给了入口时再按入口过滤（NO_ACTIVE_LISTING 的 `details.channel_id`）。
+ * 不按状态过滤，也不打开挂上的表单。
+ */
+export function skuListingsHref(skuId: string, channelId: string | null = null): string {
+  return listingsHref({ channelId, skuId, status: null });
+}
+
+/** MANUAL_CHECK_OVERDUE 去人工核对页。 */
+export function manualChecksHref(): string {
+  return pathFor("manualChecks");
+}
+
+export const OPENING_IMPORT_LINK: Text = { zh: "去做期初导入", en: "Import opening stock" };
+export const LISTINGS_LINK: Text = { zh: "去平台商品页", en: "Go to platform listings" };
+export const MANUAL_CHECK_LINK: Text = { zh: "去做人工核对", en: "Go to manual check" };
 
 /** 点击里与站内跳转有关的几项；`MouseEvent` 就满足。 */
 export interface ClickLike {
@@ -1040,12 +1109,22 @@ export interface Figure {
   readonly value: number;
 }
 
-/** 被拒时表单上方的提示：标题、说明，`ALLOCATION_EXCEEDS_UNALLOCATED` 另列服务器当时的五个数。 */
+/** 提示条右边去处理的链接。 */
+export interface NoticeLink {
+  readonly href: string;
+  readonly label: Text;
+}
+
+/**
+ * 被拒时表单上方的提示：标题、说明，`ALLOCATION_EXCEEDS_UNALLOCATED` 另列服务器当时的五个数；
+ * `NO_ACTIVE_LISTING` 与 `MANUAL_CHECK_OVERDUE` 另带去处理的链接，别的码不带这个键。
+ */
 export interface RejectionNotice {
   readonly title: Text;
   readonly detail: Text | null;
   readonly figures: readonly Figure[];
   readonly requestId: string | null;
+  readonly link?: NoticeLink;
 }
 
 const EXCEEDS_TITLE: Text = { zh: "加了之后未分配会小于 0", en: "This would take unallocated stock below 0" };
@@ -1054,7 +1133,7 @@ const EXCEEDS_DETAIL: Text = {
   en: "Add less, or restock first. Numbers on the server at that time:",
 };
 const EXCEEDS_DETAIL_SHORT: Text = { zh: "少加一些，或先补货。", en: "Add less, or restock first." };
-// 到平台商品页与人工核对页的链接由 CORE-TASK-148 接上；在那之前下一步只写文字。
+// 到平台商品页与人工核对页的链接放在提示条右边（`RejectionNotice.link`）。
 const NO_LISTING_NEXT: Text = {
   zh: "先到平台商品页挂上，再加配额。",
   en: "Link one on the Platform listings page first, then add quota.",
@@ -1096,13 +1175,23 @@ function rawDetail(error: ApiError): Text {
   return { zh: raw, en: raw };
 }
 
-/** 确定的业务结果（两种冲突除外）显示什么；平台名取 `details.channel_id` 对应的入口。其余的码用 lib/errorText.ts。 */
+/**
+ * 确定的业务结果（两种冲突除外）显示什么；平台名取 `details.channel_id` 对应的入口。其余的码用 lib/errorText.ts。
+ * NO_ACTIVE_LISTING 链到平台商品页（按 `details.channel_id` 与这个 SKU 过滤；没有 `channel_id` 只按 SKU），
+ * MANUAL_CHECK_OVERDUE 链到人工核对页。
+ */
 export function rejectionNotice(error: ApiError, sku: SkuAllocation, requestId: string | null): RejectionNotice {
-  const notice = (title: Text, detail: Text | null, figures: readonly Figure[] = []): RejectionNotice => ({
+  const notice = (
+    title: Text,
+    detail: Text | null,
+    figures: readonly Figure[] = [],
+    link: NoticeLink | null = null,
+  ): RejectionNotice => ({
     title,
     detail,
     figures,
     requestId,
+    ...(link === null ? {} : { link }),
   });
   switch (error.code) {
     case "ALLOCATION_EXCEEDS_UNALLOCATED": {
@@ -1111,7 +1200,8 @@ export function rejectionNotice(error: ApiError, sku: SkuAllocation, requestId: 
     }
     case "NO_ACTIVE_LISTING": {
       const channelId = detailsChannelId(error.details);
-      if (channelId === null) return notice(errorText(error.code), null);
+      const link = { href: skuListingsHref(sku.row.skuId, channelId), label: LISTINGS_LINK };
+      if (channelId === null) return notice(errorText(error.code), null, [], link);
       const name = channelName(sku, channelId);
       return notice(
         {
@@ -1119,13 +1209,21 @@ export function rejectionNotice(error: ApiError, sku: SkuAllocation, requestId: 
           en: `This SKU has no active platform listing on ${name.en}`,
         },
         NO_LISTING_NEXT,
+        [],
+        link,
       );
     }
     case "MANUAL_CHECK_OVERDUE": {
       const channelId = detailsChannelId(error.details);
-      if (channelId === null) return notice(errorText(error.code), null);
+      const link = { href: manualChecksHref(), label: MANUAL_CHECK_LINK };
+      if (channelId === null) return notice(errorText(error.code), null, [], link);
       const name = channelName(sku, channelId);
-      return notice({ zh: `${name.zh} 的人工核对已逾期`, en: `The ${name.en} manual check is overdue` }, OVERDUE_NEXT);
+      return notice(
+        { zh: `${name.zh} 的人工核对已逾期`, en: `The ${name.en} manual check is overdue` },
+        OVERDUE_NEXT,
+        [],
+        link,
+      );
     }
     case "INVALID_REQUEST":
       return notice(errorText(error.code), rawDetail(error));

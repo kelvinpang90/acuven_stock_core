@@ -767,7 +767,10 @@ a:focus-visible {
   color: #8f1d13;
 }
 
-/* 表头两行：库存量一组，每个平台入口一组。列头可以折行，英文界面在 1280 宽时未分配一栏也在表格里。 */
+/*
+ * 表头两行：库存量一组，每个平台入口一组（配额、已售未扣、平台上）。列头可以折行，间距照 StockOverviewReads 收窄，
+ * 中英文界面在 1280 宽时未分配一栏都在表格里；更窄时 .table-scroll 让表格自己横向滚动，页面不滚。
+ */
 .stock-table {
   width: 100%;
   border-collapse: separate;
@@ -776,11 +779,11 @@ a:focus-visible {
 }
 
 .stock-table thead th {
-  padding: 8px;
+  padding: 8px 4px;
   border-bottom: 1px solid #d9deea;
   background: #f8f9fc;
   color: #4c5672;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.35;
   text-align: left;
@@ -789,13 +792,41 @@ a:focus-visible {
 
 .stock-table tbody th,
 .stock-table tbody td {
-  padding: 10px 8px;
+  padding: 10px 4px;
   border-bottom: 1px solid #d9deea;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   font-weight: 400;
   text-align: left;
   vertical-align: top;
+}
+
+/* SKU 一栏、库存量与平台的组头左右多留一点。 */
+.stock-table thead th:first-child,
+.stock-table thead th[scope="colgroup"],
+.stock-table tbody th {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+/* 平台上：读到的数，下面是读到的时间；与配额不等或没写成时数标红。 */
+.stock-read-at {
+  display: block;
+  color: #4c5672;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.stock-read-flagged {
+  color: #b3261e;
+  font-weight: 700;
+}
+
+/* 表下面“平台上”的意思。 */
+.stock-read-note {
+  margin: 0;
+  color: #4c5672;
+  font-size: 13px;
 }
 
 .stock-table .num {
@@ -973,6 +1004,33 @@ a:focus-visible {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+  margin-top: 0;
+}
+
+/* 手机上平台名下面那一行“平台上 4（09:55）”，标记接在后面。 */
+.stock-card-read {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: #4c5672;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stock-card-read .stock-read-at {
+  display: inline;
+  color: inherit;
+  font-size: inherit;
+}
+
+.stock-card-read .stock-read-flagged {
+  font-weight: 600;
+}
+
+.stock-card-read .stock-badges {
+  flex-direction: row;
   margin-top: 0;
 }
 
@@ -3238,7 +3296,8 @@ a:focus-visible {
 }
 
 .ledger-head-link,
-.sku-ledger-link {
+.sku-ledger-link,
+.sku-section-link {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
@@ -3251,7 +3310,8 @@ a:focus-visible {
 }
 
 .ledger-head-link:hover,
-.sku-ledger-link:hover {
+.sku-ledger-link:hover,
+.sku-section-link:hover {
   color: #0a1433;
 }
 
