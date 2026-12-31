@@ -6853,7 +6853,7 @@ tasks:
       四，哪一个，按 object_type：channel 写平台名、链到连接页；sku 写 SKU 编码、链到配额页，下面写 before 或 after 里 channel_id 的平台名；platform_order 写看订单、链到订单详情；tenant 写全部平台；alert 写告警两个字、kind 的名称与 ID，reconciliation 写对账与 ID；两项为空写减号；认不出的写类型与 ID 原文。编码与平台名没读到时写 ID，列表照样显示。
       五，改动：before 与 after 都有的只写变了的字段，前改为后；before 为空的写 after 的字段与值；channel_id、sku_id、各种 ID、kind 与时间（checked_from、checked_until、acked_at）不在这里写，只在详情写，所以记人工核对只写有没有差异。键在而值为 null 的写无，这一边没有这个键的当作没有、写减号。没有可写的写减号。原因为空写减号。
       六，详情展开后逐个字段写之前与之后，变了的加粗，缺的一边写减号；下面写操作人（账号 ID，为空写系统自动）、操作时的角色（中英名称，为空写减号）、请求编号（为空写减号）。
-      七，认得的字段有中英名称与值的写法：paused、review_hold、known_discrepancy、found_discrepancy 写是与否或有与没有；review_reason 的 readback_mismatch 写读到的和写的不一样，reconcile_discrepancy 写对账对不上；attention 与 attention_code 用 api/platformOrders.ts 的名称，stage 用 stageLabel；mode 与 status 用 api/connections.ts 的名称；decision 写继续卖、先停售；kind 用 api/alerts.ts 的名称；trigger 写人工、每天自动；checked_from、checked_until、acked_at 换成 UTC+8；manual_confirmed_quota 写数；capabilities 前后一样写几项可用，不一样的逐项写名称与可用、不可用、申请中；断开之后是空对象，空对象与缺了的都写没有，另一边写几项可用。别的字段写原字段名、值照原文按键值对显示，不丢。取值以写这张表的各任务实现后的代码为准。
+      七，认得的字段有中英名称与值的写法：paused、review_hold、known_discrepancy、found_discrepancy 写是与否或有与没有；review_reason 的 readback_mismatch 写读到的和写的不一样，reconcile_discrepancy 写对账对不上；attention 用 api/platformOrders.ts 的 flagName（这种记录只来自已确认的订单，阶段当 committed 传），值为 null 写无；attention_code 没有名称表，列表的改动里不单写，只在详情写成错误码、照原文；stage 用 stageLabel；mode 与 status 用 api/connections.ts 的名称；decision 写继续卖、先停售；kind 用 api/alerts.ts 的名称；trigger 写人工、每天自动；checked_from、checked_until、acked_at 换成 UTC+8；manual_confirmed_quota 写数；capabilities 前后一样写几项可用，不一样的逐项写名称与可用、不可用、申请中；断开之后是空对象，空对象与缺了的都写没有，另一边写几项可用。详情里 channel_id 的名称写平台、值写平台名，sku_id 的名称写 SKU、值写 SKU 编码（两样没读到都写 ID），platform_order_row_id、alert_id、run_id、platform_line_id 的名称写平台订单 ID、告警 ID、对账 ID、平台行 ID，值照原文。契约 3.2 白名单之外的字段写原字段名、值照原文按键值对显示，不丢。取值以写这张表的各任务实现后的代码为准。
       src/App.tsx 的路由表加一项，不加导航项。styles.css 补样式，组件里不写 style 属性。
       明确不做：按对象、时间或操作人筛（接口没有）；显示平台订单号（记录里没有）；导出；任何写操作。
       上线后人工点检（不挡合并）：打开平台运营日志标签页，按一种操作筛一次、翻一页。
@@ -6871,7 +6871,7 @@ tasks:
       - 十六种操作都有中英两个名字，测试逐个核对；认不出的照原文
       - action 与查询串互转：只收十六种之一，别的当作全部、请求不带 action，有测试
       - 哪一个的八种写法与链接有测试：平台入口、SKU、平台订单、全部平台、告警、对账、空、认不出的
-      - 十六种操作各用一条照契约 3.2 白名单写的例子测改动与详情；认不出的字段照原文出现，有测试
+      - 十六种操作各用一条照契约 3.2 白名单写的例子测改动与详情；白名单里的每个字段都有中英名称，白名单之外的字段照原文出现，有测试
       - api/audit.ts 已有的测试除新增用例外一字不改、照常通过；流水与两种变更的标签页照旧
       - 展开详情的按钮能用键盘点、写明展开没有（aria-expanded）；没有 style 属性，不开新窗口
       - 改动只落在 allowed_change_paths；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；页面上的文字中英都有，用词照设计第 4.7 节的表；外观与点名的视觉稿一致，由独立审查对照
