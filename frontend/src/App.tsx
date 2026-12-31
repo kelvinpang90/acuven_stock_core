@@ -24,6 +24,7 @@ import { Notice } from "./components/display";
 import { ConfirmDialog } from "./components/form";
 import { LangProvider, useLang, type Text } from "./lib/lang";
 import { HOME_PATH, createAppHistory, loginHref, resolve, type PageName } from "./lib/router";
+import { ALERTS_TITLE, AlertsPage } from "./pages/alerts/AlertsPage";
 import { IMPORT_TITLE, CatalogImportNewPage } from "./pages/catalog/CatalogImportNewPage";
 import { CatalogImportPage } from "./pages/catalog/CatalogImportPage";
 import { CATALOG_TITLE, CatalogSearchPage } from "./pages/catalog/CatalogSearchPage";
@@ -220,6 +221,11 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
     ownHeading: true,
     // 从平台授权回来带的 oauth 由页面自己读、显示后去掉。
     render: () => <ConnectionsPage />,
+  },
+  alerts: {
+    title: ALERTS_TITLE,
+    // 换标签不换页面状态：确认中的行与记决定的表单留着，列表自己回到第一页。
+    render: ({ search, navigate }) => <AlertsPage search={search} onNavigate={navigate} />,
   },
   auditLedger: {
     title: LEDGER_TITLE,

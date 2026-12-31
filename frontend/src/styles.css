@@ -5014,3 +5014,135 @@ a:focus-visible {
     font-size: 16px;
   }
 }
+
+/* --- 告警与记决定（外观照 docs/design/admin-platforms/ 的 Alerts、AlertsPhone 与 AlertStates 里告警与记决定的几格）；
+   标签沿用 audit-tabs，表格与手机卡片沿用 po-table、po-cards，原码沿用 po-code，记决定一块沿用 sku-section，
+   两个决定沿用 register-action --- */
+
+.alerts-intro {
+  margin: 0;
+  font-size: 14px;
+}
+
+/* 名称下面一行的说明：灰字，原码跟在后面。 */
+.alert-detail {
+  color: #4c5672;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.alerts-table .alerts-name-cell {
+  min-width: 200px;
+}
+
+.alert-target {
+  color: #0843cc;
+  white-space: nowrap;
+}
+
+.alert-target:hover {
+  color: #0a1433;
+}
+
+/* 提醒过几次下面的超时没处理。 */
+.alert-overdue {
+  margin-top: 4px;
+}
+
+/* 确认的人：时间下面一行，账号 ID 很长时折行。 */
+.alert-actor {
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.alert-ack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.alert-ack-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 结果未知：按钮上面一句黄色的。 */
+.alert-ack-unknown {
+  color: #5f4100;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.alert-card .po-card-title {
+  font-size: 17px;
+}
+
+.alert-card .alert-ack {
+  align-self: stretch;
+  margin-top: 8px;
+}
+
+.alerts-decision-intro {
+  margin: 0;
+  font-size: 14px;
+}
+
+.alerts-decision-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.alerts-decision-error {
+  margin-top: 8px;
+}
+
+/* 哪个平台 220px，原因占余下。 */
+.alerts-decision-grid {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  align-items: start;
+  gap: 16px 20px;
+}
+
+.alerts-decision-grid > .field {
+  min-width: 0;
+}
+
+/* 手机（断点同外壳）：卡片里的按钮占满一行；记决定的各格上下排，记下决定占满一行（AlertsPhone）。 */
+@media (max-width: 640px) {
+  .alert-ack-buttons {
+    flex-direction: column;
+  }
+
+  .alert-ack-buttons .btn {
+    width: 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .sku-section.alerts-decision {
+    padding: 16px;
+  }
+
+  .alerts-decision-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .alerts-decision-grid .field select,
+  .alerts-decision-grid .field input {
+    height: 48px;
+    font-size: 16px;
+  }
+
+  .alerts-decision-form .button-row,
+  .alerts-decision-form .button-row .btn {
+    width: 100%;
+  }
+
+  .alerts-decision-form .button-row .btn {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}
