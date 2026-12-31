@@ -47,6 +47,35 @@ import {
 } from "./audit";
 import { SERVICE_UNAVAILABLE } from "./session";
 import { ALLOCATION_CHANGES_PATH, POOLS_PATH, notLoadedText, type PoolChannel } from "./stock";
+import type { Text } from "../lib/lang";
+import { pathFor } from "../lib/router";
+import {
+  ALL_ACTIONS,
+  OPS_ACTIONS,
+  OPS_ACTION_NAMES,
+  OPS_FIELD_LABELS,
+  PLATFORM_OPS_LOG_PATH,
+  fetchPlatformOps,
+  isSystemEntry,
+  opsActionFromSelect,
+  opsActionText,
+  opsChangeRows,
+  opsDetailRows,
+  opsEmptyText,
+  opsSkuIds,
+  opsTarget,
+  platformOpsHref,
+  platformOpsPath,
+  readOpsLogEntry,
+  readOpsLogPage,
+  readOpsQuery,
+  type OpsChangeRow,
+  type OpsContext,
+  type OpsDetailRow,
+  type OpsLogEntry,
+} from "./audit";
+import { stockSkuHref } from "./catalog";
+import { platformOrderHref } from "./platformOrders";
 
 // --- 小工具 ---
 
@@ -741,5 +770,800 @@ describe("列表状态", () => {
     const second = goNext(loaded(firstPage(), null, { items: [1], next_cursor: "42" }));
     const later = auditArrived(startAuditLoad<CatalogChange>(second, 2), 2, okResult([], null));
     expect(isEmptyFirstPage(later)).toBe(false);
+  });
+});
+
+// ======================================================================================
+// 平台运营日志（CORE-TASK-166）
+// ======================================================================================
+
+const ROW_ID = "por_01JG7Z4K8N1R5T9W2Y6B0D3F7K";
+const ALERT_ID = "alr_01JG7Z4K8N1R5T9W2Y6B0D3F7M";
+const RUN_ID = "rec_01JG7Z4K8N1R5T9W2Y6B0D3F7N";
+const TENANT_ID = "ten_01JG7Z4K8N1R5T9W2Y6B0D3F7P";
+const ALL_AVAILABLE = {
+  read_models: "available",
+  read_stock: "available",
+  write_stock: "available",
+  read_orders: "available",
+  webhook: "available",
+};
+
+const OPS_CONTEXT: OpsContext = { channels: CHANNELS, codes: new Map([[SKU_ID, "DEMO-TEE-BLK-M"]]) };
+
+function rawOps(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 12,
+    action: "connection_mode_changed",
+    object_type: "channel",
+    object_id: SHOPEE,
+    before: { channel_id: SHOPEE, status: "active", mode: "manual", capabilities: ALL_AVAILABLE },
+    after: { channel_id: SHOPEE, status: "active", mode: "auto", capabilities: ALL_AVAILABLE },
+    reason: "Manual check done",
+    actor_ref: "adm_1",
+    actor_role: "stock_admin",
+    request_id: "req_3",
+    created_at: "2026-12-30T01:58:21.000000Z",
+    ...extra,
+  };
+}
+
+function opsEntry(extra: Record<string, unknown> = {}): OpsLogEntry {
+  const entry = readOpsLogEntry(rawOps(extra));
+  if (entry === null) throw new Error("示例记录没有解析出来");
+  return entry;
+}
+
+/** 改动写成一行字（中文）：前改为后，或只有之后。 */
+function changeZh(rows: readonly OpsChangeRow[]): string[] {
+  return rows.map((row) =>
+    row.kind === "pair" ? `${row.label.zh}：${row.before.zh} 改为 ${row.after.zh}` : `${row.label.zh}：${row.value.zh}`,
+  );
+}
+
+/** 详情写成“名称|之前|之后”，变了的后面加星号。 */
+function detailZh(rows: readonly OpsDetailRow[]): string[] {
+  return rows.map((row) => `${row.label.zh}|${row.before.zh}|${row.after.zh}${row.changed ? "*" : ""}`);
+}
+
+function text(zh: string, en: string): Text {
+  return { zh, en };
+}
+
+describe("运营日志：读一页的路径与记录的解析", () => {
+  it("action 可不带，游标原样作 after，limit 50", () => {
+    expect(platformOpsPath(null, null)).toBe(`${PLATFORM_OPS_LOG_PATH}?limit=${String(PAGE_LIMIT)}`);
+    expect(platformOpsPath("write_pause_set", "9")).toBe(
+      `${PLATFORM_OPS_LOG_PATH}?action=write_pause_set&limit=${String(PAGE_LIMIT)}&after=9`,
+    );
+    expect(afterOf(platformOpsPath(null, "a+b"))).toBe("a+b");
+  });
+
+  it("解析一条：id 换成十进制文本，前后值原样留着", () => {
+    const page = readOpsLogPage({ items: [rawOps()], next_cursor: "12" });
+    expect(page).toEqual({
+      items: [
+        {
+          id: "12",
+          action: "connection_mode_changed",
+          objectType: "channel",
+          objectId: SHOPEE,
+          before: rawOps().before,
+          after: rawOps().after,
+          reason: "Manual check done",
+          actorRef: "adm_1",
+          actorRole: "stock_admin",
+          requestId: "req_3",
+          createdAt: "2026-12-30T01:58:21.000000Z",
+        },
+      ],
+      nextCursor: "12",
+    });
+  });
+
+  it("before 或 after 为 null 都收", () => {
+    expect(opsEntry({ before: null }).before).toBeNull();
+    expect(opsEntry({ after: null }).after).toBeNull();
+  });
+
+  it("actor_ref、actor_role、request_id 为空（作业写的）都收，算系统自动", () => {
+    const entry = opsEntry({ actor_ref: null, actor_role: null, request_id: null });
+    expect(entry).toMatchObject({ actorRef: null, actorRole: null, requestId: null });
+    expect(isSystemEntry(entry)).toBe(true);
+    expect(isSystemEntry(opsEntry())).toBe(false);
+  });
+
+  it("object_type 与 object_id 为空都收（空串也当作空）", () => {
+    expect(opsEntry({ object_type: null, object_id: null })).toMatchObject({ objectType: null, objectId: null });
+    expect(opsEntry({ object_type: "", object_id: "" })).toMatchObject({ objectType: null, objectId: null });
+  });
+
+  it.each([
+    ["items 不是数组", { items: {}, next_cursor: null }],
+    ["next_cursor 是数字", { items: [], next_cursor: 1 }],
+    ["没有 id", { items: [rawOps({ id: null })], next_cursor: null }],
+    ["action 为空", { items: [rawOps({ action: "" })], next_cursor: null }],
+    ["before 是数组", { items: [rawOps({ before: [] })], next_cursor: null }],
+    ["after 是文本", { items: [rawOps({ after: "x" })], next_cursor: null }],
+    ["object_type 是数字", { items: [rawOps({ object_type: 3 })], next_cursor: null }],
+    ["object_id 是对象", { items: [rawOps({ object_id: {} })], next_cursor: null }],
+    ["actor_ref 是数字", { items: [rawOps({ actor_ref: 1 })], next_cursor: null }],
+    ["request_id 是布尔", { items: [rawOps({ request_id: true })], next_cursor: null }],
+    ["没有 created_at", { items: [rawOps({ created_at: undefined })], next_cursor: null }],
+    ["data 不是对象", "x"],
+  ])("形状不对整页为 null（读失败）：%s", (_, data) => {
+    expect(readOpsLogPage(data)).toBeNull();
+  });
+});
+
+describe("运营日志：十六种做了什么", () => {
+  const TABLE: readonly [string, string, string][] = [
+    ["write_pause_set", "暂停自动写平台", "Pause automatic updates"],
+    ["write_pause_cleared", "恢复自动写平台", "Resume automatic updates"],
+    ["review_hold_set", "标成待核对", "Put under review"],
+    ["review_hold_cleared", "解除待核对", "Release review"],
+    ["manual_check_recorded", "记人工核对", "Record manual check"],
+    ["manual_quota_confirmed", "确认配额已生效", "Confirm quota"],
+    ["known_discrepancy_marked", "记已知差异", "Record known discrepancy"],
+    ["held_order_closed", "关闭待处理单", "Close held order"],
+    ["attention_cleared", "清除标记", "Clear flag"],
+    ["alert_acknowledged", "确认告警", "Acknowledge alert"],
+    ["incident_decision", "继续卖或先停售的决定", "Decision to keep or stop selling"],
+    ["reconciliation_started", "发起对账", "Start reconciliation"],
+    ["connection_authorized", "平台授权", "Authorize connection"],
+    ["connection_disconnected", "断开连接", "Disconnect"],
+    ["connection_mode_changed", "切换模式", "Switch mode"],
+    ["connection_status_changed", "连接状态变化", "Connection status changed"],
+  ];
+
+  it("表里正好十六种，与下拉的先后相同", () => {
+    expect(OPS_ACTIONS).toEqual(TABLE.map(([action]) => action));
+    expect(Object.keys(OPS_ACTION_NAMES).sort()).toEqual([...OPS_ACTIONS].sort());
+  });
+
+  it.each(TABLE)("%s 写 %s / %s", (action, zh, en) => {
+    expect(opsActionText(action)).toEqual({ zh, en });
+  });
+
+  it("认不出的照原文", () => {
+    expect(opsActionText("something_new")).toEqual({ zh: "something_new", en: "something_new" });
+    expect(opsActionText("toString")).toEqual({ zh: "toString", en: "toString" });
+  });
+
+  it("下拉的全部", () => {
+    expect(ALL_ACTIONS).toEqual({ zh: "全部", en: "All" });
+  });
+});
+
+describe("运营日志：action 与查询串互转", () => {
+  it("只收十六种之一", () => {
+    for (const action of OPS_ACTIONS) {
+      expect(readOpsQuery(`?action=${action}`)).toBe(action);
+      expect(readOpsQuery(new URL(platformOpsHref(action), "https://admin.invalid").search)).toBe(action);
+    }
+  });
+
+  it.each(["", "?action=", "?action=bogus", "?action=WRITE_PAUSE_SET", "?other=write_pause_set"])(
+    "别的当作全部：%s",
+    (search) => {
+      expect(readOpsQuery(search)).toBeNull();
+    },
+  );
+
+  it("全部不带查询串；请求也不带 action", () => {
+    const base = pathFor("auditPlatformOps");
+    expect(platformOpsHref(null)).toBe(base);
+    expect(platformOpsHref("held_order_closed")).toBe(`${base}?action=held_order_closed`);
+    const path = platformOpsPath(readOpsQuery("?action=bogus"), null);
+    expect(new URL(path, "https://admin.invalid").searchParams.has("action")).toBe(false);
+  });
+
+  it("下拉的值：空串与认不出的都是全部", () => {
+    expect(opsActionFromSelect("")).toBeNull();
+    expect(opsActionFromSelect("bogus")).toBeNull();
+    expect(opsActionFromSelect("alert_acknowledged")).toBe("alert_acknowledged");
+  });
+
+  it("空状态：全部与筛选后的两句", () => {
+    expect(opsEmptyText(null)).toEqual({ zh: "还没有平台运营日志。", en: "No platform operations yet." });
+    expect(opsEmptyText("write_pause_set")).toEqual({ zh: "没有这种操作的记录。", en: "No records of this operation." });
+  });
+});
+
+describe("运营日志：哪一个", () => {
+  it("平台入口：写平台名，链到连接页；没读到平台名为 null（写 ID）", () => {
+    expect(opsTarget(opsEntry(), OPS_CONTEXT)).toEqual({
+      kind: "channel",
+      channelId: SHOPEE,
+      name: text("Shopee", "Shopee"),
+      href: pathFor("connections"),
+    });
+    expect(opsTarget(opsEntry(), { channels: [], codes: new Map() })).toMatchObject({ kind: "channel", name: null });
+  });
+
+  it("SKU：写编码，链到配额页，下面写前后值里 channel_id 的平台", () => {
+    const entry = opsEntry({
+      action: "review_hold_set",
+      object_type: "sku",
+      object_id: SKU_ID,
+      before: { channel_id: TIKTOK, sku_id: SKU_ID, review_hold: false, review_reason: null },
+      after: { channel_id: TIKTOK, sku_id: SKU_ID, review_hold: true, review_reason: "readback_mismatch" },
+    });
+    expect(opsTarget(entry, OPS_CONTEXT)).toEqual({
+      kind: "sku",
+      skuId: SKU_ID,
+      code: "DEMO-TEE-BLK-M",
+      channel: { channelId: TIKTOK, name: text("TikTok Shop", "TikTok Shop") },
+      href: stockSkuHref(SKU_ID),
+    });
+    // 编码与平台名都没读到：两样都写 ID。
+    expect(opsTarget(entry, { channels: [], codes: new Map() })).toMatchObject({
+      code: null,
+      channel: { channelId: TIKTOK, name: null },
+    });
+  });
+
+  it("平台订单：写看订单，链到订单详情", () => {
+    const entry = opsEntry({ action: "held_order_closed", object_type: "platform_order", object_id: ROW_ID });
+    expect(opsTarget(entry, OPS_CONTEXT)).toEqual({ kind: "order", href: platformOrderHref(ROW_ID) });
+  });
+
+  it("租户（暂停与恢复）：全部平台", () => {
+    const entry = opsEntry({ action: "write_pause_set", object_type: "tenant", object_id: TENANT_ID });
+    expect(opsTarget(entry, OPS_CONTEXT)).toEqual({ kind: "allPlatforms" });
+  });
+
+  it("告警：告警两个字、种类的名称与 ID", () => {
+    const entry = opsEntry({
+      action: "alert_acknowledged",
+      object_type: "alert",
+      object_id: ALERT_ID,
+      before: null,
+      after: { alert_id: ALERT_ID, kind: "auth_failed", acked_at: "2026-12-30T02:00:00.000000Z" },
+    });
+    expect(opsTarget(entry, OPS_CONTEXT)).toEqual({
+      kind: "alert",
+      text: text("告警 · 平台授权失效", "Alert · Platform authorization failed"),
+      id: ALERT_ID,
+    });
+    expect(opsTarget(opsEntry({ object_type: "alert", object_id: ALERT_ID, before: null, after: null }), OPS_CONTEXT)).toEqual({
+      kind: "alert",
+      text: text("告警", "Alert"),
+      id: ALERT_ID,
+    });
+  });
+
+  it("对账：对账与 ID", () => {
+    const entry = opsEntry({ object_type: "reconciliation", object_id: RUN_ID });
+    expect(opsTarget(entry, OPS_CONTEXT)).toEqual({ kind: "reconciliation", id: RUN_ID });
+  });
+
+  it("两项为空：写减号", () => {
+    expect(opsTarget(opsEntry({ object_type: null, object_id: null }), OPS_CONTEXT)).toEqual({ kind: "none" });
+  });
+
+  it("认不出的：类型与 ID 原文；只有一项的也照原文", () => {
+    expect(opsTarget(opsEntry({ object_type: "pool", object_id: POOL_ID }), OPS_CONTEXT)).toEqual({
+      kind: "raw",
+      objectType: "pool",
+      objectId: POOL_ID,
+    });
+    expect(opsTarget(opsEntry({ object_type: "channel", object_id: null }), OPS_CONTEXT)).toEqual({
+      kind: "raw",
+      objectType: "channel",
+      objectId: null,
+    });
+  });
+});
+
+describe("运营日志：字段的名称", () => {
+  // 契约 §3.2 白名单里的全部键。
+  const WHITELIST = [
+    "paused",
+    "channel_id",
+    "sku_id",
+    "review_hold",
+    "review_reason",
+    "checked_from",
+    "checked_until",
+    "found_discrepancy",
+    "manual_confirmed_quota",
+    "platform_order_row_id",
+    "platform_line_id",
+    "known_discrepancy",
+    "stage",
+    "attention",
+    "attention_code",
+    "alert_id",
+    "kind",
+    "acked_at",
+    "decision",
+    "run_id",
+    "trigger",
+    "status",
+    "mode",
+    "capabilities",
+  ];
+
+  it.each(WHITELIST)("%s 有中英名称", (field) => {
+    const label = OPS_FIELD_LABELS[field];
+    expect(label).toBeDefined();
+    expect(label?.zh).not.toBe("");
+    expect(label?.en).not.toBe("");
+    expect(label?.zh).not.toBe(field);
+  });
+
+  it("详情里几个 ID 与入口、SKU 的名称", () => {
+    expect(OPS_FIELD_LABELS.channel_id).toEqual({ zh: "平台", en: "Platform" });
+    expect(OPS_FIELD_LABELS.sku_id).toEqual({ zh: "SKU", en: "SKU" });
+    expect(OPS_FIELD_LABELS.platform_order_row_id).toEqual({ zh: "平台订单 ID", en: "Platform order ID" });
+    expect(OPS_FIELD_LABELS.alert_id).toEqual({ zh: "告警 ID", en: "Alert ID" });
+    expect(OPS_FIELD_LABELS.run_id).toEqual({ zh: "对账 ID", en: "Reconciliation ID" });
+    expect(OPS_FIELD_LABELS.platform_line_id).toEqual({ zh: "平台行 ID", en: "Platform line ID" });
+  });
+});
+
+describe("运营日志：十六种的改动与详情", () => {
+  it("write_pause_set", () => {
+    const entry = opsEntry({
+      action: "write_pause_set",
+      object_type: "tenant",
+      object_id: TENANT_ID,
+      before: { paused: false },
+      after: { paused: true },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["自动写平台已暂停：否 改为 是"]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual(["自动写平台已暂停|否|是*"]);
+    expect(opsChangeRows(entry, OPS_CONTEXT)).toEqual([
+      { kind: "pair", label: text("自动写平台已暂停", "Automatic updates paused"), before: text("否", "no"), after: text("是", "yes") },
+    ]);
+  });
+
+  it("write_pause_cleared", () => {
+    const entry = opsEntry({
+      action: "write_pause_cleared",
+      object_type: "tenant",
+      object_id: TENANT_ID,
+      before: { paused: true },
+      after: { paused: false },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["自动写平台已暂停：是 改为 否"]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual(["自动写平台已暂停|是|否*"]);
+  });
+
+  it("review_hold_set：入口与 SKU 只在详情写", () => {
+    const entry = opsEntry({
+      action: "review_hold_set",
+      object_type: "sku",
+      object_id: SKU_ID,
+      before: { review_reason: null, review_hold: false, sku_id: SKU_ID, channel_id: TIKTOK },
+      after: { review_reason: "readback_mismatch", review_hold: true, sku_id: SKU_ID, channel_id: TIKTOK },
+      actor_ref: null,
+      actor_role: null,
+      request_id: null,
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual([
+      "待核对：否 改为 是",
+      "为什么：无 改为 读到的和写的不一样",
+    ]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      "平台|TikTok Shop|TikTok Shop",
+      "SKU|DEMO-TEE-BLK-M|DEMO-TEE-BLK-M",
+      "待核对|否|是*",
+      "为什么|无|读到的和写的不一样*",
+    ]);
+    expect(opsChangeRows(entry, OPS_CONTEXT)[1]).toMatchObject({
+      label: text("为什么", "Why"),
+      before: text("无", "none"),
+      after: text("读到的和写的不一样", "Reading differs from what was sent"),
+    });
+  });
+
+  it("review_hold_cleared", () => {
+    const entry = opsEntry({
+      action: "review_hold_cleared",
+      object_type: "sku",
+      object_id: SKU_ID,
+      before: { channel_id: SHOPEE, sku_id: SKU_ID, review_hold: true, review_reason: "reconcile_discrepancy" },
+      after: { channel_id: SHOPEE, sku_id: SKU_ID, review_hold: false, review_reason: null },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["待核对：是 改为 否", "为什么：对账对不上 改为 无"]);
+    // SKU 编码与平台名没读到：写 ID。
+    expect(detailZh(opsDetailRows(entry, { channels: [], codes: new Map() })).slice(0, 2)).toEqual([
+      `平台|${SHOPEE}|${SHOPEE}`,
+      `SKU|${SKU_ID}|${SKU_ID}`,
+    ]);
+  });
+
+  it("manual_check_recorded：之前为空，列表只写有没有差异", () => {
+    const entry = opsEntry({
+      action: "manual_check_recorded",
+      object_type: "channel",
+      object_id: SHOPEE,
+      before: null,
+      after: {
+        found_discrepancy: false,
+        checked_until: "2026-12-30T01:00:00.000000Z",
+        checked_from: "2026-12-29T01:00:00.000000Z",
+        channel_id: SHOPEE,
+      },
+    });
+    expect(opsChangeRows(entry, OPS_CONTEXT)).toEqual([
+      { kind: "single", label: text("有没有差异", "Differences found"), value: text("没有", "No") },
+    ]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      "平台|—|Shopee",
+      "核对从（UTC+8）|—|2026-12-29 09:00:00",
+      "核对到（UTC+8）|—|2026-12-30 09:00:00",
+      "有没有差异|—|没有",
+    ]);
+  });
+
+  it("manual_quota_confirmed：从没确认过的写无", () => {
+    const entry = opsEntry({
+      action: "manual_quota_confirmed",
+      object_type: "sku",
+      object_id: SKU_ID,
+      before: { channel_id: SHOPEE, sku_id: SKU_ID, manual_confirmed_quota: 6 },
+      after: { channel_id: SHOPEE, sku_id: SKU_ID, manual_confirmed_quota: 8 },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["确认的配额：6 改为 8"]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      "平台|Shopee|Shopee",
+      "SKU|DEMO-TEE-BLK-M|DEMO-TEE-BLK-M",
+      "确认的配额|6|8*",
+    ]);
+    const first = opsEntry({
+      action: "manual_quota_confirmed",
+      object_type: "sku",
+      object_id: SKU_ID,
+      before: { channel_id: SHOPEE, sku_id: SKU_ID, manual_confirmed_quota: null },
+      after: { channel_id: SHOPEE, sku_id: SKU_ID, manual_confirmed_quota: 8 },
+    });
+    expect(changeZh(opsChangeRows(first, OPS_CONTEXT))).toEqual(["确认的配额：无 改为 8"]);
+    // 与原值相同也照写一条：没有变了的字段，列表写减号（空数组）。
+    const same = opsEntry({
+      action: "manual_quota_confirmed",
+      object_type: "sku",
+      object_id: SKU_ID,
+      before: { channel_id: SHOPEE, sku_id: SKU_ID, manual_confirmed_quota: 8 },
+      after: { channel_id: SHOPEE, sku_id: SKU_ID, manual_confirmed_quota: 8 },
+    });
+    expect(opsChangeRows(same, OPS_CONTEXT)).toEqual([]);
+  });
+
+  it("known_discrepancy_marked", () => {
+    const entry = opsEntry({
+      action: "known_discrepancy_marked",
+      object_type: "platform_order",
+      object_id: ROW_ID,
+      before: { platform_order_row_id: ROW_ID, platform_line_id: "L1", known_discrepancy: false },
+      after: { platform_order_row_id: ROW_ID, platform_line_id: "L1", known_discrepancy: true },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["已知差异：没有 改为 有"]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      `平台订单 ID|${ROW_ID}|${ROW_ID}`,
+      "平台行 ID|L1|L1",
+      "已知差异|没有|有*",
+    ]);
+  });
+
+  it("held_order_closed：请求编号是事件 ID，照原文", () => {
+    const entry = opsEntry({
+      action: "held_order_closed",
+      object_type: "platform_order",
+      object_id: ROW_ID,
+      before: { platform_order_row_id: ROW_ID, stage: "held" },
+      after: { platform_order_row_id: ROW_ID, stage: "cancelled" },
+      request_id: "pev_01JG7Z4K8N1R5T9W2Y6B0D3F7Q",
+    });
+    expect(entry.requestId).toBe("pev_01JG7Z4K8N1R5T9W2Y6B0D3F7Q");
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["阶段：待处理 改为 已取消"]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([`平台订单 ID|${ROW_ID}|${ROW_ID}`, "阶段|待处理|已取消*"]);
+  });
+
+  it("attention_cleared：标记用 flagName（阶段当 committed），错误码只在详情写", () => {
+    const entry = opsEntry({
+      action: "attention_cleared",
+      object_type: "platform_order",
+      object_id: ROW_ID,
+      before: { platform_order_row_id: ROW_ID, attention: "missing_platform_id", attention_code: null },
+      after: { platform_order_row_id: ROW_ID, attention: null, attention_code: null },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["标记：没有单据 ID 改为 无"]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      `平台订单 ID|${ROW_ID}|${ROW_ID}`,
+      "标记|没有单据 ID|无*",
+      "错误码|无|无",
+    ]);
+    const rejected = opsEntry({
+      action: "attention_cleared",
+      object_type: "platform_order",
+      object_id: ROW_ID,
+      before: { platform_order_row_id: ROW_ID, attention: "core_rejected", attention_code: "INSUFFICIENT_STOCK" },
+      after: { platform_order_row_id: ROW_ID, attention: null, attention_code: null },
+    });
+    expect(changeZh(opsChangeRows(rejected, OPS_CONTEXT))).toEqual(["标记：库存账没有接受 改为 无"]);
+    expect(detailZh(opsDetailRows(rejected, OPS_CONTEXT))[2]).toBe("错误码|INSUFFICIENT_STOCK|无*");
+  });
+
+  it("alert_acknowledged：ID、种类与时间只在详情写，列表没有可写的", () => {
+    const entry = opsEntry({
+      action: "alert_acknowledged",
+      object_type: "alert",
+      object_id: ALERT_ID,
+      before: null,
+      after: { alert_id: ALERT_ID, kind: "auth_failed", acked_at: "2026-12-30T02:00:00.000000Z" },
+    });
+    expect(opsChangeRows(entry, OPS_CONTEXT)).toEqual([]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      `告警 ID|—|${ALERT_ID}`,
+      "告警种类|—|平台授权失效",
+      "确认时间（UTC+8）|—|2026-12-30 10:00:00",
+    ]);
+  });
+
+  it("incident_decision：channel_id 为 null 的写无", () => {
+    const entry = opsEntry({
+      action: "incident_decision",
+      object_type: "channel",
+      object_id: SHOPEE,
+      before: null,
+      after: { decision: "stop_selling", channel_id: SHOPEE },
+    });
+    expect(opsChangeRows(entry, OPS_CONTEXT)).toEqual([
+      { kind: "single", label: text("决定", "Decision"), value: text("先停售", "Stop selling") },
+    ]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual(["平台|—|Shopee", "决定|—|先停售"]);
+    const both = opsEntry({
+      action: "incident_decision",
+      object_type: null,
+      object_id: null,
+      before: null,
+      after: { decision: "continue_selling", channel_id: null },
+    });
+    expect(changeZh(opsChangeRows(both, OPS_CONTEXT))).toEqual(["决定：继续卖"]);
+    expect(detailZh(opsDetailRows(both, OPS_CONTEXT))).toEqual(["平台|—|无", "决定|—|继续卖"]);
+  });
+
+  it("reconciliation_started", () => {
+    const entry = opsEntry({
+      action: "reconciliation_started",
+      object_type: "reconciliation",
+      object_id: RUN_ID,
+      before: null,
+      after: { run_id: RUN_ID, trigger: "manual" },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["怎么发起：人工"]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([`对账 ID|—|${RUN_ID}`, "怎么发起|—|人工"]);
+    const scheduled = opsEntry({ before: null, after: { run_id: RUN_ID, trigger: "scheduled" } });
+    expect(changeZh(opsChangeRows(scheduled, OPS_CONTEXT))).toEqual(["怎么发起：每天自动"]);
+  });
+
+  it("connection_authorized：之前是空对象的权限写没有", () => {
+    const entry = opsEntry({
+      action: "connection_authorized",
+      before: { channel_id: SHOPEE, status: "not_connected", mode: "manual", capabilities: {} },
+      after: {
+        channel_id: SHOPEE,
+        status: "active",
+        mode: "manual",
+        capabilities: { ...ALL_AVAILABLE, webhook: "pending" },
+      },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual([
+      "连接：没有连接 改为 已连接",
+      "权限：没有 改为 4 项可用",
+    ]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      "平台|Shopee|Shopee",
+      "模式|人工模式|人工模式",
+      "连接|没有连接|已连接*",
+      "权限|没有|4 项可用*",
+    ]);
+    expect(opsChangeRows(entry, OPS_CONTEXT)[1]).toMatchObject({
+      label: text("权限", "Permissions"),
+      before: text("没有", "None"),
+      after: text("4 项可用", "4 available"),
+    });
+  });
+
+  it("connection_disconnected：断开之后是空对象", () => {
+    const entry = opsEntry({
+      action: "connection_disconnected",
+      before: { channel_id: SHOPEE, status: "active", mode: "manual", capabilities: ALL_AVAILABLE },
+      after: { channel_id: SHOPEE, status: "not_connected", mode: "manual", capabilities: {} },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual([
+      "连接：已连接 改为 没有连接",
+      "权限：5 项可用 改为 没有",
+    ]);
+  });
+
+  it("connection_mode_changed：权限前后一样写几项可用，列表不写；键的先后不影响", () => {
+    const entry = opsEntry({
+      action: "connection_mode_changed",
+      before: { mode: "manual", status: "active", capabilities: ALL_AVAILABLE, channel_id: SHOPEE },
+      after: { capabilities: ALL_AVAILABLE, channel_id: SHOPEE, mode: "auto", status: "active" },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["模式：人工模式 改为 自动模式"]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      "平台|Shopee|Shopee",
+      "模式|人工模式|自动模式*",
+      "连接|已连接|已连接",
+      "权限|5 项可用|5 项可用",
+    ]);
+    expect(opsDetailRows(entry, OPS_CONTEXT)[1]).toEqual({
+      label: text("模式", "Mode"),
+      before: text("人工模式", "Manual mode"),
+      after: text("自动模式", "Automatic mode"),
+      changed: true,
+    });
+  });
+
+  it("connection_status_changed：作业写的", () => {
+    const entry = opsEntry({
+      action: "connection_status_changed",
+      before: { channel_id: TIKTOK, status: "active", mode: "auto", capabilities: ALL_AVAILABLE },
+      after: { channel_id: TIKTOK, status: "auth_failed", mode: "auto", capabilities: ALL_AVAILABLE },
+      object_id: TIKTOK,
+      actor_ref: null,
+      actor_role: null,
+      request_id: null,
+    });
+    expect(isSystemEntry(entry)).toBe(true);
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["连接：已连接 改为 授权失效"]);
+    expect(opsChangeRows(entry, OPS_CONTEXT)[0]).toMatchObject({
+      before: text("已连接", "Connected"),
+      after: text("授权失效", "Authorization failed"),
+    });
+  });
+
+  it("权限两边都有而不一样：逐项写名称与值；详情写全部项、变了的加粗", () => {
+    const entry = opsEntry({
+      action: "connection_authorized",
+      before: { channel_id: SHOPEE, status: "active", mode: "manual", capabilities: { ...ALL_AVAILABLE, write_stock: "pending" } },
+      after: {
+        channel_id: SHOPEE,
+        status: "active",
+        mode: "manual",
+        capabilities: { ...ALL_AVAILABLE, webhook: "unavailable" },
+      },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual([
+      "往平台写库存：申请中 改为 可用",
+      "收平台通知：可用 改为 不可用",
+    ]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      "平台|Shopee|Shopee",
+      "模式|人工模式|人工模式",
+      "连接|已连接|已连接",
+      "读平台商品|可用|可用",
+      "读平台库存|可用|可用",
+      "往平台写库存|申请中|可用*",
+      "读平台订单|可用|可用",
+      "收平台通知|可用|不可用*",
+    ]);
+  });
+});
+
+describe("运营日志：缺的、为空的与白名单之外的", () => {
+  it("键在而值为 null 写无；这一边没有这个键写减号", () => {
+    const entry = opsEntry({
+      action: "write_pause_set",
+      object_type: "tenant",
+      object_id: TENANT_ID,
+      before: { paused: false },
+      after: { paused: true, review_reason: null },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["自动写平台已暂停：否 改为 是", "为什么：— 改为 无"]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual(["自动写平台已暂停|否|是*", "为什么|—|无"]);
+  });
+
+  it("前后都为空：没有可写的，详情也没有字段", () => {
+    const entry = opsEntry({ before: null, after: null });
+    expect(opsChangeRows(entry, OPS_CONTEXT)).toEqual([]);
+    expect(opsDetailRows(entry, OPS_CONTEXT)).toEqual([]);
+  });
+
+  it("只有之前：前改为减号", () => {
+    const entry = opsEntry({ before: { paused: true }, after: null });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual(["自动写平台已暂停：是 改为 —"]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual(["自动写平台已暂停|是|—"]);
+  });
+
+  it("白名单之外的字段写原字段名、值照原文，不丢；认得的字段值认不出的照原文", () => {
+    const entry = opsEntry({
+      action: "write_pause_set",
+      before: { paused: false, extra_note: "old", nested: { a: 1 }, stage: "weird" },
+      after: { paused: true, extra_note: "new", nested: { a: 1 }, stage: "weird" },
+    });
+    expect(changeZh(opsChangeRows(entry, OPS_CONTEXT))).toEqual([
+      "自动写平台已暂停：否 改为 是",
+      "extra_note：old 改为 new",
+    ]);
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual([
+      "自动写平台已暂停|否|是*",
+      "阶段|weird|weird",
+      "extra_note|old|new*",
+      'nested|{"a":1}|{"a":1}',
+    ]);
+    expect(opsChangeRows(entry, OPS_CONTEXT)[1]).toEqual({
+      kind: "pair",
+      label: text("extra_note", "extra_note"),
+      before: text("old", "old"),
+      after: text("new", "new"),
+    });
+  });
+
+  it("时间不合格式照原文", () => {
+    const entry = opsEntry({ before: null, after: { acked_at: "not-a-time" } });
+    expect(detailZh(opsDetailRows(entry, OPS_CONTEXT))).toEqual(["确认时间（UTC+8）|—|not-a-time"]);
+  });
+});
+
+describe("fetchPlatformOps", () => {
+  const skuEntry = rawOps({
+    action: "manual_quota_confirmed",
+    object_type: "sku",
+    object_id: SKU_ID,
+    before: { channel_id: SHOPEE, sku_id: SKU_ID, manual_confirmed_quota: 6 },
+    after: { channel_id: SHOPEE, sku_id: SKU_ID, manual_confirmed_quota: 8 },
+  });
+
+  it("先读这一页（action 与游标原样传），再读池与 SKU 编码", async () => {
+    const urls: string[] = [];
+    const data = { items: [skuEntry, rawOps()], next_cursor: "11" };
+    const fetch = fakeFetch([ok(data), ok(poolsData()), ok({ skus: [rawSku(SKU_ID, "DEMO-TEE-BLK-M")] })], urls);
+    const result = await fetchPlatformOps("manual_quota_confirmed", "20", { fetch });
+    expect(urls).toEqual([
+      platformOpsPath("manual_quota_confirmed", "20"),
+      POOLS_PATH,
+      `/api/v1/admin/skus?ids=${SKU_ID}`,
+    ]);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+    expect(result.page.nextCursor).toBe("11");
+    expect(result.page.items).toHaveLength(2);
+    expect(result.page.codes.get(SKU_ID)).toBe("DEMO-TEE-BLK-M");
+    expect(result.page.channels.map((channel) => channel.channelId)).toEqual([SHOPEE]);
+  });
+
+  it("平台名与编码没读到：照样给列表（页面写 ID）", async () => {
+    const urls: string[] = [];
+    const data = { items: [skuEntry], next_cursor: null };
+    const result = await fetchPlatformOps(null, null, { fetch: fakeFetch([ok(data), "network", "network"], urls) });
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+    expect(result.page.channels).toEqual([]);
+    expect(result.page.codes.size).toBe(0);
+  });
+
+  it("这一页没有 SKU：不读编码", async () => {
+    const urls: string[] = [];
+    const result = await fetchPlatformOps(null, null, {
+      fetch: fakeFetch([ok({ items: [rawOps()], next_cursor: null }), ok(poolsData())], urls),
+    });
+    expect(result.kind).toBe("ok");
+    expect(urls).toHaveLength(2);
+  });
+
+  it("200 而形状不对当作读失败，不读池", async () => {
+    const urls: string[] = [];
+    const result = await fetchPlatformOps(null, null, {
+      fetch: fakeFetch([ok({ items: [rawOps({ before: "x" })], next_cursor: null })], urls),
+    });
+    expect(result).toEqual({ kind: "failed", text: notLoadedText(SERVICE_UNAVAILABLE), requestId: "req_ok" });
+    expect(urls).toHaveLength(1);
+  });
+
+  it("网络错误是读失败", async () => {
+    const result = await fetchPlatformOps(null, null, { fetch: fakeFetch(["network"], []) });
+    expect(result).toMatchObject({ kind: "failed", text: notLoadedText(NETWORK_ERROR_TEXT) });
+  });
+
+  it("要换编码的 SKU：对象与前后值里的 sku_id，去重", () => {
+    const entries = [opsEntry(skuEntry), opsEntry({ before: { sku_id: OTHER_SKU_ID }, after: { sku_id: SKU_ID } })];
+    expect(opsSkuIds(entries)).toEqual([SKU_ID, OTHER_SKU_ID]);
   });
 });
