@@ -5622,3 +5622,49 @@ a:focus-visible {
     padding: 0;
   }
 }
+
+/* --- 清除标记与记已知差异（CORE-TASK-183；外观照 docs/design/admin-platforms/ 的 OrderFlag、OrderFlagPhone 与 OpsStates 里
+   清除标记与记已知差异的几格）；这张单有个标记一块沿用 sku-section 与 notice，对话框沿用 confirm-dialog 与 pause-dialog-body，
+   结果未知的两个按钮沿用 po-held-unknown --- */
+
+/* 这张单有个标记：提示下面的清除标记。 */
+.po-flag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+/* 买了什么最后一栏的记已知差异：文字样子的按钮，不折行。 */
+.btn-link.po-mark {
+  min-height: 22px;
+  margin: 0;
+  white-space: nowrap;
+}
+
+/* 手机卡片最下面的已知差异标记或记已知差异。 */
+.po-card-mark {
+  margin-top: 8px;
+}
+
+.btn.po-mark-card {
+  width: 100%;
+}
+
+/* 结果未知：提示、用同一提交重试与放弃这次提交、放弃之后会重新读取的一句。 */
+.po-ops-unknown {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.po-ops-unknown .po-hint {
+  margin: 0;
+}
+
+/* 手机（断点同外壳）：清除标记占满一行（OrderFlagPhone）。 */
+@media (max-width: 640px) {
+  .po-flag-actions .btn {
+    width: 100%;
+  }
+}
