@@ -6626,7 +6626,7 @@ tasks:
     purpose: >-
       按 docs/ADMIN_FRONTEND.md 0.11（Kelvin 2026-12-31 随视觉稿批准） 第 2.5 节的详情页上的标记，契约 5.10 的改正事件。只读；读 GET platform-orders/{platform_order_row_id}（在 /api/v1/admin 下），它的每个事件带 corrects_event_row_id（CORE-TASK-161，不是改正事件为 null）。改正按钮与表单拆成 CORE-TASK-186，本任务不给按钮。
       外观照 Kelvin 2026-12-31 确认的视觉稿 docs/design/admin-amend-models-ops/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md，图定稿之后改的几处也在那里；名字以 En 结尾的是英文） 的 OrderAmend、OrderAmendPhone 的经过一块，AmendmentStates 的改正之后还是没生效、改正的那一条不在列表里两格；这几处的改正按钮不画。
-      一，api/platformOrders.ts 的事件解析加 corrects_event_row_id，缺这一键或类型不对的照这个模块已有的做法当作读失败。api/manualEvents.test.ts 与别的测试里手写的 OrderEvent 例子补这一键，别的不改。
+      一，api/platformOrders.ts 的事件解析加 corrects_event_row_id，缺这一键或类型不对的照这个模块已有的做法当作读失败。api/manualEvents.test.ts 与 api/orderOps.test.ts（CORE-TASK-183）里手写的 OrderEvent 例子补这一键，别的不改。
       二，新模块 api/eventCorrections.ts，纯函数按 corrects_event_row_id 把事件连起来。序号是这个事件在接口给的事件列表里的位置，从 1 起；桌面加第几条一列，手机写在动作前面。
       三，改正事件写改正的是第 n 条；被改正的事件按改正它的那一条的 result 写：applied 写已改正，见第 n 条（已处理），ignored 写已改正，见第 n 条（不用处理），attention 写改正过，第 n 条也没生效（用错误色，不能读成已经解决），别的值写已改正，见第 n 条，后面照 resultLabel 写结果。结果的名称沿用 api/platformOrders.ts 现有的，不另起设计旧文字里的已生效、已忽略。
       四，第 n 条是页内链接：点了滚到那一条并把焦点移过去，不改网址。桌面的表格与手机的卡片都在页面里、由样式藏掉一份，两份的 id 要不同，跳到正显示的那一份。指向的事件不在列表里时只写改正的那一条与它的 ID，没有链接，不报错。
@@ -6654,6 +6654,7 @@ tasks:
       - frontend/src/api/platformOrders.ts
       - frontend/src/api/platformOrders.test.ts
       - frontend/src/api/manualEvents.test.ts
+      - frontend/src/api/orderOps.test.ts
       - frontend/src/pages/platformOrders/PlatformOrderPage.tsx
       - frontend/src/styles.css
     allowed_commands:
