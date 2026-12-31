@@ -2,6 +2,7 @@
 // 读池与总览的一页、把回答解析成行，待生效、超额与待核对的标记，页内按 SKU 编码筛选，翻页与重新读取时丢掉迟到的回答。
 // 单个 SKU 的配额页（第 2.2 节“SKU 详情与配额”一行，第 4.2、4.3、5.3 节；契约 §3.1 改配额）：只读这一个 SKU，
 // 改配额的正文、格式检查与预览，两种冲突的自动重读，被拒与保存成功的提示，平台商品与配额变更记录的解析。
+// 入口一格另带最近写过去、最近读到与上次确认的时间（CORE-TASK-150 加的键），两个平台那一块用（api/skuPlatform.ts）。
 // 判断都是导出的纯函数（stock.test.ts），页面只接线。
 
 import { NETWORK_ERROR_TEXT, errorText } from "../lib/errorText";
@@ -124,6 +125,27 @@ export interface ChannelColumn {
   readonly mode: string | null;
 }
 
+/** 最近一次往平台写这个 SKU（CORE-TASK-150 的 `last_publish`）。 */
+export interface LastPublish {
+  readonly targetQuantity: number;
+  /** 平台回答的数；没有回答为 null。 */
+  readonly platformQuantity: number | null;
+  /** `confirmed`、`failed`、`unknown`、`unsupported`、`platform_controlled`；认不得的照原文显示。 */
+  readonly result: string;
+  readonly errorCode: string | null;
+  /** 服务端原文。 */
+  readonly publishedAt: string;
+}
+
+/** 最近一次从平台读回这个 SKU（`last_read`）；`platformQuantity` 为空当作没读到数。 */
+export interface LastRead {
+  readonly platformQuantity: number | null;
+  readonly targetQuantity: number | null;
+  readonly result: string;
+  /** 服务端原文。 */
+  readonly readAt: string;
+}
+
 /** 一个 SKU 在一个入口上的数；没有配额行的入口配额与已售未扣为 0。 */
 export interface ChannelCell {
   readonly channelId: string;
@@ -135,6 +157,11 @@ export interface ChannelCell {
   /** 解除待核对要原样带回（CORE-TASK-147）。 */
   readonly reviewSince: string | null;
   readonly manualConfirmedQuota: number | null;
+  /** 上次确认已生效的时间（服务端原文）；没有为 null。 */
+  readonly manualConfirmedAt: string | null;
+  /** 没有记录为 null。 */
+  readonly lastPublish: LastPublish | null;
+  readonly lastRead: LastRead | null;
   /** 待生效。 */
   readonly awaiting: boolean;
 }
@@ -177,14 +204,51 @@ interface RawCell {
   readonly reviewHold: boolean;
   readonly reviewSince: string | null;
   readonly manualConfirmedQuota: number | null;
+  readonly manualConfirmedAt: string | null;
+  readonly lastPublish: LastPublish | null;
+  readonly lastRead: LastRead | null;
+}
+
+function isIntOrNull(value: unknown): value is number | null {
+  return value === null || isInt(value);
+}
+
+// 下面两个：没有记录（null 或不带这个键）为 null，形状不对为 undefined。
+function readLastPublish(value: unknown): LastPublish | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value)) return undefined;
+  const { target_quantity, platform_quantity, result, error_code, published_at } = value;
+  if (!isInt(target_quantity) || !isIntOrNull(platform_quantity) || !isText(result)) return undefined;
+  if (!isTextOrNull(error_code) || !isText(published_at)) return undefined;
+  return {
+    targetQuantity: target_quantity,
+    platformQuantity: platform_quantity,
+    result,
+    errorCode: error_code,
+    publishedAt: published_at,
+  };
+}
+
+function readLastRead(value: unknown): LastRead | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value)) return undefined;
+  const { platform_quantity, target_quantity, result, read_at } = value;
+  if (!isIntOrNull(platform_quantity) || !isIntOrNull(target_quantity)) return undefined;
+  if (!isText(result) || !isText(read_at)) return undefined;
+  return { platformQuantity: platform_quantity, targetQuantity: target_quantity, result, readAt: read_at };
 }
 
 function readCell(value: unknown): RawCell | null {
   if (!isRecord(value)) return null;
   const { channel_id, platform, status, quota, pending, review_hold, review_since, manual_confirmed_quota } = value;
+  const confirmedAt = value.manual_confirmed_at ?? null;
   if (!isText(channel_id) || !isTextOrNull(platform) || !isText(status)) return null;
   if (!isInt(quota) || !isInt(pending) || typeof review_hold !== "boolean") return null;
-  if (!isTextOrNull(review_since) || !(manual_confirmed_quota === null || isInt(manual_confirmed_quota))) return null;
+  if (!isTextOrNull(review_since) || !isIntOrNull(manual_confirmed_quota)) return null;
+  if (!isTextOrNull(confirmedAt)) return null;
+  const lastPublish = readLastPublish(value.last_publish);
+  const lastRead = readLastRead(value.last_read);
+  if (lastPublish === undefined || lastRead === undefined) return null;
   return {
     channelId: channel_id,
     platform,
@@ -194,6 +258,9 @@ function readCell(value: unknown): RawCell | null {
     reviewHold: review_hold,
     reviewSince: review_since,
     manualConfirmedQuota: manual_confirmed_quota,
+    manualConfirmedAt: confirmedAt,
+    lastPublish,
+    lastRead,
   };
 }
 
@@ -289,6 +356,9 @@ function toCell(column: ChannelColumn, raw: RawCell | undefined): ChannelCell {
       reviewHold: false,
       reviewSince: null,
       manualConfirmedQuota: null,
+      manualConfirmedAt: null,
+      lastPublish: null,
+      lastRead: null,
       awaiting: false,
     };
   }
@@ -300,6 +370,9 @@ function toCell(column: ChannelColumn, raw: RawCell | undefined): ChannelCell {
     reviewHold: raw.reviewHold,
     reviewSince: raw.reviewSince,
     manualConfirmedQuota: raw.manualConfirmedQuota,
+    manualConfirmedAt: raw.manualConfirmedAt,
+    lastPublish: raw.lastPublish,
+    lastRead: raw.lastRead,
     awaiting: awaitingConfirmation(column.mode, raw.quota, raw.manualConfirmedQuota),
   };
 }
@@ -1152,9 +1225,11 @@ export async function postAllocation(
 // --- 页面状态：读这个 SKU、表单与提交的结果 ---
 
 /**
- * 读这个 SKU 的缘由：打开页面；点“重新读取”；保存成功后读回；两种冲突之后自动重读。
+ * 读这个 SKU 的缘由：打开页面；点“重新读取”；保存成功后读回；两种冲突之后自动重读；
+ * 两个平台那一块（确认已生效、解除待核对，CORE-TASK-184）提交之后或放弃之后重读。
+ * 最后一种同“重新读取”合并改配额的表单，但不动改配额的提示（冲突的并排照旧）。
  */
-export type ReadPurpose = "open" | "reload" | "saved" | "conflict";
+export type ReadPurpose = "open" | "reload" | "saved" | "conflict" | "platform";
 
 export type SkuStatus = { readonly kind: "loading" } | { readonly kind: "ok" } | { readonly kind: "notFound" } | ReadFailure;
 
@@ -1230,7 +1305,7 @@ export function skuPageReducer(state: SkuPageState, action: SkuPageAction): SkuP
   switch (action.type) {
     case "read": {
       let outcome = state.outcome;
-      if (outcome.kind === "conflict") {
+      if (outcome.kind === "conflict" && action.purpose !== "platform") {
         // 冲突后（再）重读：回到正在重读；点“重新读取”则以这次读到的为准，不再并排。
         outcome = action.purpose === "conflict" ? { ...outcome, stage: { kind: "rereading" } } : NO_OUTCOME;
       }

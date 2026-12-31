@@ -3,7 +3,8 @@
 // 正文、预览、冲突、提示与解析都在 api/stock.ts 的纯函数里，这里只接线。桌面的配额是表格，手机上同一张表由
 // styles.css 排成一条一条；下面两块桌面是表格、手机是列表。
 // 外观照 docs/design/admin-stock/ 的 SkuAllocation、SkuAllocationPhone、SkuConflict、SkuConflictPhone、SkuAllocationStates；
-// 样式在 styles.css。解除待核对与确认已生效（CORE-TASK-147）、平台读数（CORE-TASK-148）不在这里；右上角的看流水
+// 样式在 styles.css。改配额与平台商品之间是两个平台现在的情况（CORE-TASK-184，SkuPlatformPanel.tsx）：那边的提交在路上
+// 或结果未知时改配额不能提交，反过来也一样；那边提交之后重读这个 SKU，不冲掉改配额表单里没保存的内容。右上角的看流水
 // 链到流水页（CORE-TASK-176，api/ledger.ts 拼网址）。
 
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
@@ -84,6 +85,7 @@ import {
   type SubmissionState,
 } from "../../lib/submission";
 import { MYT_LABEL } from "../../lib/time";
+import { SkuPlatformPanel, usePlatformOps } from "./SkuPlatformPanel";
 
 export const SKU_ALLOCATION_TITLE: Text = { zh: "SKU 配额", en: "SKU quota" };
 
@@ -733,6 +735,9 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
     });
   }
 
+  // 两个平台各自的确认已生效与解除待核对；提交之后与放弃之后重读这个 SKU（合并改配额的表单）。
+  const platform = usePlatformOps(() => loadSku("platform", false));
+
   function loadListings(pager: PagerState) {
     listingsSeq.current += 1;
     const seq = listingsSeq.current;
@@ -803,6 +808,8 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
     const { sku, form } = state;
     if (sku === null || form === null || saveBlocked(state)) return;
     if (submission.phase === "submitting" || submission.phase === "waiting") return;
+    // 两个平台那一块的提交在路上或结果未知。
+    if (platform.locked) return;
     if (resendsSentBody(submission) && sentBody !== null) {
       void send(sentBody, submission);
       return;
@@ -822,7 +829,7 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
   }
 
   function change(form: AllocationForm) {
-    if (isLocked(submission)) return;
+    if (isLocked(submission) || platform.locked) return;
     // 键发出过（确定未生效、会话类拒绝之后）再改内容就换新键。
     setSubmission((current) => (isLocked(current) ? current : edit(current)));
     dispatch({ type: "edit", form });
@@ -908,8 +915,9 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
 
   const { sku, form } = state;
   const row = sku.row;
-  const locked = isLocked(submission);
-  const blocked = saveBlocked(state);
+  // 两个平台那一块的提交在路上或结果未知时，改配额的字段只读、按钮不能点。
+  const locked = isLocked(submission) || platform.locked;
+  const blocked = saveBlocked(state) || platform.locked;
   const diff = readyConflict(state);
   const errors = state.showErrors ? formErrors(sku, form) : null;
   const preview = previewUnallocated(sku, form);
@@ -992,7 +1000,7 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
               </div>
             )}
             {blocked ? (
-              // 在读这个 SKU，或冲突后还没重读到：按钮不能点。
+              // 在读这个 SKU，冲突后还没重读到，或两个平台那一块挡着：按钮不能点。
               <SubmitButton label={label} busy busyLabel={label} />
             ) : (
               <SubmitButton label={label} submission={submission} onAbandon={startAbandon} />
@@ -1000,6 +1008,12 @@ export function SkuAllocationPage({ skuId, onNavigate }: SkuAllocationPageProps)
           </div>
         </form>
       </section>
+
+      <SkuPlatformPanel
+        sku={sku}
+        handle={platform}
+        blocked={isLocked(submission) || state.reading !== null}
+      />
 
       <ListingsBlock
         sku={sku}
