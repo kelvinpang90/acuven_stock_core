@@ -4265,6 +4265,45 @@ a:focus-visible {
   overflow-wrap: anywhere;
 }
 
+/* 经过里的改正（OrderAmend、OrderAmendPhone）：改正的是第 n 条、已改正见第 n 条；改正过、第 n 条也没生效用错误色
+   （AmendmentStates）；改正的那一条不在列表里只写它的 ID。 */
+.po-correction {
+  font-size: 13px;
+}
+
+.po-correction a {
+  color: #0843cc;
+}
+
+.po-correction a:hover {
+  color: #0a1433;
+}
+
+.po-correction-alert {
+  color: #8f1d13;
+  font-weight: 600;
+}
+
+.po-correction-id {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 点了第 n 条跳到的那一条。 */
+.po-event-row {
+  scroll-margin: 16px;
+}
+
+.po-event-row:focus {
+  outline: 3px solid #0b57ff;
+  outline-offset: -3px;
+}
+
+.po-event-row:focus > th,
+.po-event-row:focus > td {
+  background: #e6eeff;
+}
+
 /* 这张单要处理：三个按钮三栏，各有一句说明（PlatformOrderHeld）。 */
 .po-held-actions {
   display: flex;

@@ -7,13 +7,27 @@
 // 有标记的已确认单照样给；登记成功的提示里也给。能登记什么由 api/manualEvents.ts 的 nextActions 判。
 // 已确认且有标记的单，上面换成这张单有个标记一块与清除标记；已确认的单每行没记过的给记已知差异（CORE-TASK-183，
 // OrderFlagPanel）。两种操作之一在路上或结果未知时，这张订单别的写操作（含登记下一步）都不能点。
+// 经过的每一条有序号（桌面第几条一列，手机写在动作前面）；改正事件写改正的是第 n 条，被改正的写已改正（CORE-TASK-164，
+// api/eventCorrections.ts）。第 n 条是页内链接：滚到那一条、焦点移过去，不改网址；表格与卡片各有一份 id，
+// 链接都指向自己那一份，点的是正显示的那份，跳到的也是。外观照 docs/design/admin-amend-models-ops/ 的 OrderAmend、
+// OrderAmendPhone 与 AmendmentStates 的两格，改正按钮不画（CORE-TASK-186）。
 // 判断、解析与每条的内容都在 api/platformOrders.ts 与 api/orderOps.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-counts-orders/ 的 PlatformOrder、PlatformOrderPhone、PlatformOrderHeld、PlatformOrderHeldPhone
 // 与 PlatformOrderStates 里标记、三个操作的结果、平台自动更新的单与读取的几格；有标记的已确认单照 docs/design/admin-platforms/
 // 的 OrderFlag、OrderFlagPhone 与 OpsStates 里清除标记与记已知差异的几格。
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 
+import {
+  ENTRY_COLUMN,
+  entryText,
+  eventAnchorId,
+  eventCorrections,
+  numberedAction,
+  type AnchorVariant,
+  type CorrectionNote,
+  type EventCorrection,
+} from "../../api/eventCorrections";
 import { CODES_NOT_LOADED, channelName, fetchSkusByIds, type PlatformChannel } from "../../api/listings";
 import {
   nextButton,
@@ -454,7 +468,60 @@ function ResultBadge({ row }: { readonly row: EventRow }) {
   return <span className={`badge badge-${row.result.tone}`}>{t(row.result.text)}</span>;
 }
 
-function EventsTable({ rows }: { readonly rows: readonly EventRow[] }) {
+/** 滚到那一条并把焦点移过去；不改网址。 */
+function jumpTo(id: string) {
+  const target = document.getElementById(id);
+  if (target === null) return;
+  target.scrollIntoView({ block: "center" });
+  target.focus({ preventScroll: true });
+}
+
+/** 第 n 条：指向同一份（表格或卡片）里的那一条。 */
+function EntryLink({ variant, seq }: { readonly variant: AnchorVariant; readonly seq: number }) {
+  const { t } = useLang();
+  const id = eventAnchorId(variant, seq);
+  function onClick(event: MouseEvent<HTMLAnchorElement>) {
+    event.preventDefault();
+    jumpTo(id);
+  }
+  return (
+    <a href={`#${id}`} onClick={onClick}>
+      {t(entryText(seq))}
+    </a>
+  );
+}
+
+/** 改正的是第 n 条、已改正见第 n 条；指向的事件不在列表里只写它的 ID。 */
+function CorrectionText({ note, variant }: { readonly note: CorrectionNote; readonly variant: AnchorVariant }) {
+  const { t } = useLang();
+  if (note.kind === "id") {
+    return (
+      <div className="po-correction-id">
+        {t(note.label)}
+        <span className="import-code">{note.eventRowId}</span>
+      </div>
+    );
+  }
+  return (
+    <div className={note.alert ? "po-correction po-correction-alert" : "po-correction"}>
+      {t(note.before)}
+      <EntryLink variant={variant} seq={note.target} />
+      {t(note.after)}
+    </div>
+  );
+}
+
+interface EventsProps {
+  readonly rows: readonly EventRow[];
+  /** 与 `rows` 一一对应。 */
+  readonly marks: readonly EventCorrection[];
+}
+
+function markAt(marks: readonly EventCorrection[], index: number): EventCorrection {
+  return marks[index] ?? { seq: index + 1, corrects: null, correctedBy: null };
+}
+
+function EventsTable({ rows, marks }: EventsProps) {
   const { t } = useLang();
   return (
     <div className="table-card po-lines-table-card">
@@ -462,6 +529,7 @@ function EventsTable({ rows }: { readonly rows: readonly EventRow[] }) {
         <table className="sku-table po-detail-table po-events-table">
           <thead>
             <tr>
+              <th scope="col">{t(ENTRY_COLUMN)}</th>
               <th scope="col">{t(withMyt(RECEIVED))}</th>
               <th scope="col">{t(EVENT)}</th>
               <th scope="col">{t(SOURCE)}</th>
@@ -470,23 +538,31 @@ function EventsTable({ rows }: { readonly rows: readonly EventRow[] }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
-              <tr key={row.event.eventRowId}>
-                <th scope="row" className="nowrap">
-                  <TimeText value={row.event.receivedAt} />
-                </th>
-                <td className="nowrap">
-                  <b>{t(row.action)}</b>
-                </td>
-                <td className="nowrap">{t(row.source)}</td>
-                <td className="nowrap">
-                  <ResultBadge row={row} />
-                </td>
-                <td className="po-event-details">
-                  <EventDetails row={row} />
-                </td>
-              </tr>
-            ))}
+            {rows.map((row, index) => {
+              const mark = markAt(marks, index);
+              return (
+                <tr key={row.event.eventRowId} id={eventAnchorId("table", mark.seq)} tabIndex={-1} className="po-event-row">
+                  <th scope="row" className="nowrap">
+                    {mark.seq}
+                  </th>
+                  <td className="nowrap">
+                    <TimeText value={row.event.receivedAt} />
+                  </td>
+                  <td className="nowrap">
+                    <b>{t(row.action)}</b>
+                    {mark.corrects !== null && <CorrectionText note={mark.corrects} variant="table" />}
+                  </td>
+                  <td className="nowrap">{t(row.source)}</td>
+                  <td className="nowrap">
+                    <ResultBadge row={row} />
+                  </td>
+                  <td className="po-event-details">
+                    <EventDetails row={row} />
+                    {mark.correctedBy !== null && <CorrectionText note={mark.correctedBy} variant="table" />}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -494,25 +570,30 @@ function EventsTable({ rows }: { readonly rows: readonly EventRow[] }) {
   );
 }
 
-function EventCards({ rows }: { readonly rows: readonly EventRow[] }) {
+function EventCards({ rows, marks }: EventsProps) {
   const { t } = useLang();
   return (
     <ul className="po-cards po-detail-cards">
-      {rows.map((row) => (
-        <li key={row.event.eventRowId} className="po-card">
-          <div className="po-card-head">
-            <b className="po-card-title">{t(row.action)}</b>
-            <ResultBadge row={row} />
-          </div>
-          <div className="po-card-sub">
-            <TimeText value={row.event.receivedAt} />
-            {` · ${t(row.source)}`}
-          </div>
-          <div className="po-event-details po-card-details">
-            <EventDetails row={row} />
-          </div>
-        </li>
-      ))}
+      {rows.map((row, index) => {
+        const mark = markAt(marks, index);
+        return (
+          <li key={row.event.eventRowId} id={eventAnchorId("card", mark.seq)} tabIndex={-1} className="po-card po-event-row">
+            <div className="po-card-head">
+              <b className="po-card-title">{t(numberedAction(mark.seq, row.action))}</b>
+              <ResultBadge row={row} />
+            </div>
+            <div className="po-card-sub">
+              <TimeText value={row.event.receivedAt} />
+              {` · ${t(row.source)}`}
+            </div>
+            <div className="po-event-details po-card-details">
+              {mark.corrects !== null && <CorrectionText note={mark.corrects} variant="card" />}
+              <EventDetails row={row} />
+              {mark.correctedBy !== null && <CorrectionText note={mark.correctedBy} variant="card" />}
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -817,6 +898,7 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
   const { order, channels } = view;
   const notice = orderNotice(order);
   const rows = eventRows(order.events, order.stage);
+  const corrections = eventCorrections(order.events);
   const codes = state.codes;
   // 有能登记的动作、入口启用中才给登记下一步。
   const button = nextButton(order, channels);
@@ -911,8 +993,8 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
           <>
             <p className="po-hint">{t(OLDEST_FIRST)}</p>
             <div className="po-block">
-              <EventsTable rows={rows} />
-              <EventCards rows={rows} />
+              <EventsTable rows={rows} marks={corrections} />
+              <EventCards rows={rows} marks={corrections} />
             </div>
           </>
         )}
