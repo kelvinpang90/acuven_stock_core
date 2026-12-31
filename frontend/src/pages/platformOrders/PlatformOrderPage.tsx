@@ -5,9 +5,12 @@
 // 桌面是表格，手机每行、每条一张卡片。人工登记成功后过来的，标题下面先写登记的结果（CORE-TASK-142）。
 // 右上角的登记下一步（CORE-TASK-180）：有能登记的动作、入口启用中才给，待处理时是白底（主按钮留给重试或继续处理），
 // 有标记的已确认单照样给；登记成功的提示里也给。能登记什么由 api/manualEvents.ts 的 nextActions 判。
-// 判断、解析与每条的内容都在 api/platformOrders.ts 的纯函数里，这里只接线。
+// 已确认且有标记的单，上面换成这张单有个标记一块与清除标记；已确认的单每行没记过的给记已知差异（CORE-TASK-183，
+// OrderFlagPanel）。两种操作之一在路上或结果未知时，这张订单别的写操作（含登记下一步）都不能点。
+// 判断、解析与每条的内容都在 api/platformOrders.ts 与 api/orderOps.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-counts-orders/ 的 PlatformOrder、PlatformOrderPhone、PlatformOrderHeld、PlatformOrderHeldPhone
-// 与 PlatformOrderStates 里标记、三个操作的结果、平台自动更新的单与读取的几格。
+// 与 PlatformOrderStates 里标记、三个操作的结果、平台自动更新的单与读取的几格；有标记的已确认单照 docs/design/admin-platforms/
+// 的 OrderFlag、OrderFlagPhone 与 OpsStates 里清除标记与记已知差异的几格。
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -19,6 +22,29 @@ import {
   takeRegistered,
   type RegisteredNotice,
 } from "../../api/manualEvents";
+import {
+  MARK_BUTTON,
+  abandonOps,
+  busyTarget,
+  closeOpsDialog,
+  editOpsField,
+  flagPanel,
+  lineMark,
+  openOps,
+  openOpsDialog,
+  opsAfterReread,
+  opsAnswered,
+  opsBusy,
+  opsFieldError,
+  opsFieldValue,
+  opsUnknown,
+  postOrderOp,
+  resendOps,
+  startOps,
+  writesLocked,
+  type OpsState,
+  type OpsTarget,
+} from "../../api/orderOps";
 import {
   HELD_REPLAYED,
   INITIAL_ORDER,
@@ -32,6 +58,7 @@ import {
   fetchOrder,
   heldAfterReread,
   heldAnswered,
+  heldControls,
   heldStep,
   lineSkuCell,
   lineSkuIds,
@@ -57,6 +84,7 @@ import {
   type OrderLine,
   type OrderNotice,
   type OrderState,
+  type OrderSummary,
 } from "../../api/platformOrders";
 import { recoverFromCsrfFailed, requestRelogin, sessionRejection } from "../../api/session";
 import { Notice, TimeText } from "../../components/display";
@@ -65,6 +93,7 @@ import type { Answer } from "../../lib/request";
 import { MYT_LABEL } from "../../lib/time";
 import { navigateOnPlainClick } from "../catalog/SkuPage";
 import { HeldOrderPanel, HeldOutcomeNotice } from "./HeldOrderPanel";
+import { MarkLineButton, OpsDialog, OpsNotices, OrderFlagPanel } from "./OrderFlagPanel";
 import { PLATFORM_ORDERS_TITLE, StageBadge } from "./PlatformOrdersPage";
 
 export const PLATFORM_ORDER_TITLE: Text = { zh: "平台订单", en: "Platform order" };
@@ -142,18 +171,30 @@ function OrderNoticeBlock({ notice }: { readonly notice: OrderNotice }) {
   );
 }
 
-/** 登记下一步（CORE-TASK-180）：待处理是白底，主按钮留给重试或继续处理。 */
+/**
+ * 登记下一步（CORE-TASK-180）：待处理是白底，主按钮留给重试或继续处理。清除标记或记已知差异在路上、结果未知时
+ * 换成不能点的按钮（CORE-TASK-183）。
+ */
 interface NextLinkProps {
   readonly button: "primary" | "plain";
   readonly href: string;
+  readonly disabled: boolean;
   readonly onNavigate: (to: string) => void;
 }
 
-function NextLink({ button, href, onNavigate }: NextLinkProps) {
+function NextLink({ button, href, disabled, onNavigate }: NextLinkProps) {
   const { t } = useLang();
+  const className = button === "primary" ? "btn btn-primary po-next" : "btn po-next";
+  if (disabled) {
+    return (
+      <button type="button" className={className} disabled>
+        {t(REGISTER_NEXT)}
+      </button>
+    );
+  }
   return (
     <a
-      className={button === "primary" ? "btn btn-primary po-next" : "btn po-next"}
+      className={className}
       href={href}
       onClick={navigateOnPlainClick(href, onNavigate)}
     >
@@ -213,6 +254,16 @@ interface LinesProps {
   readonly onNavigate: (to: string) => void;
 }
 
+/** 已知差异一格：记过的标已知差异，已确认而没记过的给记已知差异（CORE-TASK-183）。 */
+interface MarksProps {
+  readonly order: OrderSummary;
+  /** 这张订单的写操作锁着。 */
+  readonly locked: boolean;
+  /** 记已知差异在路上的那一行。 */
+  readonly busyLine: string | null;
+  readonly onMark: (lineId: string) => void;
+}
+
 function LineSku({ line, codes, onNavigate, className }: Omit<LinesProps, "lines"> & { readonly line: OrderLine; readonly className: string }) {
   const { t } = useLang();
   const cell = lineSkuCell(line, codes);
@@ -238,13 +289,28 @@ function ItemCell({ line }: { readonly line: OrderLine }) {
   );
 }
 
-function DiscrepancyBadge({ line }: { readonly line: OrderLine }) {
+function LineMarkCell({ line, variant, marks }: { readonly line: OrderLine; readonly variant: "table" | "card"; readonly marks: MarksProps }) {
   const { t } = useLang();
-  // 接口不给已知差异的说明文字，只标出来。
-  return line.knownDiscrepancy ? <span className="badge badge-info">{t(KNOWN_DISCREPANCY)}</span> : null;
+  switch (lineMark(marks.order, line)) {
+    case "marked":
+      // 接口不给已知差异的说明文字，只标出来。
+      return <span className="badge badge-info">{t(KNOWN_DISCREPANCY)}</span>;
+    case "markable":
+      return (
+        <MarkLineButton
+          label={MARK_BUTTON}
+          variant={variant}
+          locked={marks.locked}
+          busy={marks.busyLine === line.platformLineId}
+          onClick={() => marks.onMark(line.platformLineId)}
+        />
+      );
+    case "none":
+      return null;
+  }
 }
 
-function LinesTable({ lines, codes, onNavigate }: LinesProps) {
+function LinesTable({ lines, codes, onNavigate, marks }: LinesProps & { readonly marks: MarksProps }) {
   const { t } = useLang();
   return (
     <div className="table-card po-lines-table-card">
@@ -288,8 +354,8 @@ function LinesTable({ lines, codes, onNavigate }: LinesProps) {
                 <td className="num">{line.cancelledQty}</td>
                 <td className="num">{line.quotaTaken}</td>
                 <td className="num">{line.quotaReturned}</td>
-                <td>
-                  <DiscrepancyBadge line={line} />
+                <td className="nowrap">
+                  <LineMarkCell line={line} variant="table" marks={marks} />
                 </td>
               </tr>
             ))}
@@ -300,7 +366,7 @@ function LinesTable({ lines, codes, onNavigate }: LinesProps) {
   );
 }
 
-function LineCards({ lines, codes, onNavigate }: LinesProps) {
+function LineCards({ lines, codes, onNavigate, marks }: LinesProps & { readonly marks: MarksProps }) {
   const { t } = useLang();
   return (
     <ul className="po-cards po-detail-cards">
@@ -312,7 +378,6 @@ function LineCards({ lines, codes, onNavigate }: LinesProps) {
             </b>
             <span className="po-card-qty">{t(unitsText(line.quantity))}</span>
           </div>
-          <DiscrepancyBadge line={line} />
           <dl className="po-card-grid">
             <div>
               <dt>{t(LINE_ID)}</dt>
@@ -337,6 +402,11 @@ function LineCards({ lines, codes, onNavigate }: LinesProps) {
               <dd>{line.quotaReturned}</dd>
             </div>
           </dl>
+          {lineMark(marks.order, line) !== "none" && (
+            <div className="po-card-mark">
+              <LineMarkCell line={line} variant="card" marks={marks} />
+            </div>
+          )}
         </li>
       ))}
     </ul>
@@ -462,6 +532,8 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
   // 三个操作共用的提交键与得到回答后的一句；重新读取时也留着（读取中不显示这一块）。
   const [held, setHeld] = useState<HeldSubmission>(() => openHeld());
   const [outcome, setOutcome] = useState<HeldOutcome>(NO_HELD_OUTCOME);
+  // 清除标记与记已知差异共用的提交键、对话框里填的内容与得到回答后的一句（CORE-TASK-183）。
+  const [ops, setOps] = useState<OpsState>(() => openOps());
   const latest = useRef(state);
   const alive = useRef(true);
   // 人工登记带过来的一句：只在同一张订单显示；打开时就从 api/manualEvents.ts 取走，只显示这一次。
@@ -500,10 +572,13 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
     });
   }, [platformOrderRowId]);
 
-  /** 读到订单之后：不是待处理就收起这一块；等着重读的那一句照读到的阶段写出来。 */
+  /**
+   * 读到订单之后：不是待处理就收起这一块；等着重读的那一句照读到的阶段写出来；放弃过的记已知差异那一行已经记过了就丢掉说明。
+   */
   function settleHeld(order: OrderDetail) {
     setHeld((current) => heldAfterReread(current, order));
     setOutcome((current) => settleHeldOutcome(current, order));
+    setOps((current) => opsAfterReread(current, order));
   }
 
   function reload() {
@@ -567,6 +642,8 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
 
   /** 发出一个操作（或同键重发），处理 csrf_failed 与 REQUEST_IN_PROGRESS，直到得出这次的结果。 */
   async function runHeld(operation: HeldOperation) {
+    // 清除标记或记已知差异在路上、结果未知时不发。
+    if (writesLocked(ops)) return;
     const started = startHeld(held, operation);
     if (started === null) return;
     // 提示在下一次操作时去掉。
@@ -605,6 +682,82 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
 
   function retrySame() {
     if (held.operation !== null) void runHeld(held.operation);
+  }
+
+  /** 清除标记或记已知差异：发出（或同键重发），处理 csrf_failed 与 REQUEST_IN_PROGRESS，直到得出这次的结果。 */
+  async function sendOps(from: OpsState) {
+    let current = from;
+    setOps(current);
+    for (;;) {
+      const sent = current.sent;
+      if (sent === null) return;
+      const key = current.submission.key;
+      let answer = await postOrderOp(platformOrderRowId, sent, key);
+      if (!alive.current) return;
+      if (sessionRejection(answer) === "csrf") {
+        const recovery = await recoverFromCsrfFailed();
+        if (recovery.kind === "switched") {
+          // 别的标签页换了账号：不以另一个人的身份重发，重载（第 3.3 节）。
+          window.location.reload();
+          return;
+        }
+        if (!alive.current) return;
+        if (recovery.kind === "resend") answer = await postOrderOp(platformOrderRowId, sent, key);
+        if (!alive.current) return;
+      }
+      if (sessionRejection(answer) === "relogin") requestRelogin();
+      const result = opsAnswered(current, answer);
+      current = result.state;
+      setOps(current);
+      if (current.submission.phase === "waiting") {
+        await delay((current.submission.retryAfterSeconds ?? 1) * 1000);
+        if (!alive.current) return;
+        current = resendOps(current);
+        setOps(current);
+        continue;
+      }
+      if (result.notFound) {
+        seq.current += 1;
+        const mine = seq.current;
+        setState((s) => ({ ...s, seq: mine, view: { kind: "notFound" } }));
+        return;
+      }
+      const order = result.order;
+      if (order !== null) {
+        // 先用回答里的订单换掉整页，再重新读取。
+        seq.current += 1;
+        codesSeq.current += 1;
+        const mine = seq.current;
+        const mineCodes = codesSeq.current;
+        const replaced = orderReplaced(latest.current, mine, mineCodes, order);
+        setState(replaced.state);
+        if (replaced.readCodes) readCodes(mine, mineCodes, order);
+      }
+      if (result.reread) refresh();
+      return;
+    }
+  }
+
+  /** 对话框里点确认，或结果未知时用同一提交重试；内容不合格标在字段下面、不发请求。 */
+  function confirmOps() {
+    const start = startOps(ops);
+    if (start.kind === "blocked") return;
+    if (start.kind === "invalid") {
+      setOps(start.state);
+      return;
+    }
+    void sendOps(start.state);
+  }
+
+  function showOpsDialog(target: OpsTarget) {
+    if (writesLocked(ops, heldControls(held).locked)) return;
+    setOps((current) => openOpsDialog(current, target));
+  }
+
+  function discardOps() {
+    // 放弃：解锁、换新键，填的内容留着；重新读取，先看订单变了没有。
+    setOps((current) => abandonOps(current));
+    refresh();
   }
 
   /** 只重读编码：订单照样显示。 */
@@ -668,7 +821,18 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
   // 有能登记的动作、入口启用中才给登记下一步。
   const button = nextButton(order, channels);
   const nextHref = registerNextHref(order.platformOrderRowId);
-  const nextLink = button === null ? null : <NextLink button={button} href={nextHref} onNavigate={onNavigate} />;
+  // 清除标记或记已知差异在路上、结果未知时，别的写操作（含登记下一步）都不能点。
+  const locked = writesLocked(ops, heldControls(held).locked);
+  const opsTarget = busyTarget(ops);
+  const marks: MarksProps = {
+    order,
+    locked,
+    busyLine: opsTarget?.kind === "mark" ? opsTarget.lineId : null,
+    onMark: (lineId) => showOpsDialog({ kind: "mark", lineId }),
+  };
+  const panel = flagPanel(order);
+  const nextLink =
+    button === null ? null : <NextLink button={button} href={nextHref} disabled={locked} onNavigate={onNavigate} />;
 
   return (
     <>
@@ -683,10 +847,19 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
       {registered !== null && (
         <RegisteredNoticeBlock
           notice={registered}
-          next={button === null ? null : <NextLink button={button} href={nextHref} onNavigate={onNavigate} />}
+          next={
+            button === null ? null : <NextLink button={button} href={nextHref} disabled={locked} onNavigate={onNavigate} />
+          }
         />
       )}
       <HeldOutcomeNotice outcome={outcome} onNavigate={onNavigate} />
+      <OpsNotices
+        outcome={ops.outcome}
+        unknown={opsUnknown(ops)}
+        requestId={ops.submission.last?.requestId ?? null}
+        onRetrySame={confirmOps}
+        onDiscard={discardOps}
+      />
       {order.stage === "held" ? (
         <HeldOrderPanel
           order={order}
@@ -695,6 +868,13 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
           onRetrySame={retrySame}
           onReload={refresh}
           onNavigate={onNavigate}
+        />
+      ) : panel !== null ? (
+        <OrderFlagPanel
+          panel={panel}
+          locked={locked}
+          busy={opsTarget?.kind === "clear"}
+          onClear={() => showOpsDialog({ kind: "clear" })}
         />
       ) : (
         notice !== null && <OrderNoticeBlock notice={notice} />
@@ -716,8 +896,8 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
           <p className="po-hint">{t(NO_LINES)}</p>
         ) : (
           <div className="po-block">
-            <LinesTable lines={order.lines} codes={codes} onNavigate={onNavigate} />
-            <LineCards lines={order.lines} codes={codes} onNavigate={onNavigate} />
+            <LinesTable lines={order.lines} codes={codes} onNavigate={onNavigate} marks={marks} />
+            <LineCards lines={order.lines} codes={codes} onNavigate={onNavigate} marks={marks} />
           </div>
         )}
       </section>
@@ -737,6 +917,16 @@ export function PlatformOrderPage({ platformOrderRowId, onNavigate }: PlatformOr
           </>
         )}
       </section>
+      <OpsDialog
+        open={ops.dialogOpen}
+        target={ops.target}
+        value={opsFieldValue(ops)}
+        error={opsFieldError(ops)}
+        busy={opsBusy(ops)}
+        onChange={(value) => setOps((current) => editOpsField(current, value))}
+        onConfirm={confirmOps}
+        onCancel={() => setOps((current) => closeOpsDialog(current))}
+      />
     </>
   );
 }
