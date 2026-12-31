@@ -4795,3 +4795,137 @@ a:focus-visible {
     gap: 8px;
   }
 }
+
+/* --- 连接（外观照 docs/design/admin-platforms/ 的 Connections、ConnectionsPhone、ConnectionStates）；
+   每张卡片沿用 sku-section，标签沿用 badge，断开的确认沿用 confirm-dialog --- */
+
+.conn-intro {
+  margin: 0;
+  font-size: 14px;
+}
+
+/* 每个平台入口一张卡片，桌面两张并排。 */
+.conn-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 20px;
+}
+
+.conn-card {
+  min-width: 0;
+}
+
+.conn-badges {
+  display: flex;
+  gap: 6px;
+}
+
+.conn-inbox {
+  color: #4c5672;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 店铺编号、上次切换模式、授权到期、最近从平台读到：两列。 */
+.conn-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px 16px;
+  margin: 0;
+}
+
+.conn-fields > div {
+  min-width: 0;
+}
+
+.conn-fields dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.conn-fields dd {
+  margin: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.conn-caps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.conn-caps > b {
+  font-size: 14px;
+}
+
+.conn-cap-list {
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+  list-style: none;
+}
+
+.conn-cap {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  border-top: 1px solid #d9deea;
+}
+
+.conn-cap-plain {
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.conn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.conn-hint {
+  margin: 0;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.conn-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.conn-dialog-points {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 14px;
+}
+
+/* 手机：卡片上下排，按钮占满一行、上下排（ConnectionsPhone）。 */
+@media (max-width: 640px) {
+  .conn-cards {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .sku-section.conn-card {
+    padding: 16px;
+  }
+
+  .conn-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .conn-actions .btn {
+    width: 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+}

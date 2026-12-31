@@ -27,6 +27,7 @@ import { HOME_PATH, createAppHistory, loginHref, resolve, type PageName } from "
 import { IMPORT_TITLE, CatalogImportNewPage } from "./pages/catalog/CatalogImportNewPage";
 import { CatalogImportPage } from "./pages/catalog/CatalogImportPage";
 import { CATALOG_TITLE, CatalogSearchPage } from "./pages/catalog/CatalogSearchPage";
+import { CONNECTIONS_TITLE, ConnectionsPage } from "./pages/connections/ConnectionsPage";
 import { PRODUCT_PAGE_TITLE, ProductPage } from "./pages/catalog/ProductPage";
 import { SKU_PAGE_TITLE, SkuPage } from "./pages/catalog/SkuPage";
 import { LISTINGS_TITLE, ListingsPage } from "./pages/listings/ListingsPage";
@@ -213,6 +214,12 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
     title: MANUAL_CHECKS_TITLE,
     ownHeading: true,
     render: ({ navigate }) => <ManualChecksPage onNavigate={navigate} />,
+  },
+  connections: {
+    title: CONNECTIONS_TITLE,
+    ownHeading: true,
+    // 从平台授权回来带的 oauth 由页面自己读、显示后去掉。
+    render: () => <ConnectionsPage />,
   },
   auditLedger: {
     title: LEDGER_TITLE,
