@@ -265,6 +265,7 @@ describe("列表与详情的解析", () => {
         appliedAt: TIME,
         result: "applied",
         resultCode: null,
+        correctsEventRowId: null,
       },
     ]);
   });
@@ -289,6 +290,26 @@ describe("列表与详情的解析", () => {
     delete noPayload.payload;
     expect(readOrderDetail(detailData({ events: [noPayload] }))).toBeNull();
     expect(readOrderDetail(detailData({ order_ref: null }))).toBeNull();
+  });
+
+  it("改正事件带着它改正的那一条", () => {
+    const fix = event({ event_row_id: "pev_2", action: "shipped", corrects_event_row_id: "pev_1" });
+    expect(fix.correctsEventRowId).toBe("pev_1");
+    expect(event().correctsEventRowId).toBeNull();
+  });
+
+  it("事件缺 corrects_event_row_id 算读失败", () => {
+    const missing = eventData();
+    delete missing.corrects_event_row_id;
+    expect(readOrderEvent(missing)).toBeNull();
+    expect(readOrderDetail(detailData({ events: [missing] }))).toBeNull();
+  });
+
+  it("corrects_event_row_id 类型不对算读失败", () => {
+    for (const bad of [1, "", true, {}, ["pev_1"]]) {
+      expect(readOrderEvent(eventData({ corrects_event_row_id: bad }))).toBeNull();
+      expect(readOrderDetail(detailData({ events: [eventData({ corrects_event_row_id: bad })] }))).toBeNull();
+    }
   });
 });
 

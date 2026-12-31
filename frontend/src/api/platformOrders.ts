@@ -322,6 +322,8 @@ export interface OrderEvent {
   /** 还没处理为 null。 */
   readonly result: string | null;
   readonly resultCode: string | null;
+  /** 改正的是哪一条（契约 §5.10，CORE-TASK-161）；不是改正事件为 null。 */
+  readonly correctsEventRowId: string | null;
 }
 
 export interface OrderDetail extends OrderSummary {
@@ -375,9 +377,10 @@ export function readOrderLine(value: unknown): OrderLine | null {
 
 export function readOrderEvent(value: unknown): OrderEvent | null {
   if (!isRecord(value)) return null;
-  const { event_row_id, action, source, received_at, applied_at, result, result_code } = value;
+  const { event_row_id, action, source, received_at, applied_at, result, result_code, corrects_event_row_id } = value;
   if (!isText(event_row_id) || !isText(action) || !isText(source) || !isText(received_at)) return null;
   if (!isTextOrNull(applied_at) || !isTextOrNull(result) || !isTextOrNull(result_code)) return null;
+  if (!isTextOrNull(corrects_event_row_id)) return null;
   if (!("payload" in value)) return null;
   return {
     eventRowId: event_row_id,
@@ -388,6 +391,7 @@ export function readOrderEvent(value: unknown): OrderEvent | null {
     appliedAt: applied_at,
     result,
     resultCode: result_code,
+    correctsEventRowId: corrects_event_row_id,
   };
 }
 
