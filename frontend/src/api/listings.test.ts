@@ -332,6 +332,21 @@ describe("buildLinkBody", () => {
     expect(emptyLinkForm([CHANNELS[2] as PlatformChannel]).channelId).toBe("");
   });
 
+  it("网址里的入口是启用中的平台入口时先选它；没有、停用或认不得时照旧选第一个启用的", () => {
+    expect(emptyLinkForm(CHANNELS, TIKTOK).channelId).toBe(TIKTOK);
+    expect(emptyLinkForm(CHANNELS, null).channelId).toBe(SHOPEE);
+    expect(emptyLinkForm(CHANNELS, OLD_SHOP).channelId).toBe(SHOPEE);
+    expect(emptyLinkForm(CHANNELS, BACKOFFICE).channelId).toBe(SHOPEE);
+    expect(emptyLinkForm([CHANNELS[2] as PlatformChannel], OLD_SHOP).channelId).toBe("");
+  });
+
+  it("去手填的地址带着入口打开挂上表单，读回来的 channel_id 就是先选的那个", () => {
+    const href = listingsHref({ channelId: TIKTOK, skuId: null, status: null }, { kind: "link", listingId: null });
+    const query = readQuery(href.slice(href.indexOf("?")));
+    expect(query.form).toEqual({ kind: "link", listingId: null });
+    expect(emptyLinkForm(CHANNELS, query.filter.channelId).channelId).toBe(TIKTOK);
+  });
+
   it("重新挂上照那一条填好平台、两个 ID 与 SKU 编码，原因留空", () => {
     expect(prefillLinkForm(listing({ status: "inactive", platform_model_id: "-" }), "DEMO-TEE-BLK-L")).toEqual({
       channelId: SHOPEE,

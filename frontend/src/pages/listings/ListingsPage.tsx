@@ -4,7 +4,8 @@
 // 查询串带 form=link 时换成挂上的表单（ListingFormPage），form=relink、form=unlink 时换成改挂、解除的表单
 // （ListingChangeForm）；成功后回到原来筛选的列表、写在列表上面。判断、解析与迟到的回答都在 api/listings.ts 的纯函数里，
 // 这里只接线。桌面是表格，手机每条一张卡片（不左右滑），由 styles.css 的媒体查询切换。外观照 docs/design/admin-listings/ 的
-// Listings、ListingsPhone、ListingsStates。
+// Listings、ListingsPhone、ListingsStates。“挂上平台商品”左边是“从平台读规格”（CORE-TASK-165，PlatformModelsPage），
+// 带着当前筛选的入口过去；手机上两个按钮上下排。
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
@@ -45,6 +46,7 @@ import {
   type SkuInputState,
   type StatusFilter,
 } from "../../api/listings";
+import { platformModelsHref } from "../../api/platformModels";
 import { REPLAYED_TEXT, listingIdsText, listingStatusText, modelIdText } from "../../api/stock";
 import { Notice, TimeText, requestIdText } from "../../components/display";
 import { Pager } from "../../components/table";
@@ -62,6 +64,7 @@ const INTRO: Text = {
   en: "Each listing connects one platform variation to one SKU. New platform orders use it to find which SKU to take stock from.",
 };
 const LINK_LISTING: Text = { zh: "挂上平台商品", en: "Link platform listing" };
+const READ_FROM_PLATFORM: Text = { zh: "从平台读规格", en: "Read variations from platform" };
 const PLATFORM: Text = { zh: "平台", en: "Platform" };
 const STATUS: Text = { zh: "状态", en: "Status" };
 const SKU_CODE: Text = { zh: "SKU 编码", en: "SKU code" };
@@ -626,13 +629,19 @@ export function ListingsPage({ search, onNavigate }: ListingsPageProps) {
     <>
       <div className="page-head listing-head">
         <h1 className="page-title">{t(LISTINGS_TITLE)}</h1>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => go(listingsHref(filter, { kind: "link", listingId: null }))}
-        >
-          {t(LINK_LISTING)}
-        </button>
+        <div className="listing-head-actions">
+          {/* 带着当前筛选的入口过去；那一页只认启用中的平台入口。 */}
+          <button type="button" className="btn" onClick={() => go(platformModelsHref(filter.channelId))}>
+            {t(READ_FROM_PLATFORM)}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => go(listingsHref(filter, { kind: "link", listingId: null }))}
+          >
+            {t(LINK_LISTING)}
+          </button>
+        </div>
       </div>
       <p className="listing-intro">{t(INTRO)}</p>
       {done?.kind === "linked" && <LinkedNotice linked={done.linked} onNavigate={go} />}
