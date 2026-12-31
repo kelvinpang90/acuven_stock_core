@@ -3,7 +3,8 @@
 // 手机上下排。读 GET connections（不分页）；读失败给重试，不留旧数据。切换模式成功的提示写在卡片上面，切到自动之后右边给去对账。
 // 判断都在 api/connections.ts 的纯函数里，这里只接线。
 // 外观照 docs/design/admin-platforms/ 的 Connections、ConnectionsPhone 与 ConnectionStates 里授权回来、读取与
-// 切到自动之后的几格；样式在 styles.css。自动写平台一块由 CORE-TASK-147 加在卡片下面。
+// 切到自动之后的几格；样式在 styles.css。卡片下面是自动写平台一块（../ops/WritePauseCard.tsx，自己读、自己重试），
+// 一个平台入口都没有时不显示。
 
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
@@ -21,9 +22,11 @@ import {
 } from "../../api/connections";
 import { GO_RECONCILE, reconciliationsHref, showReconcileLink } from "../../api/platformChecks";
 import { REPLAYED_TEXT } from "../../api/stock";
+import { showWritePauseCard } from "../../api/writePause";
 import { Notice } from "../../components/display";
 import { useLang, type Text } from "../../lib/lang";
 import { LinkNotice } from "../catalog/SkuPage";
+import { WritePauseCard } from "../ops/WritePauseCard";
 import { ConnectionCard } from "./ConnectionCard";
 
 export const CONNECTIONS_TITLE: Text = { zh: "连接", en: "Connections" };
@@ -164,6 +167,9 @@ export function ConnectionsPage({ onNavigate }: ConnectionsPageProps) {
         </div>
       ))}
       {body}
+      {showWritePauseCard(view.kind === "ok" ? view.connections.length : null) && (
+        <WritePauseCard onNavigate={onNavigate} />
+      )}
     </>
   );
 }

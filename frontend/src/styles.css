@@ -628,6 +628,11 @@ a:focus-visible {
   gap: 8px;
 }
 
+/* 没有要提醒的横条（components/Banners.tsx 什么也不画）：不占地方。 */
+.banner-area:empty {
+  display: none;
+}
+
 .banner-link {
   display: inline-flex;
   align-items: center;
@@ -5012,6 +5017,65 @@ a:focus-visible {
   .mode-dialog .confirm-dialog-actions .btn {
     min-height: 44px;
     font-size: 16px;
+  }
+}
+
+/* --- 自动写平台（外观照 docs/design/admin-platforms/ 的 Connections、ConnectionsPhone 最下面的一块，ConnectionStates 里
+   自动写平台与暂停、恢复的几格）；一块沿用 sku-section，标签沿用 badge，按钮沿用 conn-actions，对话框沿用 confirm-dialog，
+   去对账沿用 mode-links --- */
+
+.pause-card {
+  min-width: 0;
+}
+
+.pause-text {
+  margin: 0;
+  font-size: 14px;
+}
+
+.pause-loading {
+  color: #4c5672;
+  font-size: 14px;
+}
+
+/* 已暂停：暂停时间、谁暂停的、原因三列。 */
+.pause-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+
+.pause-fields > div {
+  min-width: 0;
+}
+
+.pause-fields dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.pause-fields dd {
+  margin: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.pause-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* 手机：一块的内边距同连接卡片，三格上下排。 */
+@media (max-width: 640px) {
+  .sku-section.pause-card {
+    padding: 16px;
+  }
+
+  .pause-fields {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

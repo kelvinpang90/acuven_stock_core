@@ -16,8 +16,10 @@ import {
   type Session,
   type SessionCheck,
 } from "./api/session";
+import { bannerReadKey } from "./api/banners";
 import { clearLeaveGuard, currentLeaveGuard, leaveDialogText, readNextQuery, type LeaveAsk } from "./api/manualEvents";
 import { clearStockOpsDrafts } from "./api/stockOps";
+import { Banners } from "./components/Banners";
 import { Layout, type SignOutError } from "./components/Layout";
 import { ReloginDialog } from "./components/ReloginDialog";
 import { Notice } from "./components/display";
@@ -441,6 +443,8 @@ function Root() {
     case "page": {
       const leaveText = leaving === null ? null : leaveDialogText(leaving.ask);
       const shown = view.def.bySearch?.(search) ?? view.def;
+      // 横条（第 2.1 节）：已登录才到这里；换了路径就换一份、读一次，只换查询串不重读。
+      const bannerKey = bannerReadKey(true, view.page, pathname);
       return (
         <>
           <Layout
@@ -452,6 +456,9 @@ function Root() {
             onSignOut={() => void signOut()}
             signingOut={signingOut}
             signOutError={signOutError}
+            banners={
+              bannerKey === null ? undefined : <Banners key={bannerKey} page={view.page} onNavigate={navigate} />
+            }
           >
             {view.def.render({ params: view.params, search, navigate })}
           </Layout>
