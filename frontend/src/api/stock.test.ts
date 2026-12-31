@@ -385,6 +385,95 @@ describe("readOverview", () => {
     expect(tiktok).toMatchObject({ reviewHold: true, reviewSince: since });
   });
 
+  it("最近写过去、最近读到与上次确认的时间：照响应解析", () => {
+    const overview = parse([
+      item("DEMO-TEE-BLK-M", {
+        channels: [
+          cell(SHOPEE, "shopee", { quota: 8, manual_confirmed_quota: 6, manual_confirmed_at: "2026-12-29T10:20:31.000000Z" }),
+          cell(TIKTOK, "tiktok_shop", {
+            quota: 4,
+            last_publish: {
+              target_quantity: 4,
+              platform_quantity: 3,
+              result: "failed",
+              error_code: "error_param",
+              published_at: "2026-12-30T00:31:05.000000Z",
+            },
+            last_read: {
+              platform_quantity: 7,
+              target_quantity: 4,
+              result: "mismatched",
+              read_at: "2026-12-30T00:32:10.000000Z",
+            },
+          }),
+        ],
+      }),
+    ]);
+    const [shopee, tiktok] = firstRow(overview).channels;
+    expect(shopee).toMatchObject({
+      manualConfirmedQuota: 6,
+      manualConfirmedAt: "2026-12-29T10:20:31.000000Z",
+      lastPublish: null,
+      lastRead: null,
+    });
+    expect(tiktok?.manualConfirmedAt).toBeNull();
+    expect(tiktok?.lastPublish).toEqual({
+      targetQuantity: 4,
+      platformQuantity: 3,
+      result: "failed",
+      errorCode: "error_param",
+      publishedAt: "2026-12-30T00:31:05.000000Z",
+    });
+    expect(tiktok?.lastRead).toEqual({
+      platformQuantity: 7,
+      targetQuantity: 4,
+      result: "mismatched",
+      readAt: "2026-12-30T00:32:10.000000Z",
+    });
+  });
+
+  it("平台没回答、读回没有数的照样解析为空", () => {
+    const overview = parse([
+      item("A", {
+        channels: [
+          cell(TIKTOK, "tiktok_shop", {
+            last_publish: {
+              target_quantity: 4,
+              platform_quantity: null,
+              result: "unknown",
+              error_code: null,
+              published_at: "2026-12-30T00:31:05.000000Z",
+            },
+            last_read: { platform_quantity: null, target_quantity: 4, result: "matched", read_at: "2026-12-30T00:32:10Z" },
+          }),
+        ],
+      }),
+    ]);
+    const tiktok = firstRow(overview).channels[1];
+    expect(tiktok?.lastPublish).toMatchObject({ platformQuantity: null, errorCode: null });
+    expect(tiktok?.lastRead).toMatchObject({ platformQuantity: null });
+  });
+
+  it("没有记录时为空：值为 null、不带这个键，没有配额行的入口也是", () => {
+    const bare: Record<string, unknown> = cell(SHOPEE, "shopee", { quota: 8, manual_confirmed_quota: 8 });
+    delete bare.last_publish;
+    delete bare.last_read;
+    delete bare.manual_confirmed_at;
+    const overview = parse([item("A", { channels: [bare] })]);
+    const [shopee, tiktok] = firstRow(overview).channels;
+    expect(shopee).toMatchObject({ manualConfirmedAt: null, lastPublish: null, lastRead: null });
+    expect(tiktok).toMatchObject({ manualConfirmedAt: null, lastPublish: null, lastRead: null });
+  });
+
+  it("最近写过去、最近读到形状不对：整页形状不对", () => {
+    const broken = (extra: Record<string, unknown>) =>
+      readOverview(overviewData([item("A", { channels: [cell(SHOPEE, "shopee", extra)] })]), pool());
+    expect(broken({ last_publish: { target_quantity: "4" } })).toBeNull();
+    expect(broken({ last_publish: "x" })).toBeNull();
+    expect(broken({ last_read: { platform_quantity: 1.5, target_quantity: 4, result: "matched", read_at: "t" } })).toBeNull();
+    expect(broken({ manual_confirmed_at: 5 })).toBeNull();
+  });
+
   it("待生效按入口的模式判", () => {
     const overview = parse([
       item("DEMO-TEE-WHT-M", {
@@ -1174,6 +1263,28 @@ describe("answerOutcome 与 resendsSentBody", () => {
     });
     expect(locked.form).toBe(edited.form);
     expect(locked.sku).toBe(after);
+  });
+
+  it("两个平台那一块提交后重读：不冲掉改配额表单里没保存的内容，改配额的提示照旧", () => {
+    const shown = skuPageReducer(INITIAL_SKU_PAGE, { type: "arrived", seq: 1, result: { kind: "ok", sku: base } });
+    const saved = skuPageReducer(shown, { type: "answer", answer: success(), body });
+    const edited = skuPageReducer(saved, { type: "edit", form: fill(base, { safety: "3", shopee: "14", reason: "r" }) });
+    const reading = skuPageReducer(edited, { type: "read", seq: 2, purpose: "platform", formLocked: false });
+    expect(reading.outcome).toBe(edited.outcome);
+    // 确认已生效之后：Shopee 的配额没变、上次确认变了；TikTok Shop 的配额被订单改成 3。
+    const after = sku({ channels: channels({ manual_confirmed_quota: 8 }, { quota: 3 }) });
+    const done = skuPageReducer(reading, { type: "arrived", seq: 2, result: { kind: "ok", sku: after } });
+    expect(done.form).toEqual({ safetyStock: "3", quotas: { [SHOPEE]: "14", [TIKTOK]: "3" }, reason: "r" });
+    expect(done.sku).toBe(after);
+    expect(done.outcome).toEqual({ kind: "saved", channelIds: [SHOPEE], replayed: false });
+  });
+
+  it("两个平台那一块的重读不清掉冲突的并排", () => {
+    const shown = skuPageReducer(INITIAL_SKU_PAGE, { type: "arrived", seq: 1, result: { kind: "ok", sku: base } });
+    const conflicted = skuPageReducer(shown, { type: "answer", answer: business("VERSION_CONFLICT"), body });
+    expect(conflicted.outcome.kind).toBe("conflict");
+    const reading = skuPageReducer(conflicted, { type: "read", seq: 2, purpose: "platform", formLocked: false });
+    expect(reading.outcome).toBe(conflicted.outcome);
   });
 
   it("没有改动：写在按钮上面，一改就消失", () => {

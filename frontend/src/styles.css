@@ -5668,3 +5668,153 @@ a:focus-visible {
     width: 100%;
   }
 }
+
+/* --- 配额页两个平台现在的情况（CORE-TASK-184；外观照 docs/design/admin-platforms/ 的 SkuPlatform、SkuPlatformPhone 与
+   OpsStates 里解除待核对、确认已生效、最近写过去的五种结果、还没有写过与已经确认过的几格）；一块沿用 sku-section，
+   标记沿用 badge，提示沿用 notice，解除待核对与结果未知的按钮沿用 conn-actions 与 conn-hint，对话框沿用 confirm-dialog
+   与 pause-dialog-body --- */
+
+.plat-note {
+  color: #4c5672;
+  font-size: 13px;
+}
+
+/* 每个平台入口一栏，桌面两栏并排。 */
+.plat-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 20px;
+}
+
+.plat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+}
+
+.plat-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.plat-card-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.plat-mode {
+  color: #4c5672;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.plat-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 配额、上次确认或最近写过去、最近读到：三格。 */
+.plat-figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.plat-figure {
+  min-width: 0;
+}
+
+.plat-figure-name {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.plat-figure-value {
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.plat-figure-sub {
+  color: #4c5672;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.plat-figure-badge {
+  margin-top: 4px;
+}
+
+/* 读到的数和配额不一样：标红。 */
+.plat-differs {
+  color: #b3261e;
+}
+
+.plat-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 确认已生效：输入框与按钮一行，下面是错误与提示。 */
+.plat-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plat-confirm-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.plat-confirm-field {
+  flex: 0 0 170px;
+  min-width: 0;
+}
+
+.btn.plat-confirm-button {
+  min-height: 40px;
+  white-space: nowrap;
+}
+
+/* 手机：两栏上下排，输入框与按钮各占一行（SkuPlatformPhone）。 */
+@media (max-width: 640px) {
+  .plat-cards {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .plat-card {
+    padding: 14px;
+  }
+
+  .plat-confirm-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .plat-confirm-field {
+    flex: none;
+  }
+
+  .plat-confirm-field input {
+    font-size: 16px;
+  }
+
+  .btn.plat-confirm-button {
+    width: 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+}
