@@ -144,10 +144,9 @@ function ReadingCell({ reading, asOf }: { readonly reading: PlatformReading; rea
   );
 }
 
-/** 手机卡片上平台上那一行；没有数也没有标记时不写（人工模式不读）。 */
+/** 手机卡片上平台上那一行；与桌面一样，没有数（人工模式、模式为空、没读过）写减号。 */
 function ReadingLine({ reading, asOf }: { readonly reading: PlatformReading; readonly asOf: string }) {
   const { t } = useLang();
-  if (reading.quantity === null && !reading.notSent) return null;
   return (
     <span className="stock-card-read">
       <span className={flagged(reading) ? "stock-read-flagged" : undefined}>
