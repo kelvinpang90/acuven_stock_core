@@ -1,14 +1,18 @@
 // 平台连接（docs/ADMIN_FRONTEND.md 第 2.2 节“连接”一行，第 4.1、4.2、4.3、4.4 节；PLATFORM_CHANNELS 第 2 节）：
 // 读 GET connections、发起授权 POST connections/{channel_id}/authorize、断开 POST connections/{channel_id}/disconnect
 // （CORE-TASK-116，都在 /api/v1/admin 下）。列表不分页，按 channel_id 升序，含已停用的入口。
-// 切换模式（CORE-TASK-181）与自动写平台的暂停与恢复（CORE-TASK-147）不在这里。接口只说有没有存着授权，这里也不读。
+// 切换模式 POST connections/{channel_id}/mode（CORE-TASK-155；CORE-TASK-181，PRODUCTION_RUNBOOK 第 1.7 节，
+// PLATFORM_CHANNELS 第 6.2 节第 5 条）也在这里。自动写平台的暂停与恢复（CORE-TASK-147）不在这里。
+// 接口只说有没有存着授权，这里也不读。
 // 列表与一张卡片的解析、卡片显示什么、每种状态给哪几个按钮、授权跳转的检查、从平台授权回来的提示、
-// 回答的归类与卡片上两样提交的状态都是导出的纯函数（connections.test.ts），页面只接线。
+// 切换模式的勾选、正文与提示、回答的归类与卡片上三样提交的状态都是导出的纯函数（connections.test.ts），页面只接线。
 // 文字返回中英两份（Text），不返回选好语言的字符串。
 
 import { errorText } from "../lib/errorText";
 import type { Text } from "../lib/lang";
 import { request, type Answer, type ApiError } from "../lib/request";
+import { pathFor } from "../lib/router";
+import { formatMyt } from "../lib/time";
 import {
   abandon,
   canAbandon,
@@ -43,6 +47,10 @@ export function authorizePath(channelId: string): string {
 
 export function disconnectPath(channelId: string): string {
   return `${CONNECTIONS_PATH}/${encodeURIComponent(channelId)}/disconnect`;
+}
+
+export function modePath(channelId: string): string {
+  return `${CONNECTIONS_PATH}/${encodeURIComponent(channelId)}/mode`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -87,6 +95,8 @@ export interface Connection {
   readonly mode: string;
   /** 上次切换模式（服务端原文）；接口总会给。 */
   readonly modeChangedAt: string;
+  /** 接管点：切到自动之后订单从这一刻起自动进来（服务端原文）；没切到过自动为 null。 */
+  readonly takeoverAt: string | null;
   /** `not_connected`、`active`、`auth_failed`、`revoked`；认不得的原样留着。 */
   readonly status: string;
   /** 五项权限的原值。 */
@@ -118,7 +128,8 @@ export function readConnection(value: unknown): Connection | null {
   const { channel_id, platform, platform_shop_id, channel_status, mode, mode_changed_at, status } = value;
   if (!isText(channel_id) || !isText(platform) || !isText(platform_shop_id) || !isText(channel_status)) return null;
   if (!isText(mode) || !isText(mode_changed_at) || !isText(status)) return null;
-  const { refresh_expires_at, last_synced_at, inbox_backlog, oldest_pending_received_at } = value;
+  const { takeover_at, refresh_expires_at, last_synced_at, inbox_backlog, oldest_pending_received_at } = value;
+  if (!isTextOrNull(takeover_at)) return null;
   if (!isTextOrNull(refresh_expires_at) || !isTextOrNull(last_synced_at)) return null;
   if (!isTextOrNull(oldest_pending_received_at)) return null;
   if (typeof inbox_backlog !== "number" || !Number.isInteger(inbox_backlog) || inbox_backlog < 0) return null;
@@ -131,6 +142,7 @@ export function readConnection(value: unknown): Connection | null {
     channelStatus: channel_status,
     mode,
     modeChangedAt: mode_changed_at,
+    takeoverAt: takeover_at,
     status,
     capabilities,
     refreshExpiresAt: refresh_expires_at,
@@ -169,7 +181,7 @@ export async function fetchConnections(options: CallOptions = {}): Promise<Conne
   return { kind: "ok", connections };
 }
 
-/** 用断开回答里的连接换掉同一入口的那一项；别的不动。 */
+/** 用断开或切换模式回答里的连接换掉同一入口的那一项；别的不动。 */
 export function replaceConnection(connections: readonly Connection[], next: Connection): Connection[] {
   return connections.map((connection) => (connection.channelId === next.channelId ? next : connection));
 }
@@ -257,8 +269,8 @@ export interface CardNotice {
 export const INACTIVE_NOTICE: CardNotice = {
   title: { zh: "这个平台入口已停用", en: "This platform channel is inactive" },
   detail: {
-    zh: "不能授权。还连着的可以断开。",
-    en: "It cannot be authorized. If still connected, you can disconnect it.",
+    zh: "不能授权，也不能切到自动模式。还连着的可以断开。",
+    en: "It cannot be authorized or switched to automatic. If still connected, you can disconnect it.",
   },
 };
 
@@ -610,7 +622,16 @@ export type CardOutcome =
   | { readonly kind: "disconnected"; readonly notice: CardNotice; readonly replayed: boolean }
   | { readonly kind: "alreadyDisconnected" }
   /** 被拒、确定未生效与会话类拒绝。 */
-  | { readonly kind: "rejected"; readonly title: Text; readonly detail: Text | null; readonly requestId: string | null };
+  | { readonly kind: "rejected"; readonly title: Text; readonly detail: Text | null; readonly requestId: string | null }
+  /** 切换模式特有的被拒：有的给去人工核对。 */
+  | {
+      readonly kind: "modeRejected";
+      readonly tone: "error" | "info";
+      readonly title: Text;
+      readonly detail: Text | null;
+      readonly link: ModeLink | null;
+      readonly requestId: string | null;
+    };
 
 export const NO_OUTCOME: CardOutcome = { kind: "none" };
 
@@ -658,7 +679,300 @@ export function disconnectOutcome(answer: Answer, mode: string): CardOutcome {
 }
 
 // ======================================================================================
-// 卡片上两样提交的状态：每张卡片各一份，互不影响
+// 切换模式：按钮、对话框、正文、成功的提示与被拒
+// ======================================================================================
+
+export type TargetMode = "auto" | "manual";
+
+export interface ModeAction {
+  /** 现在是人工模式给切到自动；自动模式与认不得的给切到人工。 */
+  readonly target: TargetMode;
+  /** 切到自动要 status 与 channel_status 都是 active；切到人工总能点。 */
+  readonly enabled: boolean;
+}
+
+export function modeAction(connection: Connection): ModeAction {
+  if (connection.mode !== MANUAL) return { target: "manual", enabled: true };
+  return { target: "auto", enabled: connection.status === ACTIVE && connection.channelStatus === ACTIVE };
+}
+
+export const MODE_LABELS: Readonly<Record<TargetMode, Text>> = {
+  auto: { zh: "切到自动模式", en: "Switch to automatic" },
+  manual: { zh: "切到人工模式", en: "Switch to manual" },
+};
+
+/** 切到自动之前逐项勾选的两件事（运行手册第 1.7 节的前两步）。服务端只能查核对时间，这里不替管理员判断。 */
+export const AUTO_CHECK_KEYS = ["entryStopped", "checkedAfterStop"] as const;
+export type AutoCheckKey = (typeof AUTO_CHECK_KEYS)[number];
+export type AutoChecks = Readonly<Record<AutoCheckKey, boolean>>;
+
+export const NO_CHECKS: AutoChecks = { entryStopped: false, checkedAfterStop: false };
+
+export const AUTO_CHECK_LABELS: Readonly<Record<AutoCheckKey, Text>> = {
+  entryStopped: {
+    zh: "已经停止人工登记；录到一半的，都提交了或放弃了",
+    en: "Manual entry has stopped, and every half-finished entry was submitted or discarded",
+  },
+  checkedAfterStop: {
+    zh: "停止登记之后，又做了一次人工核对",
+    en: "A manual check was done after manual entry stopped",
+  },
+};
+
+export function checksComplete(checks: AutoChecks): boolean {
+  return AUTO_CHECK_KEYS.every((key) => checks[key]);
+}
+
+/** 对话框里的确认按钮能不能点：切到自动要两项都勾上；切到人工不看勾选。原因在点了之后查。 */
+export function modeConfirmEnabled(target: TargetMode, checks: AutoChecks): boolean {
+  return target === "manual" || checksComplete(checks);
+}
+
+export function manualEntryHref(): string {
+  return pathFor("platformOrderRegister");
+}
+
+export function manualCheckHref(): string {
+  return pathFor("manualChecks");
+}
+
+export interface ModeLink {
+  readonly label: Text;
+  readonly href: string;
+}
+
+const GO_MANUAL_ENTRY: Text = { zh: "去人工登记", en: "Go to manual entry" };
+const GO_MANUAL_CHECK: Text = { zh: "去人工核对", en: "Go to manual check" };
+
+export function manualCheckLink(): ModeLink {
+  return { label: GO_MANUAL_CHECK, href: manualCheckHref() };
+}
+
+/** 切到自动的对话框里勾选下面的两个链接。 */
+export function autoCheckLinks(): ModeLink[] {
+  return [{ label: GO_MANUAL_ENTRY, href: manualEntryHref() }, manualCheckLink()];
+}
+
+/** 正文只有这两个键。 */
+export interface ModeBody {
+  readonly mode: TargetMode;
+  readonly reason: string;
+}
+
+export interface ModeProblems {
+  /** 切到自动而两项没有都勾上。 */
+  readonly checks: boolean;
+  readonly reason: ReasonProblem | null;
+}
+
+export type ModeBodyResult =
+  | { readonly kind: "invalid"; readonly problems: ModeProblems }
+  | { readonly kind: "ready"; readonly body: ModeBody };
+
+/** 切到自动要两项都勾上；原因规则同 reasonProblem。不合格不发请求。 */
+export function buildModeBody(target: TargetMode, checks: AutoChecks, reason: string): ModeBodyResult {
+  const incomplete = !modeConfirmEnabled(target, checks);
+  const problem = reasonProblem(reason);
+  if (incomplete || problem !== null) return { kind: "invalid", problems: { checks: incomplete, reason: problem } };
+  return { kind: "ready", body: { mode: target, reason: reason.trim() } };
+}
+
+export const CHECKS_INCOMPLETE: Text = {
+  zh: "两件事都做完、都勾上才能切换",
+  en: "Finish both things and tick them before switching.",
+};
+
+export interface ModeDialogText {
+  readonly title: Text;
+  readonly body: Text;
+  /** 切到人工的后果；切到自动为空。 */
+  readonly points: readonly Text[];
+  /** 切到自动：逐项勾选上面的小标题；切到人工为 null。 */
+  readonly checksTitle: Text | null;
+  /** 切到自动：切换之后马上对账；切到人工为 null。 */
+  readonly after: Text | null;
+}
+
+export function modeDialogText(connection: Connection, target: TargetMode): ModeDialogText {
+  const name = platformName(connection.platform);
+  if (target === "auto") {
+    return {
+      title: { zh: `把 ${name.zh} 切到自动模式？`, en: `Switch ${name.en} to automatic mode?` },
+      body: {
+        zh: `切换之后，${name.zh} 的订单自动进来，配额自动写过去，不用再人工登记。`,
+        en: `After switching, ${name.en} orders come in and quotas are sent automatically. Manual entry is no longer needed.`,
+      },
+      points: [],
+      checksTitle: { zh: "切换之前先做完这两件事", en: "Do these two things first" },
+      after: {
+        zh: `切换后要马上发起一次对账。对账跑完之前，不会往 ${name.zh} 写库存。`,
+        en: `Run a reconciliation right after switching. Stock is not sent to ${name.en} until it finishes.`,
+      },
+    };
+  }
+  return {
+    title: { zh: `把 ${name.zh} 切到人工模式？`, en: `Switch ${name.en} to manual mode?` },
+    body: {
+      zh: "切换之后，订单不再自动进来，要照卖家后台一步一步登记。",
+      en: "After switching, orders no longer come in automatically. Enter each step by hand from Seller Centre.",
+    },
+    points: [
+      { zh: "库存不再自动写过去，要自己去卖家后台改", en: "Stock is no longer sent. Change it in Seller Centre yourself" },
+      {
+        zh: "各 SKU 以前确认过的配额都清掉，要逐个重新确认",
+        en: "Earlier quota confirmations are cleared. Confirm each SKU again",
+      },
+    ],
+    checksTitle: null,
+    after: null,
+  };
+}
+
+/** 切换成功：连接页卡片上面的提示。 */
+export interface ModeSwitched {
+  readonly channelId: string;
+  readonly notice: CardNotice;
+  /** 带重放标记：另写这次提交之前已成功。 */
+  readonly replayed: boolean;
+}
+
+/** 切换成功后的提示，按回答里的连接写；接管点按马来西亚时间写。 */
+export function modeSwitchedNotice(connection: Connection): CardNotice {
+  const name = platformName(connection.platform);
+  if (connection.mode === AUTO) {
+    const takeover = connection.takeoverAt === null ? null : (formatMyt(connection.takeoverAt) ?? connection.takeoverAt);
+    const from: Text =
+      takeover === null
+        ? { zh: "订单从现在起自动进来。", en: "Orders now come in automatically." }
+        : { zh: `从 ${takeover}（UTC+8）起，订单自动进来。`, en: `Orders come in automatically from ${takeover} (UTC+8).` };
+    return {
+      title: { zh: `${name.zh} 已切到自动模式`, en: `${name.en} is now in automatic mode` },
+      detail: {
+        zh: `${from.zh}现在去发起一次对账，跑完之前不会往 ${name.zh} 写库存。`,
+        en: `${from.en} Run a reconciliation now. Stock is not sent to ${name.en} until it finishes.`,
+      },
+    };
+  }
+  return {
+    title: { zh: `${name.zh} 已切到人工模式`, en: `${name.en} is now in manual mode` },
+    detail: { zh: "从现在起照卖家后台登记。", en: "From now on, enter orders by hand from Seller Centre." },
+  };
+}
+
+/** 页面上的成功提示：同一入口只留最近的一条，新的排在后面。 */
+export function putSwitched(list: readonly ModeSwitched[], next: ModeSwitched): ModeSwitched[] {
+  return [...list.filter((item) => item.channelId !== next.channelId), next];
+}
+
+export interface ModeRejection {
+  readonly tone: "error" | "info";
+  readonly title: Text;
+  readonly detail: Text | null;
+  /** 去处理的链接（去人工核对）；没有为 null。 */
+  readonly link: ModeLink | null;
+  /** 连接刚变了：重新读取列表。 */
+  readonly refresh: boolean;
+}
+
+export const MANUAL_CHECK_OVERDUE_REJECTION: ModeRejection = {
+  tone: "error",
+  title: { zh: "人工核对已逾期，还不能切换", en: "Cannot switch yet: the manual check is overdue" },
+  detail: { zh: "先做一次人工核对，再回来切换。", en: "Do a manual check, then come back and switch." },
+  link: manualCheckLink(),
+  refresh: false,
+};
+
+export const EVENTS_AFTER_CHECK_REJECTION: ModeRejection = {
+  tone: "error",
+  title: { zh: "上次核对之后又登记过订单，还不能切换", en: "Cannot switch yet: orders were entered after the last check" },
+  detail: { zh: "先停止登记，再做一次人工核对。", en: "Stop manual entry, then do another manual check." },
+  link: manualCheckLink(),
+  refresh: false,
+};
+
+const AUTHORIZE_FIRST: Text = { zh: "先授权。", en: "Authorize first." };
+
+function notConnectedRejection(target: TargetMode): ModeRejection {
+  const title: Text =
+    target === "auto"
+      ? { zh: "还没有连接，不能切到自动模式", en: "Cannot switch to automatic: not connected" }
+      : { zh: "还没有连接，不能切换", en: "Cannot switch: not connected" };
+  return { tone: "error", title, detail: AUTHORIZE_FIRST, link: null, refresh: true };
+}
+
+export const CAPABILITY_MISSING_REJECTION: ModeRejection = {
+  tone: "error",
+  title: {
+    zh: "平台还没给“读平台订单”的权限，不能切到自动模式",
+    en: "Cannot switch to automatic: the platform has not granted “Read orders”",
+  },
+  detail: null,
+  link: null,
+  refresh: true,
+};
+
+export const MODE_UNCHANGED_REJECTION: ModeRejection = {
+  tone: "info",
+  title: { zh: "已经是这个模式了", en: "Already in this mode" },
+  detail: {
+    zh: "可能是别人刚切过，页面已重新读取。",
+    en: "Someone else may have just switched it. The page has been reloaded.",
+  },
+  link: null,
+  refresh: true,
+};
+
+export const MODE_CHANNEL_INACTIVE_REJECTION: ModeRejection = {
+  tone: "error",
+  title: {
+    zh: "这个平台入口已停用，不能切到自动模式",
+    en: "This platform channel is inactive and cannot be switched to automatic",
+  },
+  detail: { zh: "页面已重新读取。", en: "The page has been reloaded." },
+  link: null,
+  refresh: true,
+};
+
+/** 切换模式特有的六种被拒；别的（含其余的码）为 null，照通用的写。 */
+export function modeRejection(answer: Answer, target: TargetMode): ModeRejection | null {
+  if (answer.kind !== "business") return null;
+  const { error } = answer;
+  if (error.code === "MANUAL_CHECK_OVERDUE") return MANUAL_CHECK_OVERDUE_REJECTION;
+  if (isChannelInactive(error)) return MODE_CHANNEL_INACTIVE_REJECTION;
+  if (error.code !== "STATE_CONFLICT") return null;
+  switch (details(error)?.reason) {
+    case "manual_events_after_check":
+      return EVENTS_AFTER_CHECK_REJECTION;
+    case NOT_CONNECTED:
+      return notConnectedRejection(target);
+    case "capability_missing":
+      return CAPABILITY_MISSING_REJECTION;
+    case "mode_unchanged":
+      return MODE_UNCHANGED_REJECTION;
+    default:
+      return null;
+  }
+}
+
+/** 切换没有成功时卡片上写什么。 */
+export function modeOutcome(answer: Answer, target: TargetMode): CardOutcome {
+  if (answer.kind === "success") return NO_OUTCOME;
+  const rejection = modeRejection(answer, target);
+  if (rejection !== null) {
+    return {
+      kind: "modeRejected",
+      tone: rejection.tone,
+      title: rejection.title,
+      detail: rejection.detail,
+      link: rejection.link,
+      requestId: answer.requestId,
+    };
+  }
+  return commonRejection(answer);
+}
+
+// ======================================================================================
+// 卡片上三样提交的状态：每张卡片各一份，互不影响
 // ======================================================================================
 
 /** 结果未知时可以用同一提交重试，也可以放弃；没有业务引用。 */
@@ -674,6 +988,17 @@ export interface CardState {
   /** 发出过的断开正文：确定未生效、会话类拒绝与结果未知之后同键重发用它。 */
   readonly sentBody: DisconnectBody | null;
   readonly dialogOpen: boolean;
+  readonly mode: SubmissionState;
+  /** 切换对话框是往哪个模式切（打开时按卡片定）。 */
+  readonly modeTarget: TargetMode;
+  readonly modeChecks: AutoChecks;
+  /** 切换对话框里填的原因。 */
+  readonly modeReason: string;
+  /** 点过确认切换而有不合格的：标着，改对就消失。 */
+  readonly showModeErrors: boolean;
+  /** 发出过的切换正文：确定未生效、会话类拒绝与结果未知之后同键重发用它。 */
+  readonly modeSentBody: ModeBody | null;
+  readonly modeDialogOpen: boolean;
   readonly outcome: CardOutcome;
 }
 
@@ -685,6 +1010,13 @@ export function openCard(ids: IdSource = defaultIds): CardState {
     showReasonError: false,
     sentBody: null,
     dialogOpen: false,
+    mode: open(CONNECTION_SUBMISSION, ids),
+    modeTarget: "auto",
+    modeChecks: NO_CHECKS,
+    modeReason: "",
+    showModeErrors: false,
+    modeSentBody: null,
+    modeDialogOpen: false,
     outcome: NO_OUTCOME,
   };
 }
@@ -693,16 +1025,25 @@ function inFlight(state: SubmissionState): boolean {
   return state.phase === "submitting" || state.phase === "waiting";
 }
 
-/** 这张卡片有一样在路上：两样按钮都先不能点。 */
+/** 这张卡片有一样在路上：别的按钮都先不能点。 */
 export function cardBusy(state: CardState): boolean {
-  return inFlight(state.authorize) || inFlight(state.disconnect);
+  return inFlight(state.authorize) || inFlight(state.disconnect) || inFlight(state.mode);
 }
 
+export type CardAction = "authorize" | "disconnect" | "mode";
+
 /** 结果未知的是哪一样；没有为 null。 */
-export function unknownAction(state: CardState): "authorize" | "disconnect" | null {
+export function unknownAction(state: CardState): CardAction | null {
   if (state.authorize.phase === "unknown") return "authorize";
   if (state.disconnect.phase === "unknown") return "disconnect";
+  if (state.mode.phase === "unknown") return "mode";
   return null;
+}
+
+/** 除了 `action` 之外还有一样结果未知：先处理那一样。 */
+function otherUnknown(state: CardState, action: CardAction): boolean {
+  const unknown = unknownAction(state);
+  return unknown !== null && unknown !== action;
 }
 
 /** 原因字段下面的错误。 */
@@ -739,7 +1080,7 @@ export type AuthorizeStart = { readonly kind: "blocked" } | { readonly kind: "se
 
 /** 点去授权或重新授权（结果未知时是用同一提交重试）；正文总是空对象。 */
 export function startAuthorize(state: CardState): AuthorizeStart {
-  if (cardBusy(state) || state.disconnect.phase === "unknown") return { kind: "blocked" };
+  if (cardBusy(state) || otherUnknown(state, "authorize")) return { kind: "blocked" };
   return { kind: "send", state: { ...state, authorize: submit(state.authorize), outcome: NO_OUTCOME } };
 }
 
@@ -776,7 +1117,7 @@ export type DisconnectStart =
 
 /** 对话框里点确认断开（结果未知时是用同一提交重试）：表单没改过就同键重发发出过的正文。 */
 export function startDisconnect(state: CardState): DisconnectStart {
-  if (cardBusy(state) || state.authorize.phase === "unknown") return { kind: "blocked" };
+  if (cardBusy(state) || otherUnknown(state, "disconnect")) return { kind: "blocked" };
   const phase = state.disconnect.phase;
   const resend = state.disconnect.keySent && (phase === "notApplied" || phase === "session" || phase === "unknown");
   let body = resend ? state.sentBody : null;
@@ -853,11 +1194,155 @@ export function resendDisconnect(state: CardState): CardState {
   return { ...state, disconnect: submit(state.disconnect) };
 }
 
-/** 结果未知后放弃：解锁、换新键，填的原因留着；页面接着重新读取列表。 */
+// --- 切换模式 ---
+
+/** 对话框里勾选与原因下面的错误；没点过确认切换或已改对为 null。 */
+export interface ModeErrors {
+  readonly checks: Text | null;
+  readonly reason: Text | null;
+}
+
+export function modeErrors(state: CardState): ModeErrors {
+  if (!state.showModeErrors) return { checks: null, reason: null };
+  const result = buildModeBody(state.modeTarget, state.modeChecks, state.modeReason);
+  if (result.kind === "ready") return { checks: null, reason: null };
+  const { problems } = result;
+  return {
+    checks: problems.checks ? CHECKS_INCOMPLETE : null,
+    reason: problems.reason === null ? null : reasonErrorText(problems.reason),
+  };
+}
+
+/** 点了切到自动或切到人工：打开对话框；有一样在路上或结果未知时不打开。方向变了就重新勾选，键发出过的换新键。 */
+export function openModeDialog(state: CardState, target: TargetMode, ids: IdSource = defaultIds): CardState {
+  if (cardBusy(state) || unknownAction(state) !== null) return state;
+  if (target === state.modeTarget) return { ...state, modeDialogOpen: true };
+  return {
+    ...state,
+    mode: edit(state.mode, ids),
+    modeTarget: target,
+    modeChecks: NO_CHECKS,
+    showModeErrors: false,
+    modeSentBody: null,
+    modeDialogOpen: true,
+  };
+}
+
+/** 先不切换：关掉对话框，勾选与原因留着。提交中不能关。 */
+export function closeModeDialog(state: CardState): CardState {
+  if (inFlight(state.mode)) return state;
+  return { ...state, modeDialogOpen: false };
+}
+
+/** 勾上或去掉一项；锁着时不动。勾选不进正文，键不变。 */
+export function toggleCheck(state: CardState, key: AutoCheckKey, checked: boolean): CardState {
+  if (isLocked(state.mode)) return state;
+  return { ...state, modeChecks: { ...state.modeChecks, [key]: checked } };
+}
+
+/** 改了切换的原因：锁着时不动；键发出过的换新键。 */
+export function editModeReason(state: CardState, reason: string, ids: IdSource = defaultIds): CardState {
+  if (isLocked(state.mode)) return state;
+  return {
+    ...state,
+    modeReason: reason,
+    mode: edit(state.mode, ids),
+    modeSentBody: state.mode.keySent ? null : state.modeSentBody,
+  };
+}
+
+export type ModeStart =
+  | { readonly kind: "blocked" }
+  /** 勾选没全、原因不合格：标出来，不发请求。 */
+  | { readonly kind: "invalid"; readonly state: CardState }
+  | { readonly kind: "send"; readonly state: CardState; readonly body: ModeBody };
+
+/** 对话框里点确认切换（结果未知时是用同一提交重试）：表单没改过就同键重发发出过的正文。 */
+export function startMode(state: CardState): ModeStart {
+  if (cardBusy(state) || otherUnknown(state, "mode")) return { kind: "blocked" };
+  const phase = state.mode.phase;
+  const resend = state.mode.keySent && (phase === "notApplied" || phase === "session" || phase === "unknown");
+  let body = resend ? state.modeSentBody : null;
+  if (body === null) {
+    if (phase === "unknown") return { kind: "blocked" };
+    const result = buildModeBody(state.modeTarget, state.modeChecks, state.modeReason);
+    if (result.kind === "invalid") return { kind: "invalid", state: { ...state, showModeErrors: true } };
+    body = result.body;
+  } else if (phase !== "unknown" && !modeConfirmEnabled(body.mode, state.modeChecks)) {
+    // 同键重发之前去掉了勾选：照样不发。
+    return { kind: "invalid", state: { ...state, showModeErrors: true } };
+  }
+  return {
+    kind: "send",
+    body,
+    state: { ...state, showModeErrors: false, mode: submit(state.mode), modeSentBody: body, outcome: NO_OUTCOME },
+  };
+}
+
+export interface ModeAnswered {
+  readonly state: CardState;
+  /** 切换成功且回答里的连接形状对：用它换掉这一张卡片。 */
+  readonly connection: Connection | null;
+  /** 切换成功：页面在卡片上面写的提示。 */
+  readonly switched: ModeSwitched | null;
+  /** 要重新读取列表：连接刚变了（没有连接、缺权限、已经是这个模式、入口已停用），或成功而回答的形状不对。 */
+  readonly refresh: boolean;
+}
+
+/** 切换得到一次回答；`connection` 是卡片上原来的连接。等着重发时对话框留着，别的回答都关掉对话框。 */
+export function modeAnswered(
+  state: CardState,
+  answer: Answer,
+  connection: Connection,
+  ids: IdSource = defaultIds,
+): ModeAnswered {
+  const mode = receive(state.mode, answer, ids);
+  if (mode.phase === "waiting") return { state: { ...state, mode }, connection: null, switched: null, refresh: false };
+  if (mode.phase === "unknown") {
+    return { state: { ...state, mode, modeDialogOpen: false }, connection: null, switched: null, refresh: false };
+  }
+  if (answer.kind === "success") {
+    const next = readConnection(answer.data);
+    // 回答的形状不对：照这次切的方向写，接管点不知道，重新读取。
+    const shown = next ?? { ...connection, mode: state.modeTarget, takeoverAt: null };
+    return {
+      state: {
+        ...state,
+        mode,
+        modeChecks: NO_CHECKS,
+        modeReason: "",
+        showModeErrors: false,
+        modeSentBody: null,
+        modeDialogOpen: false,
+        outcome: NO_OUTCOME,
+      },
+      connection: next,
+      switched: { channelId: connection.channelId, notice: modeSwitchedNotice(shown), replayed: answer.replayed },
+      refresh: next === null,
+    };
+  }
+  // 确定的业务结果已换新键：再交是新的一次提交，按对话框里现在填的拼。勾选与原因都留着。
+  const modeSentBody = answer.kind === "business" ? null : state.modeSentBody;
+  return {
+    state: { ...state, mode, modeSentBody, modeDialogOpen: false, outcome: modeOutcome(answer, state.modeTarget) },
+    connection: null,
+    switched: null,
+    refresh: modeRejection(answer, state.modeTarget)?.refresh ?? false,
+  };
+}
+
+export function resendMode(state: CardState): CardState {
+  return { ...state, mode: submit(state.mode) };
+}
+
+/** 结果未知后放弃：解锁、换新键，填的内容留着；页面接着重新读取列表。 */
 export function abandonUnknown(state: CardState, ids: IdSource = defaultIds): CardState {
   if (canAbandon(state.authorize)) return { ...state, authorize: abandon(state.authorize, ids), outcome: NO_OUTCOME };
   if (canAbandon(state.disconnect)) {
     return { ...state, disconnect: abandon(state.disconnect, ids), sentBody: null, outcome: NO_OUTCOME };
+  }
+  if (canAbandon(state.mode)) {
+    return { ...state, mode: abandon(state.mode, ids), modeSentBody: null, outcome: NO_OUTCOME };
   }
   return state;
 }
@@ -887,4 +1372,13 @@ export async function postDisconnect(
   options: CallOptions = {},
 ): Promise<Answer> {
   return request(disconnectPath(channelId), { ...writeOptions(options), body, idempotencyKey });
+}
+
+export async function postMode(
+  channelId: string,
+  body: ModeBody,
+  idempotencyKey: string,
+  options: CallOptions = {},
+): Promise<Answer> {
+  return request(modePath(channelId), { ...writeOptions(options), body, idempotencyKey });
 }

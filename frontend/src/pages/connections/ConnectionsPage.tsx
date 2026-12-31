@@ -1,9 +1,9 @@
 // 连接（/admin/connections；docs/ADMIN_FRONTEND.md 第 2.2 节“连接”一行；PLATFORM_CHANNELS 第 2 节）：上面一句说明，
 // 从平台授权回来（?oauth=authorized|failed|expired）的提示，下面每个平台入口一张卡片（ConnectionCard.tsx），桌面两张并排，
-// 手机上下排。读 GET connections（不分页）；读失败给重试，不留旧数据。
+// 手机上下排。读 GET connections（不分页）；读失败给重试，不留旧数据。切换模式成功的提示写在卡片上面。
 // 判断都在 api/connections.ts 的纯函数里，这里只接线。
-// 外观照 docs/design/admin-platforms/ 的 Connections、ConnectionsPhone 与 ConnectionStates 里授权回来与读取的几格；
-// 样式在 styles.css。自动写平台一块由 CORE-TASK-147 加在卡片下面。
+// 外观照 docs/design/admin-platforms/ 的 Connections、ConnectionsPhone 与 ConnectionStates 里授权回来、读取与
+// 切到自动之后的几格；样式在 styles.css。自动写平台一块由 CORE-TASK-147 加在卡片下面。
 
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
@@ -11,12 +11,15 @@ import {
   NO_CHANNELS,
   OAUTH_NOTICES,
   fetchConnections,
+  putSwitched,
   readOauthReturn,
   replaceConnection,
   type Connection,
   type ConnectionsResult,
+  type ModeSwitched,
   type OauthResult,
 } from "../../api/connections";
+import { REPLAYED_TEXT } from "../../api/stock";
 import { Notice } from "../../components/display";
 import { useLang, type Text } from "../../lib/lang";
 import { ConnectionCard } from "./ConnectionCard";
@@ -41,6 +44,7 @@ export function ConnectionsPage() {
   const { t } = useLang();
   const [view, setView] = useState<ConnectionsView>({ kind: "loading" });
   const [oauth] = useState<OauthResult | null>(() => readLocationOauth().result);
+  const [switched, setSwitched] = useState<readonly ModeSwitched[]>([]);
   const seq = useRef(1);
   const alive = useRef(true);
 
@@ -85,6 +89,10 @@ export function ConnectionsPage() {
     );
   }
 
+  function addSwitched(next: ModeSwitched) {
+    setSwitched((current) => putSwitched(current, next));
+  }
+
   let body: ReactNode;
   switch (view.kind) {
     case "loading":
@@ -110,7 +118,13 @@ export function ConnectionsPage() {
         ) : (
           <div className="conn-cards">
             {view.connections.map((connection) => (
-              <ConnectionCard key={connection.channelId} connection={connection} onReplace={replace} onRefresh={refresh} />
+              <ConnectionCard
+                key={connection.channelId}
+                connection={connection}
+                onReplace={replace}
+                onSwitched={addSwitched}
+                onRefresh={refresh}
+              />
             ))}
           </div>
         );
@@ -124,6 +138,12 @@ export function ConnectionsPage() {
       <h1 className="page-title">{t(CONNECTIONS_TITLE)}</h1>
       <p className="conn-intro">{t(INTRO)}</p>
       {notice !== null && <Notice kind={notice.kind} title={t(notice.title)} detail={t(notice.detail)} />}
+      {switched.map((item) => (
+        <div key={item.channelId} className="conn-switched">
+          <Notice kind="success" title={t(item.notice.title)} detail={t(item.notice.detail)} />
+          {item.replayed && <Notice kind="info" title={t(REPLAYED_TEXT)} />}
+        </div>
+      ))}
       {body}
     </>
   );
