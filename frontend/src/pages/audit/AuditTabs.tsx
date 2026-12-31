@@ -1,6 +1,6 @@
-// 审计记录的标签栏（docs/ADMIN_FRONTEND.md 第 2.1、2.2 节“审计”一行）：只列已有的标签，现在是流水、目录变更与配额变更
-// （后两个由 CORE-TASK-146 加），平台运营日志由 CORE-TASK-166 加。外观照 docs/design/admin-stock-ops/ 的 Ledger、LedgerPhone
-// 与 docs/design/admin-platforms/ 的 CatalogChanges、AllocationChanges；样式在 styles.css。
+// 审计记录的标签栏（docs/ADMIN_FRONTEND.md 第 2.1、2.2、2.7 节“审计”一行）：流水、目录变更与配额变更（后两个由 CORE-TASK-146
+// 加）、平台运营日志（CORE-TASK-166 加）。外观照 docs/design/admin-stock-ops/ 的 Ledger、LedgerPhone，docs/design/admin-platforms/
+// 的 CatalogChanges、AllocationChanges 与 docs/design/admin-amend-models-ops/ 的 PlatformOps；样式在 styles.css。
 
 import type { MouseEvent } from "react";
 
@@ -14,6 +14,7 @@ const TABS: readonly { readonly page: PageName; readonly label: Text }[] = [
   { page: "auditLedger", label: { zh: "流水", en: "Ledger" } },
   { page: "auditCatalogChanges", label: { zh: "目录变更", en: "Catalog changes" } },
   { page: "auditAllocationChanges", label: { zh: "配额变更", en: "Quota changes" } },
+  { page: "auditPlatformOps", label: { zh: "平台运营日志", en: "Platform operations log" } },
 ];
 
 export interface AuditTabsProps {

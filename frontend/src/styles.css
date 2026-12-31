@@ -6073,6 +6073,96 @@ a:focus-visible {
   }
 }
 
+/* --- 审计记录的平台运营日志（CORE-TASK-166；外观照 docs/design/admin-amend-models-ops/ 的 PlatformOps、PlatformOpsPhone、
+   PlatformOpsStates）；列表、手机卡片与展开沿用上面的 audit-*，详情下面的三格沿用 ledger-details --- */
+
+/* 做了什么下拉：桌面 260 宽，手机占满一行。 */
+.field.ops-filter {
+  max-width: 260px;
+}
+
+.field.ops-filter select {
+  padding: 0 8px;
+}
+
+/* 详情：之前与之后在上，操作人、角色与请求编号在下。 */
+.ops-details {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sku-table.ops-fields-table tbody th {
+  font-weight: 400;
+  text-align: left;
+}
+
+/* 手机的详情：每个字段一张小卡片，之前与之后并排。 */
+.ops-field-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ops-field-card {
+  padding: 12px 14px;
+  border: 1px solid #d9deea;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 14px;
+}
+
+.ops-field-card-title {
+  display: block;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.ops-field-card-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 8px 0 0;
+}
+
+.ops-field-card-values > div {
+  min-width: 0;
+}
+
+.ops-field-card-values dt {
+  color: #4c5672;
+  font-size: 12px;
+}
+
+.ops-field-card-values dd {
+  margin: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .field.ops-filter {
+    max-width: none;
+  }
+
+  /* 四个标签挤进一行：标签之间不留空，左右边距收窄。 */
+  .audit-tabs:not(.po-tabs) {
+    gap: 0;
+  }
+
+  .audit-tabs:not(.po-tabs) .audit-tab {
+    padding: 0 10px;
+  }
+
+  .audit-card-details .ops-details .ledger-details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* --- 清除标记与记已知差异（CORE-TASK-183；外观照 docs/design/admin-platforms/ 的 OrderFlag、OrderFlagPhone 与 OpsStates 里
    清除标记与记已知差异的几格）；这张单有个标记一块沿用 sku-section 与 notice，对话框沿用 confirm-dialog 与 pause-dialog-body，
    结果未知的两个按钮沿用 po-held-unknown --- */
