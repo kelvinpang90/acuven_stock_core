@@ -590,7 +590,7 @@ function platformIdError(raw: string, required: Text): Text | null {
 }
 
 /** 原因必填：用 api/catalog.ts 的检查（去空白后 1 到 500 个字符、不含控制字符），空的另写请填。 */
-function reasonError(raw: string): Text | null {
+export function reasonError(raw: string): Text | null {
   const checked = checkReason(raw);
   if (!checked.ok) return checked.error;
   return checked.value === null ? REASON_REQUIRED : null;

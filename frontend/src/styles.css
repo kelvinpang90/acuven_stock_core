@@ -2421,43 +2421,75 @@ a:focus-visible {
   overflow-wrap: anywhere;
 }
 
-/* 手机的卡片；桌面不显示。 */
-.pm-cards {
-  display: none;
-  flex-direction: column;
-  gap: 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+/* 原因（各行共用）。 */
+.pm-reason {
+  max-width: 560px;
 }
 
-.pm-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid #d9deea;
-  border-radius: 8px;
-  background: #ffffff;
-  font-size: 14px;
+/* 一行的 SKU 输入与挂上按钮（CORE-TASK-187）。 */
+.sku-table .pm-cell-sku {
+  width: 260px;
 }
 
-.pm-card-name {
-  font-size: 16px;
-  overflow-wrap: anywhere;
-}
-
-.pm-card-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.pm-card-now {
+.sku-table .pm-cell-act {
   text-align: right;
 }
 
-/* 手机：平台、读取、看哪些与找各占一行；表格换成卡片，不左右滑。 */
+.pm-link-btn {
+  white-space: nowrap;
+}
+
+.pm-cell-sku .field {
+  gap: 4px;
+}
+
+/* SKU 输入的标签只给读屏软件：列头已经写了；手机的卡片上显示。 */
+.pm-cell-sku .field > label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 这一行里的被拒、结果未知与看有没有挂上的结果。 */
+.pm-row-error {
+  margin-top: 4px;
+  color: #8f1d13;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pm-row-note {
+  margin-top: 4px;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+.pm-row-request {
+  color: #4c5672;
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.pm-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.pm-row-links {
+  margin-top: 8px;
+}
+
+/* 手机：平台、读取、看哪些与找各占一行；表格的每一行排成一张卡片（名称；两个 ID 与现在；SKU；挂上），不左右滑。 */
 @media (max-width: 640px) {
   .listing-head-actions {
     flex-direction: column;
@@ -2489,11 +2521,92 @@ a:focus-visible {
   }
 
   .pm-table-card {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .pm-table thead {
     display: none;
   }
 
-  .pm-cards {
+  .pm-table,
+  .pm-table tbody {
+    display: block;
+  }
+
+  .pm-table tbody {
     display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .pm-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 10px 12px;
+    padding: 12px 14px;
+    border: 1px solid #d9deea;
+    border-radius: 8px;
+    background: #ffffff;
+  }
+
+  .sku-table.pm-table tbody th,
+  .sku-table.pm-table tbody td {
+    display: block;
+    width: auto;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .sku-table.pm-table .pm-cell-name,
+  .sku-table.pm-table .pm-cell-sku,
+  .sku-table.pm-table .pm-cell-act,
+  .sku-table.pm-table .pm-cell-wide {
+    grid-column: 1 / -1;
+  }
+
+  .sku-table.pm-table .pm-cell-wide:empty {
+    display: none;
+  }
+
+  .pm-table .pm-name {
+    font-size: 16px;
+    overflow-wrap: anywhere;
+  }
+
+  .sku-table.pm-table .pm-now {
+    text-align: right;
+  }
+
+  .pm-cell-sku .field > label {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+  }
+
+  /* 挂上占满一行，是主按钮。 */
+  .pm-link-btn {
+    width: 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .pm-link-btn:not(:disabled) {
+    border-color: #0b57ff;
+    background: #0b57ff;
+    color: #ffffff;
+  }
+
+  .pm-row-actions .btn {
+    flex: 1 1 auto;
   }
 }
 

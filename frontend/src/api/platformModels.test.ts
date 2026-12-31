@@ -1,48 +1,99 @@
 import { describe, expect, it } from "vitest";
 
+import type { PickedSku } from "../components/form";
 import type { Answer, ApiError } from "../lib/request";
-import { CODES_NOT_LOADED, type PlatformChannel } from "./listings";
+import { canAbandon, receive, sameKeyRetryOnly, submit, type IdSource } from "../lib/submission";
 import {
+  CODES_NOT_LOADED,
+  REASON_REQUIRED,
+  SKU_NOT_PICKED,
+  channelName,
+  linkAnswer,
+  readListing,
+  type Listing,
+  type PlatformChannel,
+} from "./listings";
+import {
+  EMPTY_DRAFT,
   EMPTY_TEXT,
   ENTER_BY_HAND,
   GO_TO_CONNECTIONS,
   IDLE,
+  LINK,
+  LINKING,
+  NOT_SEEN,
   READ,
   READING,
+  REASON_LABEL,
+  SKU_GONE,
+  UNKNOWN_ROW,
+  canLinkRow,
   canRead,
+  checkArrived,
+  checkLinked,
+  checkStarted,
   codesArrived,
   connectionsHref,
   countRows,
   countsText,
+  draftOf,
+  draftPicked,
+  draftTyped,
   emptyKind,
   failureView,
   fetchModelChannels,
   fetchModelCodes,
   fetchPlatformModels,
   filterRows,
+  findLinked,
   idsAccepted,
   isOpen,
+  keepRowFor,
   linkedListingsHref,
+  linkedNote,
   manualLinkHref,
+  modelKey,
   modelLine,
   modelSkuIds,
   modelsFailure,
   modelsPath,
   mountOf,
   nameShown,
+  openRowLink,
+  placeLinked,
+  placedListing,
+  planLink,
   platformModelsHref,
   quotaHref,
   readArrived,
   readButton,
   readModels,
   readModelsQuery,
+  reasonFieldError,
+  resultAfterPick,
+  resultAfterTyping,
+  rowButton,
+  rowEffect,
+  rowInFlight,
+  rowPending,
+  rowResultView,
+  rowSkuText,
+  rowsLockRead,
   selectedChannel,
+  sendingLink,
   shownView,
+  skuTakenRowHref,
   skuText,
   startRead,
+  stoppedText,
   wasLinkedText,
+  type CheckResult,
+  type LinkInput,
+  type Links,
   type ModelRow,
   type ModelsView,
+  type RowLink,
+  type RowSent,
 } from "./platformModels";
 
 const SHOPEE = "chn_01JFZ8M3Q7K2V9T4X6B0C5D1E1";
@@ -560,5 +611,540 @@ describe("读失败的文字、链接与按钮", () => {
   it("链接的文字", () => {
     expect(GO_TO_CONNECTIONS.zh).toBe("去连接页");
     expect(ENTER_BY_HAND.zh).toBe("去手填");
+  });
+});
+
+// --- 逐行挂上（CORE-TASK-187） ---
+
+function fakeIds(prefix: string): IdSource {
+  let n = 0;
+  return {
+    key: () => {
+      n += 1;
+      return `${prefix}-${String(n)}`;
+    },
+    ref: () => "ref",
+  };
+}
+
+const PICKED_A: PickedSku = {
+  sku_id: SKU_A,
+  sku_code: "DEMO-TOTE-NAT",
+  name: "Demo tote bag, natural",
+  status: "active",
+  merged_into_sku_id: null,
+};
+const PICKED_B: PickedSku = { ...PICKED_A, sku_id: SKU_B, sku_code: "DEMO-TEE-BLK-L" };
+const REASON = "TikTok Shop 新上架的规格";
+const UNKNOWN: Answer = { kind: "unknown", status: null, reason: "network", requestId: "req_unknown" };
+
+function pickedDraft(sku: PickedSku) {
+  return draftPicked(draftTyped(EMPTY_DRAFT, sku.sku_code), sku);
+}
+
+function linkInput(index: number, overrides: Partial<LinkInput> = {}): LinkInput {
+  return {
+    channelId: TIKTOK,
+    row: row(index),
+    draft: pickedDraft(PICKED_A),
+    reason: REASON,
+    channels: ACTIVE_CHANNELS,
+    stopped: false,
+    ...overrides,
+  };
+}
+
+function sentOf(link: RowLink, input: LinkInput): RowSent {
+  const plan = planLink(link, input);
+  if (plan.kind !== "send") throw new Error(`没有拼出正文：${plan.kind}`);
+  return plan.sent;
+}
+
+function listingOf(overrides: Record<string, unknown>): Listing {
+  const listing = readListing(listingData(overrides));
+  if (listing === null) throw new Error("样例平台商品没解析出来");
+  return listing;
+}
+
+function success(data: unknown, replayed = false): Answer {
+  return { kind: "success", status: 201, data, requestId: "req_ok", replayed };
+}
+
+function business(status: number, code: string, details: unknown): Answer {
+  const error: ApiError = { code, message: "m", retryable: false, details };
+  return { kind: "business", status, error, requestId: "req_biz", replayed: false };
+}
+
+/** 发出去（定下正文、提交键进入在路上）。 */
+function sending(link: RowLink, sent: RowSent): RowLink {
+  const next = sendingLink(link, sent);
+  return { ...next, submission: submit(next.submission) };
+}
+
+function answered(link: RowLink, answer: Answer, ids: IdSource): RowLink {
+  return { ...link, submission: receive(link.submission, answer, ids) };
+}
+
+describe("哪些行能挂", () => {
+  it("没挂上与已解除可以；已挂上、认不出的 status、两个 ID 任一个格式收不了的不可以", () => {
+    expect(rows().map(canLinkRow)).toEqual([true, true, true, false, false, false]);
+    const bad = (itemId: string, modelId: string): ModelRow => ({ itemId, modelId, name: "x", listing: null });
+    expect(canLinkRow(bad("A/12#3", "1"))).toBe(false);
+    expect(canLinkRow(bad("1", "A/12#3"))).toBe(false);
+    expect(canLinkRow(bad("1", "-"))).toBe(true);
+  });
+
+  it("不能挂的行点了也不发", () => {
+    const link = openRowLink(fakeIds("k"));
+    for (const index of [3, 4, 5]) expect(planLink(link, linkInput(index))).toEqual({ kind: "blocked" });
+  });
+});
+
+describe("定下正文", () => {
+  it("正文是这个入口、这一行的两个 ID 原样（规格 ID 的减号照样提交）、查到的 SKU 与去了首尾空白的原因", () => {
+    const sent = sentOf(openRowLink(fakeIds("k")), linkInput(1, { reason: `  ${REASON} ` }));
+    expect(sent).toEqual({
+      body: {
+        channel_id: TIKTOK,
+        platform_item_id: "173000733",
+        platform_model_id: "-",
+        sku_id: SKU_A,
+        reason: REASON,
+      },
+      skuCode: "DEMO-TOTE-NAT",
+    });
+    const unlinked = sentOf(openRowLink(fakeIds("k")), linkInput(2));
+    expect(unlinked.body.platform_item_id).toBe("173000611");
+    expect(unlinked.body.platform_model_id).toBe("99340");
+  });
+
+  it("点挂上之后改原因（与 SKU），这一行同键重试的正文不变", () => {
+    const ids = fakeIds("k");
+    const input = linkInput(1);
+    const first = openRowLink(ids);
+    const sent = sentOf(first, input);
+    const inFlight = sending(first, sent);
+    const key = inFlight.submission.key;
+    // 在路上：不能再点。
+    expect(planLink(inFlight, { ...input, reason: "改了的原因" })).toEqual({ kind: "blocked" });
+
+    const unknown = answered(inFlight, UNKNOWN, ids);
+    expect(unknown.submission.phase).toBe("unknown");
+    const retry = planLink(unknown, { ...input, reason: "改了的原因", draft: pickedDraft(PICKED_B) });
+    expect(retry).toEqual({ kind: "send", sent });
+    expect(retry.kind === "send" && retry.sent.body.reason).toBe(REASON);
+
+    // 同键重发：键不变，正文是同一份。
+    const again = sending(unknown, sent);
+    expect(again.submission.key).toBe(key);
+    expect(again.sent).toBe(sent);
+
+    // 确定未生效之后照样是同一提交、同一份正文。
+    const notApplied = answered(again, unavailable(null), ids);
+    expect(notApplied.submission.phase).toBe("notApplied");
+    expect(planLink(notApplied, { ...input, reason: "又改了" })).toEqual({ kind: "send", sent });
+  });
+
+  it("各行的键互不相同；一行得到确定的结果后换新键", () => {
+    const links = [openRowLink(), openRowLink(), openRowLink()];
+    expect(new Set(links.map((link) => link.submission.key)).size).toBe(3);
+    const ids = fakeIds("k");
+    const a = openRowLink(ids);
+    const b = openRowLink(ids);
+    expect(a.submission.key).not.toBe(b.submission.key);
+    const done = answered(sending(a, sentOf(a, linkInput(0))), business(409, "LISTING_SKU_TAKEN", null), ids);
+    expect(done.submission.key).not.toBe(a.submission.key);
+    expect(done.submission.key).not.toBe(b.submission.key);
+  });
+
+  it("每一行一个模型键：入口与两个 ID", () => {
+    expect(modelKey(TIKTOK, row(0))).not.toBe(modelKey(TIKTOK, row(1)));
+    expect(modelKey(TIKTOK, row(0))).not.toBe(modelKey(SHOPEE, row(0)));
+    expect(modelKey(TIKTOK, { itemId: "1", modelId: "23" })).not.toBe(modelKey(TIKTOK, { itemId: "12", modelId: "3" }));
+  });
+});
+
+describe("没填好就点挂上", () => {
+  it("原因没填：标在原因一格（规则同平台商品页的挂上表单），不发请求", () => {
+    const plan = planLink(openRowLink(fakeIds("k")), linkInput(0, { reason: "  " }));
+    expect(plan).toEqual({ kind: "invalid", reason: REASON_REQUIRED, sku: null });
+    expect(reasonFieldError("")).toEqual(REASON_REQUIRED);
+    expect(reasonFieldError(REASON)).toBeNull();
+    expect(REASON_LABEL).toEqual({ zh: "原因（各行共用）", en: "Reason (used for every row)" });
+  });
+
+  it("没查到 SKU：标在这一行，不发请求", () => {
+    const typed = draftTyped(EMPTY_DRAFT, "DEMO-TOTE-X");
+    const plan = planLink(openRowLink(fakeIds("k")), linkInput(0, { draft: typed }));
+    expect(plan).toEqual({ kind: "invalid", reason: null, sku: SKU_NOT_PICKED });
+    const view = rowResultView({ kind: "skuMissing", text: SKU_NOT_PICKED }, channelName(ACTIVE_CHANNELS, TIKTOK));
+    expect(view?.place).toBe("sku");
+  });
+
+  it("查到的 SKU 已停用或已合并：照 pickedSkuIssue 标在 SKU 上，不发请求", () => {
+    const inactive = pickedDraft({ ...PICKED_A, status: "inactive" });
+    expect(planLink(openRowLink(fakeIds("k")), linkInput(0, { draft: inactive }))).toEqual({
+      kind: "skuIssue",
+      issue: { kind: "inactive" },
+    });
+    const merged = pickedDraft({ ...PICKED_A, merged_into_sku_id: SKU_B });
+    expect(planLink(openRowLink(fakeIds("k")), linkInput(0, { draft: merged }))).toEqual({
+      kind: "skuIssue",
+      issue: { kind: "merged", targetId: SKU_B },
+    });
+    expect(resultAfterPick({ kind: "none" }, { kind: "inactive" })).toEqual({
+      kind: "skuIssue",
+      issue: { kind: "inactive" },
+      targetCode: null,
+    });
+    // 换成能用的 SKU：SKU 上的旧错误清掉，别的结果留着。
+    expect(resultAfterPick({ kind: "skuIssue", issue: { kind: "inactive" }, targetCode: null }, null)).toEqual({ kind: "none" });
+    const notice = { kind: "notice", title: READ, detail: null, requestId: null } as const;
+    expect(resultAfterPick(notice, null)).toBe(notice);
+  });
+
+  it("入口已停用之后各行都不能再挂", () => {
+    expect(planLink(openRowLink(fakeIds("k")), linkInput(0, { stopped: true }))).toEqual({ kind: "blocked" });
+    expect(rowButton(undefined, true)).toEqual({ label: LINK, disabled: true });
+    expect(rowButton(undefined, false)).toEqual({ label: LINK, disabled: false });
+  });
+});
+
+describe("填的 SKU", () => {
+  it("改了编码就当作没查到；去首尾空白后还是查到时那个编码就留着", () => {
+    const picked = pickedDraft(PICKED_A);
+    expect(picked.picked).toBe(PICKED_A);
+    expect(draftTyped(picked, " DEMO-TOTE-NAT ").picked).toBe(PICKED_A);
+    expect(draftTyped(picked, "DEMO-TOTE").picked).toBeNull();
+    expect(draftPicked(picked, null).picked).toBeNull();
+  });
+
+  it("改了编码清掉上次的结果；挂上了的不动", () => {
+    expect(resultAfterTyping({ kind: "skuTaken", skuId: SKU_A, requestId: null })).toEqual({ kind: "none" });
+    const linked = { kind: "linked", skuCode: "X", replayed: false } as const;
+    expect(resultAfterTyping(linked)).toBe(linked);
+  });
+});
+
+describe("各行互不影响", () => {
+  it("两行同时在路上，一行成功一行结果未知：成功的就地变成已挂上，结果未知的只锁它自己，没有放弃", () => {
+    const ids = fakeIds("k");
+    const keyA = modelKey(TIKTOK, row(0));
+    const keyB = modelKey(TIKTOK, row(1));
+    const inputA = linkInput(0);
+    const inputB = linkInput(1, { draft: pickedDraft(PICKED_B) });
+    const openA = openRowLink(ids);
+    const openB = openRowLink(ids);
+    const sentA = sentOf(openA, inputA);
+    const sentB = sentOf(openB, inputB);
+    let a = sending(openA, sentA);
+    let b = sending(openB, sentB);
+    expect(rowInFlight(a) && rowInFlight(b)).toBe(true);
+    expect(rowsLockRead({ [keyA]: a, [keyB]: b })).toBe(true);
+    expect(rowButton(a, false)).toEqual({ label: LINKING, disabled: true });
+
+    // A 成功。
+    const answerA = success(
+      listingData({ platform_item_id: "173000482", platform_model_id: "99121", sku_id: SKU_A }),
+      true,
+    );
+    const effect = rowEffect(linkAnswer(answerA), sentA);
+    if (effect.kind !== "linked") throw new Error("应当挂上了");
+    expect(effect.replayed).toBe(true);
+    a = { ...answered(a, answerA, ids), result: { kind: "linked", skuCode: effect.skuCode, replayed: effect.replayed } };
+    expect(a.submission.phase).toBe("editing");
+    expect(linkedNote(a.result)?.zh).toBe("这次提交之前已成功，显示的是当时的结果。");
+
+    // B 结果未知。
+    b = answered(b, UNKNOWN, ids);
+    expect(b.submission.phase).toBe("unknown");
+    expect(b.sent).toBe(sentB);
+    expect(canAbandon(b.submission)).toBe(false);
+    expect(sameKeyRetryOnly(b.submission)).toBe(true);
+    expect(rowPending(b)).toBe(true);
+    expect(rowPending(a)).toBe(false);
+    const links: Links = { [keyA]: a, [keyB]: b };
+    expect(rowsLockRead(links)).toBe(true);
+
+    // 这一行就地变成已挂上，右上角的数跟着变；B 那一行不变，仍能同键重试。
+    const loaded = readArrived(startRead(TIKTOK, 1), 1, { kind: "ok", rows: rows() });
+    const placed = placeLinked(loaded, TIKTOK, row(0), effect.listing);
+    if (placed.kind !== "ok") throw new Error("列表不见了");
+    expect(countRows(placed.rows)).toEqual({ total: 6, open: 3 });
+    expect(mountOf(placed.rows[0] as ModelRow)).toEqual({ kind: "linked", skuId: SKU_A });
+    expect(placed.rows[1]).toEqual(row(1));
+    expect(planLink(a, { ...inputA, row: placed.rows[0] as ModelRow })).toEqual({ kind: "blocked" });
+    expect(planLink(b, { ...inputB, row: placed.rows[1] as ModelRow, reason: "别的原因" })).toEqual({
+      kind: "send",
+      sent: sentB,
+    });
+    // 换了入口的列表不动。
+    expect(placeLinked(loaded, SHOPEE, row(0), effect.listing)).toBe(loaded);
+  });
+
+  it("回答里读不出平台商品时用定下来的正文", () => {
+    const sent = sentOf(openRowLink(fakeIds("k")), linkInput(1));
+    const effect = rowEffect(linkAnswer(success({ odd: true })), sent);
+    expect(effect.kind === "linked" && mountOf({ ...row(1), listing: effect.listing })).toEqual({
+      kind: "linked",
+      skuId: SKU_A,
+    });
+    expect(placedListing(null, sent.body).platformModelId).toBe("-");
+  });
+
+  it("刚挂上与在路上、结果未知的行不管看哪些与找的词都显示", () => {
+    const ids = fakeIds("k");
+    const keyB = modelKey(TIKTOK, row(1));
+    const b = sending(openRowLink(ids), sentOf(openRowLink(ids), linkInput(1)));
+    const keep = keepRowFor(TIKTOK, { [keyB]: b }, [modelKey(TIKTOK, row(3))]);
+    expect(filterRows(rows(), "open", "nothing-matches", keep).map((r) => r.itemId)).toEqual(["173000733", "173000702"]);
+    expect(emptyKind(rows(), "open", "nothing-matches", keep)).toBeNull();
+    // 换了入口的键对不上。
+    const other = keepRowFor(SHOPEE, { [keyB]: b }, []);
+    expect(filterRows(rows(), "open", "nothing-matches", other)).toEqual([]);
+  });
+
+  it("刚挂上的编码用查到的", () => {
+    expect(rowSkuText({ kind: "loading" }, { [SKU_A]: "DEMO-TOTE-NAT" }, SKU_A)).toBe("DEMO-TOTE-NAT");
+    expect(rowSkuText({ kind: "loading" }, {}, SKU_B)).toBe(SKU_B);
+  });
+});
+
+describe("看有没有挂上", () => {
+  const SENT_BODY = {
+    channel_id: TIKTOK,
+    platform_item_id: "173000733",
+    platform_model_id: "-",
+    sku_id: SKU_A,
+    reason: REASON,
+  };
+  const SAME = { platform_item_id: "173000733", platform_model_id: "-", sku_id: SKU_A };
+
+  function unknownLink(ids: IdSource): RowLink {
+    const first = openRowLink(ids);
+    const sent = sentOf(first, linkInput(1));
+    return answered(sending(first, sent), UNKNOWN, ids);
+  }
+
+  it("同一对 ID 且生效才算挂上", () => {
+    const active = listingOf(SAME);
+    const inactive = listingOf({ ...SAME, status: "inactive" });
+    const otherPair = listingOf({ ...SAME, platform_model_id: "1" });
+    expect(findLinked([inactive, otherPair], "173000733", "-")).toBeNull();
+    expect(findLinked([inactive, active], "173000733", "-")).toBe(active);
+  });
+
+  it("有：翻到后面那一页才看到也算；按入口与 SKU 过滤、不带状态", async () => {
+    const urls: string[] = [];
+    const replies = [
+      ok({ items: [listingData({ ...SAME, status: "inactive" })], next_cursor: "c1" }),
+      ok({ items: [listingData(SAME)], next_cursor: null }),
+    ];
+    const result = await checkLinked(SENT_BODY, { fetch: fakeFetch(replies, urls) });
+    expect(result.kind).toBe("linked");
+    expect(urls).toHaveLength(2);
+    const queryOf = (url: string | undefined) =>
+      url === undefined ? new URLSearchParams() : new URLSearchParams(url.slice(url.indexOf("?")));
+    const first = queryOf(urls[0]);
+    expect(urls[0]?.startsWith("/api/v1/admin/listings?")).toBe(true);
+    expect(first.get("channel_id")).toBe(TIKTOK);
+    expect(first.get("sku_id")).toBe(SKU_A);
+    expect(first.get("status")).toBeNull();
+    expect(first.get("after")).toBeNull();
+    expect(queryOf(urls[1]).get("after")).toBe("c1");
+
+    const ids = fakeIds("k");
+    const unknown = unknownLink(ids);
+    const after = checkArrived(checkStarted(unknown), result, ids);
+    expect(after.submission.phase).toBe("editing");
+    expect(after.submission.key).not.toBe(unknown.submission.key);
+    expect(after.result).toEqual({ kind: "linked", skuCode: "DEMO-TOTE-NAT", replayed: false });
+    expect(rowPending(after)).toBe(false);
+  });
+
+  it("没有：翻完各页才算没有，仍是结果未知，可以用同一提交重试", async () => {
+    const urls: string[] = [];
+    const replies = [
+      ok({ items: [listingData({ ...SAME, platform_model_id: "1" })], next_cursor: "c1" }),
+      ok({ items: [listingData({ ...SAME, platform_model_id: "2" })], next_cursor: "c2" }),
+      ok({ items: [], next_cursor: null }),
+    ];
+    const result = await checkLinked(SENT_BODY, { fetch: fakeFetch(replies, urls) });
+    expect(result).toEqual({ kind: "notSeen" });
+    expect(urls).toHaveLength(3);
+
+    const ids = fakeIds("k");
+    const unknown = unknownLink(ids);
+    const after = checkArrived(checkStarted(unknown), result, ids);
+    expect(after.submission).toBe(unknown.submission);
+    expect(after.submission.phase).toBe("unknown");
+    expect(after.check).toEqual({ kind: "notSeen" });
+    expect(planLink(after, linkInput(1, { reason: "别的" }))).toEqual({ kind: "send", sent: unknown.sent });
+    expect(NOT_SEEN.zh).toContain("同一提交重试");
+    expect(UNKNOWN_ROW.en).toContain("does not affect this row");
+  });
+
+  it("读失败：写没读到、可以再看，仍是结果未知", async () => {
+    const replies = [
+      ok({ items: [], next_cursor: "c1" }),
+      { status: 503, body: { error: { code: "UNAVAILABLE", message: "m", retryable: true, details: null }, request_id: "req_c" } },
+    ];
+    const result = await checkLinked(SENT_BODY, { fetch: fakeFetch(replies, []) });
+    // 第一页没有项就停了，不读第二页。
+    expect(result).toEqual({ kind: "notSeen" });
+
+    const failedReplies = [
+      ok({ items: [listingData({ ...SAME, platform_model_id: "1" })], next_cursor: "c1" }),
+      { status: 503, body: { error: { code: "UNAVAILABLE", message: "m", retryable: true, details: null }, request_id: "req_c" } },
+    ];
+    const failed: CheckResult = await checkLinked(SENT_BODY, { fetch: fakeFetch(failedReplies, []) });
+    expect(failed.kind).toBe("failed");
+    expect(failed.kind === "failed" && failed.text.zh).toContain("没读到有没有挂上，可以再看");
+    expect(failed.kind === "failed" && failed.text.en).toContain("You can check again.");
+    expect(failed.kind === "failed" && failed.requestId).toBe("req_c");
+
+    const ids = fakeIds("k");
+    const unknown = unknownLink(ids);
+    const after = checkArrived(checkStarted(unknown), failed, ids);
+    expect(after.submission.phase).toBe("unknown");
+    expect(after.check.kind).toBe("failed");
+  });
+
+  it("不在看的时候到的回答不理", () => {
+    const ids = fakeIds("k");
+    const unknown = unknownLink(ids);
+    expect(checkArrived(unknown, { kind: "notSeen" }, ids)).toBe(unknown);
+  });
+});
+
+describe("挂上被拒", () => {
+  const platform = channelName(ACTIVE_CHANNELS, TIKTOK);
+
+  function effectOf(answer: Answer) {
+    return rowEffect(linkAnswer(answer), sentOf(openRowLink(fakeIds("k")), linkInput(1)));
+  }
+
+  it("LISTING_ALREADY_LINKED：写在这一行，没有挂上、已经挂在哪个 SKU 上，给重新读取", () => {
+    const effect = effectOf(business(409, "LISTING_ALREADY_LINKED", { listing_id: LISTING_1, sku_id: SKU_B }));
+    expect(effect).toEqual({ kind: "result", result: { kind: "alreadyLinked", skuShown: SKU_B, requestId: "req_biz" } });
+    const view = rowResultView({ kind: "alreadyLinked", skuShown: "DEMO-TOTE-NAT", requestId: null }, platform);
+    expect(view?.place).toBe("row");
+    expect(view?.action).toBe("readAgain");
+    expect(view?.text).toEqual({
+      zh: "没有挂上：这个规格已经挂在 DEMO-TOTE-NAT 上",
+      en: "Not linked: this variation is already linked to DEMO-TOTE-NAT",
+    });
+  });
+
+  it("LISTING_SKU_TAKEN：标在 SKU 上，先解除那一条或换一个 SKU，给看那一条", () => {
+    const effect = effectOf(business(409, "LISTING_SKU_TAKEN", { listing_id: LISTING_1 }));
+    expect(effect).toEqual({ kind: "result", result: { kind: "skuTaken", skuId: SKU_A, requestId: "req_biz" } });
+    const view = rowResultView({ kind: "skuTaken", skuId: SKU_A, requestId: null }, platform);
+    expect(view?.place).toBe("sku");
+    expect(view?.action).toBe("viewTaken");
+    expect(view?.text).toEqual({
+      zh: "这个 SKU 在 TikTok Shop 上已挂着别的规格。先解除那一条，或换一个 SKU。",
+      en: "This SKU already has another variation on TikTok Shop. Unlink that one first, or choose another SKU.",
+    });
+    expect(skuTakenRowHref(TIKTOK, SKU_A)).toBe(`/admin/listings?channel_id=${TIKTOK}&sku_id=${SKU_A}&status=active`);
+  });
+
+  it("SKU 找不到、已合并、已停用：标在 SKU 上", () => {
+    expect(effectOf(business(422, "SKU_NOT_FOUND", null))).toEqual({
+      kind: "result",
+      result: { kind: "skuIssue", issue: { kind: "notFound" }, targetCode: null },
+    });
+    const gone = rowResultView({ kind: "skuIssue", issue: { kind: "notFound" }, targetCode: null }, platform);
+    expect(gone?.place).toBe("sku");
+    expect(gone?.text).toEqual(SKU_GONE);
+    expect(SKU_GONE).toEqual({ zh: "没有 SKU 现在用这个编码", en: "No SKU uses this code now" });
+
+    expect(effectOf(business(409, "SKU_MERGED", { merged_into_sku_id: SKU_B }))).toEqual({
+      kind: "result",
+      result: { kind: "skuIssue", issue: { kind: "merged", targetId: SKU_B }, targetCode: null },
+    });
+    const merged = rowResultView(
+      { kind: "skuIssue", issue: { kind: "merged", targetId: SKU_B }, targetCode: "DEMO-B" },
+      platform,
+    );
+    expect(merged?.place).toBe("sku");
+    expect(merged?.text).toEqual({
+      zh: "这个 SKU 已合并到 DEMO-B，请填合并后的编码",
+      en: "This SKU was merged into DEMO-B. Enter that code instead.",
+    });
+
+    // SKU_INACTIVE 重读这个 SKU 再分；分出来的照样标在 SKU 上。
+    expect(effectOf(business(409, "SKU_INACTIVE", null))).toEqual({ kind: "rereadSku", skuId: SKU_A });
+    const inactive = rowResultView({ kind: "skuIssue", issue: { kind: "productInactive" }, targetCode: null }, platform);
+    expect(inactive?.place).toBe("sku");
+    expect(inactive?.text.zh).toBe("所属商品已停用。先启用商品，或换一个 SKU。");
+    expect(inactive?.text.en).toBe("Its product is inactive. Reactivate the product first, or choose another SKU.");
+  });
+
+  it("入口已停用：写在页面上面，各行都不能再挂", () => {
+    const effect = effectOf(business(422, "INVALID_REQUEST", { kind: "platform", status: "inactive", channel_id: TIKTOK }));
+    expect(effect).toEqual({ kind: "channelInactive", channelId: TIKTOK, requestId: "req_biz" });
+    expect(stoppedText(platform)).toEqual({
+      title: { zh: "没有挂上：TikTok Shop 入口已停用", en: "Not linked: the TikTok Shop channel is inactive" },
+      detail: {
+        zh: "停用的入口不能挂上，这一页的各行都不能再挂。",
+        en: "You cannot link on an inactive channel, so no row on this page can be linked.",
+      },
+    });
+  });
+
+  it("其余的码照 errorText 写在这一行", () => {
+    const effect = effectOf(business(403, "FORBIDDEN", null));
+    if (effect.kind !== "result" || effect.result.kind !== "notice") throw new Error("应当是一句提示");
+    expect(effect.result.requestId).toBe("req_biz");
+    const view = rowResultView(effect.result, platform);
+    expect(view?.place).toBe("row");
+    expect(view?.action).toBeNull();
+  });
+
+  it("结果未知与进行中看提交键的阶段", () => {
+    expect(effectOf(UNKNOWN)).toEqual({ kind: "none" });
+  });
+});
+
+describe("重新读取", () => {
+  it("有行在路上或结果未知时不能读取、不能换平台", () => {
+    const ids = fakeIds("k");
+    const done = readArrived(startRead(TIKTOK, 1), 1, { kind: "ok", rows: rows() });
+    const first = openRowLink(ids);
+    const inFlight = sending(first, sentOf(first, linkInput(0)));
+    const unknown = answered(inFlight, UNKNOWN, ids);
+    const settled = answered(sending(first, sentOf(first, linkInput(0))), business(409, "LISTING_SKU_TAKEN", null), ids);
+    const key = modelKey(TIKTOK, row(0));
+
+    expect(rowsLockRead({})).toBe(false);
+    expect(rowsLockRead({ [key]: first })).toBe(false);
+    expect(rowsLockRead({ [key]: settled })).toBe(false);
+    expect(rowsLockRead({ [key]: inFlight })).toBe(true);
+    expect(rowsLockRead({ [key]: unknown })).toBe(true);
+
+    expect(canRead(TIKTOK, done, false, rowsLockRead({ [key]: unknown }))).toBe(false);
+    expect(readButton(TIKTOK, done, false, true).disabled).toBe(true);
+    expect(canRead(TIKTOK, done, false, rowsLockRead({ [key]: settled }))).toBe(true);
+  });
+
+  it("读到新的列表后，已填的 SKU 编码按入口与两个 ID 留着", () => {
+    const drafts = {
+      [modelKey(TIKTOK, row(0))]: pickedDraft(PICKED_A),
+      [modelKey(TIKTOK, row(2))]: draftTyped(EMPTY_DRAFT, "DEMO-MUG"),
+    };
+    const reread = readModels(modelsData([...ITEMS].reverse()));
+    if (reread === null) throw new Error("重读的规格没解析出来");
+    const byItem = (itemId: string) => {
+      const found = reread.find((r) => r.itemId === itemId);
+      if (found === undefined) throw new Error(`没有 ${itemId}`);
+      return found;
+    };
+    expect(draftOf(drafts, modelKey(TIKTOK, byItem("173000482"))).skuCode).toBe("DEMO-TOTE-NAT");
+    expect(draftOf(drafts, modelKey(TIKTOK, byItem("173000482"))).picked).toBe(PICKED_A);
+    expect(draftOf(drafts, modelKey(TIKTOK, byItem("173000611"))).skuCode).toBe("DEMO-MUG");
+    expect(draftOf(drafts, modelKey(TIKTOK, byItem("173000733")))).toEqual(EMPTY_DRAFT);
+    // 别的入口上同一对 ID 是另一行。
+    expect(draftOf(drafts, modelKey(SHOPEE, byItem("173000482")))).toEqual(EMPTY_DRAFT);
   });
 });
