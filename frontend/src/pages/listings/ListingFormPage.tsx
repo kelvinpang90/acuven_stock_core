@@ -3,7 +3,8 @@
 // 照它填好）；返回、取消与成功后回到原来筛选的列表。两个专有 409、入口已停用与 SKU 不能用的说明，正文与格式检查都在
 // api/listings.ts 的纯函数里，这里只接线。外观照 docs/design/admin-listings/ 的 ListingLink、ListingLinkPhone 与
 // ListingFormStates 里挂上的几块；样式在 styles.css。LISTING_ALREADY_LINKED 给“去改挂”，打开那一条的改挂
-// （ListingChangeForm）。
+// （ListingChangeForm）。空表单先选网址里的 channel_id（从平台读规格的“去手填”带过来，CORE-TASK-165），
+// 它不是启用中的平台入口时照旧选第一个启用的。
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
@@ -202,13 +203,16 @@ export function ListingFormPage({ filter, listingId, onNavigate, onLinked }: Lis
   const loadSeq = useRef(0);
   const attempt = useRef(0);
 
+  // 空表单先选网址里的入口（启用中的平台入口时），没有时照旧选第一个启用的。
+  const preferredChannel = filter.channelId;
+
   useEffect(() => {
     void loadLinkForm(listingId).then((result) => {
       if (loadSeq.current !== 0) return;
       setLoad(result);
-      if (result.kind === "ok") setForm(result.prefill ?? emptyLinkForm(result.channels));
+      if (result.kind === "ok") setForm(result.prefill ?? emptyLinkForm(result.channels, preferredChannel));
     });
-  }, [listingId]);
+  }, [listingId, preferredChannel]);
 
   function reload() {
     loadSeq.current += 1;
@@ -217,7 +221,7 @@ export function ListingFormPage({ filter, listingId, onNavigate, onLinked }: Lis
     void loadLinkForm(listingId).then((result) => {
       if (mine !== loadSeq.current) return;
       setLoad(result);
-      if (result.kind === "ok") setForm(result.prefill ?? emptyLinkForm(result.channels));
+      if (result.kind === "ok") setForm(result.prefill ?? emptyLinkForm(result.channels, preferredChannel));
     });
   }
 

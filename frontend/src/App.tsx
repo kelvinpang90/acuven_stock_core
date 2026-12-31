@@ -38,6 +38,7 @@ import { CONNECTIONS_TITLE, ConnectionsPage } from "./pages/connections/Connecti
 import { PRODUCT_PAGE_TITLE, ProductPage } from "./pages/catalog/ProductPage";
 import { SKU_PAGE_TITLE, SkuPage } from "./pages/catalog/SkuPage";
 import { LISTINGS_TITLE, ListingsPage } from "./pages/listings/ListingsPage";
+import { PLATFORM_MODELS_TITLE, PlatformModelsPage } from "./pages/listings/PlatformModelsPage";
 import { COUNT_TITLE, CountPage } from "./pages/counts/CountPage";
 import { COUNTS_TITLE, CountNewPage } from "./pages/counts/CountNewPage";
 import { LoginFrame, LoginPage } from "./pages/login/LoginPage";
@@ -141,6 +142,13 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
     title: LISTINGS_TITLE,
     ownHeading: true,
     render: ({ search, navigate }) => <ListingsPage search={search} onNavigate={navigate} />,
+  },
+  listingsFromPlatform: {
+    title: PLATFORM_MODELS_TITLE,
+    ownHeading: true,
+    nav: "listings",
+    // 换平台不换页面状态：页面自己清掉读到的列表；读到的只在这一份页面状态里，刷新就没了。
+    render: ({ search, navigate }) => <PlatformModelsPage search={search} onNavigate={navigate} />,
   },
   goLive: {
     title: GO_LIVE_TITLE,

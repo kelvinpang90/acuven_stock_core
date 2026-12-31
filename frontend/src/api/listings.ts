@@ -538,9 +538,14 @@ export interface LinkForm {
   readonly reason: string;
 }
 
-/** 打开挂上的表单：平台预选第一个启用的入口。 */
-export function emptyLinkForm(channels: readonly PlatformChannel[]): LinkForm {
-  return { channelId: linkableChannels(channels)[0]?.channelId ?? "", itemId: "", modelId: "", skuCode: "", reason: "" };
+/**
+ * 打开挂上的表单：网址里的入口（`preferred`，从平台读规格的“去手填”带过来）是启用中的平台入口时先选它；
+ * 没有或已停用时预选第一个启用的入口。
+ */
+export function emptyLinkForm(channels: readonly PlatformChannel[], preferred: string | null = null): LinkForm {
+  const linkable = linkableChannels(channels);
+  const chosen = linkable.find((channel) => channel.channelId === preferred) ?? linkable[0];
+  return { channelId: chosen?.channelId ?? "", itemId: "", modelId: "", skuCode: "", reason: "" };
 }
 
 /** 重新挂上：平台、两个 ID 与 SKU 编码照那一条填好，原因留空。 */
