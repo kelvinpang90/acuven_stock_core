@@ -7131,3 +7131,80 @@ tasks:
       - format.check
     creates_branch: true
     creates_pull_request: true
+  - id: CORE-TASK-188
+    title: 后台加登录记录的列表接口，最新的在前，可按结果筛，来源只给编号
+    purpose: >-
+      按 docs/ADMIN_AUTH.md 0.5 第 5.6 节与契约 docs/CONTRACT_V1.md 0.29 的 8.6 第 2 条（Kelvin 2027-01-01 批准）：登录尝试每次都记在 admin_login_attempts，后台看不到。加只读接口 GET /api/v1/admin/login-attempts?outcome=&after=&limit=。
+      一，新模块 app/api/admin_login_attempts.py，导出 router，在 app/main.py 与其他后台接口一起按后台开关挂上；读查询加在 app/services/admin_queries.py。写法照 app/api/admin_platform_ops.py 的运营日志列表（CORE-TASK-163）：只要求登录、不要求角色；各参数最多出现一次、别的查询参数 422；after 用 app/domain/catalog.py 的 parse_cursor，limit 照后台列表规则；响应为 items 与 next_cursor。本模块自己写参数与读库的小函数，不从 admin_platform_ops 导入下划线开头的名字。把登录记录补进 admin_queries.py 开头的排序键清单（主键 id 倒序，游标为 id 的十进制文本）。
+      二，行：tenant_id 等于管理员租户的，加 tenant_id 为空的；按 id 倒序。outcome 可选，取 app/models/admin_auth.py 的 OUTCOMES 之一，否则 422。
+      三，每项恰好六个键：id（整数）、occurred_at（app/api/catalog.py 的 format_timestamp）、outcome、username（按租户与账号 ID 左连 admin_accounts，没有账号为 null）、source_no、same_source。不输出 throttle_key、source_key、tenant_id 与账号 ID。
+      四，source_no：全表里同一个 source_key 按 occurred_at、id 升序的第一条的 id（不限租户），与列表在同一条语句里用相关子查询取，走现有的 source_key 与 occurred_at 的索引。
+      五，same_source：这一行的 source_key 等于这次请求的来源摘要；来源用 app/api/admin_session.py 的 login_source，再经 app/domain/login_throttle.py 的 normalize_source 与 source_key 算。摘要与来源地址不进日志与异常消息。
+      只读：不写库、不记安全事件。 明确不做：前端（CORE-TASK-189）；迁移与索引；改登录、锁定与清理；按账号、来源或时间筛。
+    status: ready
+    depends_on:
+      - CORE-TASK-163
+      - CORE-TASK-167
+      - CORE-TASK-169
+    acceptance_criteria:
+      - 接口测试写在新文件 tests/integration/test_admin_login_attempts_api.py，用后台开关为真的生产应用与真实登录；来源用测试自己专用的地址，认不出账号的行 tenant_id 为空、不随租户清理，测试在 finally 里按 source_key 删掉
+      - 设计 5.6 的例子 R1 至 R7 各有一条测试；R3 另建一个租户的账号，它的登录行不出现，而认不出账号的行出现
+      - 按 id 倒序；limit 为 2 时翻页正确，不重不漏；每项的键恰好是六个；响应文本里没有两个摘要、来源地址与提交的不存在的用户名
+      - 两个 IPv6 地址在同一个 /64 时 source_no 相同、same_source 为真；同一来源被清理掉最早一条后，其余各条的 source_no 仍相同
+      - outcome 五种各只给这一种；outcome 不合格、after 不合格、limit 不合格、未知参数、同一参数给两次各 422
+      - 未登录 401；后台开关为假的生产应用上该路径是 404
+      - 改动只落在 allowed_change_paths；已有的单元与集成测试照常通过；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；集成测试由 PR 的必需 CI 检查 integration 执行并通过
+    allowed_change_paths:
+      - app/api/admin_login_attempts.py
+      - app/main.py
+      - app/services/admin_queries.py
+      - tests/integration/test_admin_login_attempts_api.py
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CORE-TASK-189
+    title: 后台审计页加登录记录标签页：谁在什么时候登录过，哪些没成功
+    purpose: >-
+      按 docs/ADMIN_FRONTEND.md 0.12 第 2.8 节（Kelvin 2027-01-01 随视觉稿批准）。调 CORE-TASK-188 的 GET login-attempts（outcome、after、limit，在 /api/v1/admin 下；字段见 docs/ADMIN_AUTH.md 第 5.6 节）。只读。
+      外观照视觉稿 docs/design/admin-login-records/（同名的 png 看样子，html 查颜色与尺寸，说明见那里的 README.md；名字以 En 结尾的是英文）的 LoginRecords、LoginRecordsPhone、LoginRecordsStates，页面文字中英都以图为准。
+      一，lib/router.ts 加页面 auditLogins，路径 audit/logins；src/App.tsx 的路由表加一项，导航标审计记录，不加导航项；pages/audit/AuditTabs.tsx 加第五个标签登录记录（英文 Sign-ins）。
+      二，新页面 pages/audit/LoginAttemptsPage.tsx：说明、固定的提示、结果下拉、来源的说明、列表与翻页，先后照图。桌面是表格四列（时间、结果、账号、来源），手机上每条一张卡片；没有详情。
+      三，新模块 api/loginAttempts.ts：请求路径、响应解析、五种结果的中英写法、查询串。结果悬停显示原码；没成功的四种用红字，登录成功与认不出的不标红，认不出的照原文。username 为 null 写减号。来源写来源加编号，same_source 为真的下面写和你现在同一个来源。
+      四，下拉为全部加五种，值放查询串的 outcome；不在五种之内的当作全部、请求不带 outcome。没有记录、筛选后没有（给看全部）、读取中、读失败（给重试，不留旧数据）的做法同平台运营日志标签页；列表状态复用 api/audit.ts 已有的函数（channels 给空数组、codes 给空表），那里没有导出而要用的，只加 export，不改行为。
+      五，标签条在窄屏上放不下时横向滚动：AuditTabs 打开时把当前标签滚进可见范围，只滚标签条自己、不滚整页；五个标签页都适用。
+      styles.css 补样式，组件里不写 style 属性。
+      明确不做：按账号、来源或时间筛；显示 IP 地址；改密码；告警；导出；任何写操作。
+      上线后人工点检（不挡合并）：打开登录记录标签页，认出自己刚才的登录，按一种结果筛一次；手机上看当前标签有没有露出来。
+      页面经 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
+      页面上的文字中英各一份（设计第 4.7 节）：用 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码，不返回已经选好语言的字符串。
+    status: ready
+    depends_on:
+      - CORE-TASK-188
+      - CORE-TASK-166
+    acceptance_criteria:
+      - 记录解析的测试：username 为 null，same_source 真假，source_no 是整数；形状不对整页当作读失败
+      - 五种结果都有中英两个名字，测试逐个核对；认不出的照原文、不标红
+      - outcome 与查询串互转：只收五种之一，别的当作全部、请求不带 outcome，有测试；路由 audit/logins 有测试
+      - 没有记录与筛选后没有的文字不同，后者给看全部；读失败给重试、不留旧数据；迟到的回答丢掉
+      - 当前标签在窄屏上打开时露在可见范围内，整页不跟着滚；另外四个标签页除此以外照旧
+      - 来源只写编号，没有 IP 地址；没有 style 属性，不开新窗口
+      - 改动只落在 allowed_change_paths；已有的测试一字不改、照常通过（router.test.ts 只新增用例）；不改 frontend/package.json 与 frontend/package-lock.json、.platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；前端检查（lint、类型检查、vitest、构建与产物检查）由 PR 的必需 CI 检查 frontend 执行并通过；外观与点名的视觉稿一致，由独立审查对照
+    allowed_change_paths:
+      - frontend/src/pages/audit/LoginAttemptsPage.tsx
+      - frontend/src/pages/audit/AuditTabs.tsx
+      - frontend/src/api/loginAttempts.ts
+      - frontend/src/api/loginAttempts.test.ts
+      - frontend/src/api/audit.ts
+      - frontend/src/lib/router.ts
+      - frontend/src/lib/router.test.ts
+      - frontend/src/App.tsx
+      - frontend/src/styles.css
+    allowed_commands:
+      - tests.unit
+      - lint.check
+      - format.check
+    creates_branch: true
+    creates_pull_request: true
