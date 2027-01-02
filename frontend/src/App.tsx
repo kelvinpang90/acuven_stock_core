@@ -31,6 +31,7 @@ import { INVARIANTS_TITLE, InvariantsPage } from "./pages/alerts/InvariantsPage"
 import { RECONCILIATIONS_TITLE, ReconciliationsPage } from "./pages/alerts/ReconciliationsPage";
 import { ALLOCATION_CHANGES_TITLE, AllocationChangesPage } from "./pages/audit/AllocationChangesPage";
 import { CATALOG_CHANGES_TITLE, CatalogChangesPage } from "./pages/audit/CatalogChangesPage";
+import { LOGIN_ATTEMPTS_TITLE, LoginAttemptsPage } from "./pages/audit/LoginAttemptsPage";
 import { PLATFORM_OPS_TITLE, PlatformOpsPage } from "./pages/audit/PlatformOpsPage";
 import { IMPORT_TITLE, CatalogImportNewPage } from "./pages/catalog/CatalogImportNewPage";
 import { CatalogImportPage } from "./pages/catalog/CatalogImportPage";
@@ -290,6 +291,13 @@ const BUILT: Partial<Record<PageName, PageDef>> = {
     nav: "auditLedger",
     // 换了做了什么就换一份页面状态：不留旧内容，回到第一页。
     render: ({ search, navigate }) => <PlatformOpsPage key={search} search={search} onNavigate={navigate} />,
+  },
+  auditLogins: {
+    title: LOGIN_ATTEMPTS_TITLE,
+    ownHeading: true,
+    nav: "auditLedger",
+    // 换了结果就换一份页面状态：不留旧内容，回到第一页。
+    render: ({ search, navigate }) => <LoginAttemptsPage key={search} search={search} onNavigate={navigate} />,
   },
   correctionNew: {
     title: CORRECTION_TITLE,

@@ -65,6 +65,18 @@ describe("resolve", () => {
   });
 });
 
+describe("登录记录的路由", () => {
+  it("audit/logins 对到登录记录，pathFor 拼回同一个路径", () => {
+    expect(resolve("/admin/audit/logins")).toEqual({ kind: "page", page: "auditLogins", params: {} });
+    expect(resolve("/admin/audit/logins/")).toEqual({ kind: "page", page: "auditLogins", params: {} });
+    expect(pathFor("auditLogins")).toBe("/admin/audit/logins");
+  });
+
+  it("audit/logins 下面多一段不认", () => {
+    expect(resolve("/admin/audit/logins/x")).toEqual({ kind: "redirect", to: HOME_PATH });
+  });
+});
+
 describe("matchPattern", () => {
   it("段数不同或固定段不同就对不上", () => {
     expect(matchPattern("stock/:sku_id", ["stock"])).toBeNull();
