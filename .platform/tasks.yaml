@@ -7141,7 +7141,7 @@ tasks:
       四，source_no：全表里同一个 source_key 按 occurred_at、id 升序的第一条的 id（不限租户），与列表在同一条语句里用相关子查询取，走现有的 source_key 与 occurred_at 的索引。
       五，same_source：这一行的 source_key 等于这次请求的来源摘要；来源用 app/api/admin_session.py 的 login_source，再经 app/domain/login_throttle.py 的 normalize_source 与 source_key 算。摘要与来源地址不进日志与异常消息。
       只读：不写库、不记安全事件。 明确不做：前端（CORE-TASK-189）；迁移与索引；改登录、锁定与清理；按账号、来源或时间筛。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-163
       - CORE-TASK-167
