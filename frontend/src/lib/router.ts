@@ -39,6 +39,7 @@ export const PAGES = {
   auditCatalogChanges: "audit/catalog-changes",
   auditAllocationChanges: "audit/allocation-changes",
   auditPlatformOps: "audit/platform-ops",
+  auditLogins: "audit/logins",
 } as const;
 
 export type PageName = keyof typeof PAGES;

@@ -39,19 +39,19 @@ export const CATALOG_CHANGES_PATH = "/api/v1/admin/catalog-changes";
 const SKU_TYPE = "sku";
 const LISTING_TYPE = "listing";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isInt(value: unknown): value is number {
+export function isInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value);
 }
 
-function isText(value: unknown): value is string {
+export function isText(value: unknown): value is string {
   return typeof value === "string" && value !== "";
 }
 
-function isTextOrNull(value: unknown): value is string | null {
+export function isTextOrNull(value: unknown): value is string | null {
   return value === null || isText(value);
 }
 
@@ -59,12 +59,12 @@ function isStringOrNull(value: unknown): value is string | null {
   return value === null || typeof value === "string";
 }
 
-function raw(value: string): Text {
+export function raw(value: string): Text {
   return { zh: value, en: value };
 }
 
 /** 游标是 `id` 的十进制文本；接口给的是整数。 */
-function readId(value: unknown): string | null {
+export function readId(value: unknown): string | null {
   if (isInt(value)) return String(value);
   return isText(value) ? value : null;
 }
@@ -172,7 +172,7 @@ export interface ChangePage<T> {
   readonly nextCursor: string | null;
 }
 
-function readChangePage<T>(data: unknown, readItem: (value: unknown) => T | null): ChangePage<T> | null {
+export function readChangePage<T>(data: unknown, readItem: (value: unknown) => T | null): ChangePage<T> | null {
   if (!isRecord(data) || !Array.isArray(data.items)) return null;
   const next = data.next_cursor;
   if (!isTextOrNull(next)) return null;
@@ -584,7 +584,7 @@ export type AuditResult<T> =
   | { readonly kind: "noPool" }
   | ReadFailure;
 
-function failed(answer: Answer): ReadFailure {
+export function failed(answer: Answer): ReadFailure {
   // 读请求得到 401：弹出重新登录；列表区域照样写读失败，登录后点重试。
   if (sessionRejection(answer) === "relogin") requestRelogin();
   return { kind: "failed", text: notLoadedText(baseFailure(answer)), requestId: answer.requestId };

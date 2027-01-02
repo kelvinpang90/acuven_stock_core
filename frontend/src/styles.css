@@ -6163,6 +6163,62 @@ a:focus-visible {
   }
 }
 
+/* --- 审计记录的登录记录（CORE-TASK-189；外观照 docs/design/admin-login-records/ 的 LoginRecords、LoginRecordsPhone、
+   LoginRecordsStates）；结果下拉沿用 ops-filter，列表与手机卡片沿用上面的 audit-* --- */
+
+/* 页面上方固定的提示：看到不是自己人的登录成功该怎么办。 */
+.login-warning {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid #a9c1f5;
+  border-radius: 6px;
+  background: #e6eeff;
+  color: #0a1433;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.login-source-note {
+  margin: 0;
+  color: #4c5672;
+  font-size: 13px;
+}
+
+/* 结果：登录成功深色，没成功的四种红字；认不出的照原文等宽，不加这两个类。 */
+.login-outcome {
+  color: #0a1433;
+}
+
+.login-outcome.login-outcome-failed {
+  color: #8f1d13;
+}
+
+.login-account {
+  overflow-wrap: anywhere;
+}
+
+.login-card-title {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.audit-card.login-card .audit-card-time {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  /* 标签条放不下时自己横向滚动：伸到页面左右两边，留 8 的内边距（AuditTabs 滚到当前标签时两边多露这么宽）。 */
+  .audit-tabs:not(.po-tabs) {
+    margin: 0 -16px;
+    padding: 0 8px;
+    scrollbar-width: none;
+  }
+
+  .audit-tabs:not(.po-tabs)::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 /* --- 清除标记与记已知差异（CORE-TASK-183；外观照 docs/design/admin-platforms/ 的 OrderFlag、OrderFlagPhone 与 OpsStates 里
    清除标记与记已知差异的几格）；这张单有个标记一块沿用 sku-section 与 notice，对话框沿用 confirm-dialog 与 pause-dialog-body，
    结果未知的两个按钮沿用 po-held-unknown --- */
