@@ -1,7 +1,7 @@
 """后台的读查询：池列表、库存总览、配额变更记录、平台商品、平台订单、人工核对、平台连接
 （连同读规格列表要的连接行与入口的全部平台商品）、
 告警、对账记录、运营日志、自动写平台暂停与盘点前的收件箱检查（契约 §8.6 第 2 条、§3.1、§3.2、§2.9、
-§5.10、§8.3 的 INBOX_NOT_DRAINED，0.22），
+§5.10、§8.3 的 INBOX_NOT_DRAINED，0.22）、登录记录（docs/ADMIN_AUTH.md 5.6，CORE-TASK-188），
 以及之后的后台接口共用的 ID 形状校验与列表分页规则。
 
 ID 形状（is_admin_id）：契约第 1 节的形状，即小写字母前缀、下划线、26 个 Crockford Base32
@@ -23,9 +23,11 @@ next_cursor 的原样文本，即上一页最后一条的排序键，按列表�
   盘点单：count_id 倒序（最新在前），游标为 count_id；
   告警：created_at 倒序、再按 alert_id 倒序，游标为 created_at 的同样文本加竖线再加 alert_id；
   对账：started_at 倒序、再按 run_id 倒序，游标为 started_at 的同样文本加竖线再加 run_id；
-  运营日志：主键 id 倒序（最新在前），游标为 id 的十进制文本（同配额变更记录）。
+  运营日志：主键 id 倒序（最新在前），游标为 id 的十进制文本（同配额变更记录）；
+  登录记录：主键 id 倒序（最新在前），游标为 id 的十进制文本（同配额变更记录）。
 
-read_* 都按租户过滤（read_channel_entry 与各“所属租户”的查询除外：它们判跨租户），
+read_* 都按租户过滤（read_channel_entry 与各“所属租户”的查询除外：它们判跨租户；
+登录记录另带 tenant_id 为空的行），
 不管事务的结束：调用方在自己的连接上读完再结束事务；都是普通读，不加锁。
 池列表、库存总览、平台订单详情、人工核对列表与盘点单列表
 在一个 REPEATABLE READ、READ ONLY 的读快照里读完
@@ -45,7 +47,7 @@ from app.domain.allocations import manual_check_overdue
 from app.domain.catalog import ACTIVE
 from app.domain.channels import PLATFORM
 from app.domain.platform_events import LINES, PLATFORM_ITEM_ID, PLATFORM_MODEL_ID
-from app.models.admin_auth import AdminAccount
+from app.models.admin_auth import AdminAccount, AdminLoginAttempt
 from app.models.catalog import Sku
 from app.models.inventory import (
     QUANTITIES,
@@ -1056,6 +1058,79 @@ def read_ops_log(
         statement = statement.where(PlatformOpsLog.id < after)
     statement = statement.order_by(PlatformOpsLog.id.desc()).limit(limit + 1)
     records = [OpsLogRecord(**row) for row in connection.execute(statement).mappings()]
+    return _page(records, limit, lambda record: str(record.id))
+
+
+# --- 登录记录 ---
+
+
+@dataclass(frozen=True)
+class LoginAttemptRecord:
+    """admin_login_attempts 的一行给后台看的列；不含两个摘要、tenant_id 与账号 ID。
+
+    username 是认出的账号的用户名（认不出为 None）；source_no 是同一个 source_key 在全表里
+    按 (occurred_at, id) 最早一条的 id；same_source 为这一行的来源是否就是这次请求的来源。
+    """
+
+    id: int
+    occurred_at: datetime
+    outcome: str
+    username: str | None
+    source_no: int
+    same_source: bool
+
+
+def read_login_attempts(
+    connection: Connection,
+    tenant_id: str,
+    request_source_key: str,
+    outcome: str | None,
+    after: int | None,
+    limit: int,
+) -> Page[LoginAttemptRecord]:
+    """本租户与 tenant_id 为空的登录尝试，按 id 倒序（最新在前）、严格小于 after；
+    outcome 为 None 时不按它筛。request_source_key 是这次请求来源的 source_key。
+
+    一条语句读完：source_no 是相关子查询（不限租户），走
+    ix_admin_login_attempts_source_key_occurred_at（二级索引带着主键，同一时间按 id 排）。
+    """
+    first = aliased(AdminLoginAttempt)
+    source_no = (
+        select(first.id)
+        .where(first.source_key == AdminLoginAttempt.source_key)
+        .order_by(first.occurred_at, first.id)
+        .limit(1)
+        .scalar_subquery()
+    )
+    same_source = case((AdminLoginAttempt.source_key == request_source_key, 1), else_=0)
+    statement = (
+        select(
+            AdminLoginAttempt.id,
+            AdminLoginAttempt.occurred_at,
+            AdminLoginAttempt.outcome,
+            AdminAccount.username,
+            source_no.label("source_no"),
+            same_source.label("same_source"),
+        )
+        .select_from(AdminLoginAttempt)
+        .outerjoin(
+            AdminAccount,
+            and_(
+                AdminAccount.tenant_id == AdminLoginAttempt.tenant_id,
+                AdminAccount.admin_account_id == AdminLoginAttempt.admin_account_id,
+            ),
+        )
+        .where(or_(AdminLoginAttempt.tenant_id == tenant_id, AdminLoginAttempt.tenant_id.is_(None)))
+    )
+    if outcome is not None:
+        statement = statement.where(AdminLoginAttempt.outcome == outcome)
+    if after is not None:
+        statement = statement.where(AdminLoginAttempt.id < after)
+    statement = statement.order_by(AdminLoginAttempt.id.desc()).limit(limit + 1)
+    records = [
+        LoginAttemptRecord(**(dict(row) | {"same_source": bool(row["same_source"])}))
+        for row in connection.execute(statement).mappings()
+    ]
     return _page(records, limit, lambda record: str(record.id))
 
 

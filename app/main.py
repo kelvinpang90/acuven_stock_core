@@ -17,6 +17,7 @@ from app.api import (
     admin_connections,
     admin_counts,
     admin_listings,
+    admin_login_attempts,
     admin_platform_ops,
     admin_platform_orders,
     admin_session,
@@ -377,6 +378,7 @@ def create_app(
         app.include_router(admin_connections.router)
         app.include_router(admin_counts.router)
         app.include_router(admin_listings.router)
+        app.include_router(admin_login_attempts.router)
         app.include_router(admin_platform_ops.router)
         app.include_router(admin_platform_orders.router)
         app.include_router(admin_stock.router)
