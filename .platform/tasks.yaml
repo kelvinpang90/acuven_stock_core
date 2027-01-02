@@ -7180,7 +7180,7 @@ tasks:
       上线后人工点检（不挡合并）：打开登录记录标签页，认出自己刚才的登录，按一种结果筛一次；手机上看当前标签有没有露出来。
       页面经 lib/request.ts 发请求、按它的分类显示错误（设计第 4.1、5 节），列表用 lib/paging.ts（第 4.6 节），时间用 TimeText（第 4.4 节）；不用 localStorage、sessionStorage、indexedDB、document.cookie 与 dangerouslySetInnerHTML（ESLint 规则已挡）；能不依赖 DOM 的逻辑写在 src/api/ 的模块里并有 vitest 测试，组件只接线。
       页面上的文字中英各一份（设计第 4.7 节）：用 lib/lang.tsx，两份文字写在用它的文件里，lib/ 与 src/api/ 的函数返回中英两份文字或码，不返回已经选好语言的字符串。
-    status: ready
+    status: done
     depends_on:
       - CORE-TASK-188
       - CORE-TASK-166
